@@ -6,6 +6,12 @@ import subprocess
 
 from .catalog import GLES_CHECKS, SUITES, suite_ids
 from .model import ROOT
+from .product_reads import (
+    RELATIVE_IMPORT,
+    SOURCE_SUFFIXES,
+    resolve_source,
+    source_index,
+)
 
 
 def changed_files(base: str | None = None) -> list[str]:
@@ -38,12 +44,77 @@ def owns(root: str, path: str) -> bool:
     return path.startswith(root) if root.endswith("/") else path == root
 
 
+def shared_test_owners(paths: list[str]) -> dict[str, set[str]]:
+    """Follow relative imports from test helpers back to suite entries and pages.
+
+    Compare emitted names so even a deleted .ts or .tsx helper can be found
+    through its .js imports. Type-only imports matter for test builds too.
+    """
+
+    def emitted(path: Path) -> Path:
+        if path.suffix == ".mts":
+            return path.with_suffix(".mjs")
+        return path.with_suffix(".js") if path.suffix in (".ts", ".tsx") else path
+
+    shared = [
+        path
+        for path in paths
+        if path.startswith("tests/")
+        and (
+            path.startswith("tests/harness/")
+            or "/fixtures/" in path
+            or "/support/" in path
+        )
+        and Path(path).suffix in SOURCE_SUFFIXES
+    ]
+    if not shared:
+        return {}
+
+    importers: dict[Path, set[Path]] = {}
+    for source in (ROOT / "tests").rglob("*"):
+        if source.suffix not in SOURCE_SUFFIXES or not source.is_file():
+            continue
+        for specifier in RELATIVE_IMPORT.findall(source.read_text(errors="replace")):
+            dependency = emitted((source.parent / specifier).resolve())
+            importers.setdefault(dependency, set()).add(source)
+
+    index = source_index()
+    entries: dict[Path, set[str]] = {}
+    for name, suite in SUITES.items():
+        arguments = [*suite.get("files", [])]
+        for command in suite.get("commands", []):
+            arguments.extend(command["command"])
+        for argument in arguments:
+            entry = resolve_source(argument, index)
+            if entry is not None:
+                entries.setdefault(entry, set()).add(name)
+
+    result: dict[str, set[str]] = {}
+    for path in shared:
+        pending = [ROOT / path]
+        seen: set[Path] = set()
+        owners = result[path] = set()
+        while pending:
+            source = pending.pop()
+            if source in seen:
+                continue
+            seen.add(source)
+            owners.update(entries.get(source, ()))
+            relative = source.relative_to(ROOT).as_posix()
+            for name, suite in SUITES.items():
+                if any(owns(root, relative) for root in suite.get("sourceRoots", [])):
+                    owners.add(name)
+            pending.extend(importers.get(emitted(source), ()))
+    return result
+
+
 def affected(
     paths: list[str], explicit_suites: list[str]
 ) -> tuple[list[str], list[str]]:
     ids = ["check:repository", "check:catalog", "check:diff"]
     notes = []
     uncertain = []
+    consumers = shared_test_owners(paths)
     for path in paths:
         suffix = Path(path).suffix
         if suffix == ".md":
@@ -61,7 +132,8 @@ def affected(
         owners = [
             name
             for name, suite in SUITES.items()
-            if any(owns(root, path) for root in suite.get("sourceRoots", []))
+            if name in consumers.get(path, ())
+            or any(owns(root, path) for root in suite.get("sourceRoots", []))
         ]
         if owners:
             ids.extend(suite_ids(owners))

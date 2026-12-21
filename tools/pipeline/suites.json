@@ -126,6 +126,8 @@
       "crates/ipp-core/src/math.rs",
       "crates/ipp-core/src/math_tests.rs",
       "crates/ipp-core/tests/composed_queries.rs",
+      "crates/ipp-core/tests/view_queries.rs",
+      "crates/ipp-core/tests/camera_publication.rs",
       "crates/ipp-core/tests/camera_navigation.rs",
       "crates/ipp-host-session/src/session/view_queries_tests.rs",
       "crates/ipp-host-session/src/session/view_queries.rs",
@@ -1563,6 +1565,7 @@
   "animation": {
     "description": "Property playback and gallery skeleton poses through transports and completed WebGL frames",
     "sourceRoots": [
+      "crates/ipp-core/tests/async_asset_decode.rs",
       "crates/ipp-core/src/world/systems/animation/",
       "crates/ipp-core/tests/animation.rs",
       "crates/ipp-core/tests/animation_transitions.rs",
@@ -1612,6 +1615,8 @@
           "reversible_animation",
           "--test",
           "animation_dynamic_property_persistence",
+          "--test",
+          "async_asset_decode",
           "--locked"
         ],
         "builds": [],
@@ -2064,8 +2069,7 @@
     "description": "Canvas composition, lifecycle and pixel density",
     "sourceRoots": [
       "packages/ipp-react/src/",
-      "tests/rendering/canvas/pages/canvas.tsx",
-      "tests/rendering/canvas/pages/saved-canvas.tsx",
+      "tests/rendering/canvas/",
       "crates/ipp-core/src/world/systems/canvas/",
       "crates/ipp-core/tests/canvas_patches.rs",
       "crates/ipp-render-gl/tests/canvas_patches.rs"
@@ -2112,6 +2116,7 @@
   "render": {
     "description": "Resources, gallery controls and actual WebGL frames",
     "sourceRoots": [
+      "crates/ipp-render-gl/src/services/render/device/webgl/",
       "crates/ipp-wasm/src/services/"
     ],
     "files": [
@@ -2125,6 +2130,8 @@
   "lighting": {
     "description": "Direct lights, smooth normals, spot shadows and context recovery",
     "sourceRoots": [
+      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-framebuffers.ts",
+      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-programs.ts"
     ],
     "files": [
       "dist/tests/rendering/lighting.test.js"
@@ -2200,6 +2207,7 @@
       }
     ],
     "sourceRoots": [
+      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-meshes.ts",
       "crates/ipp-core/src/world/systems/skeleton/",
       "crates/ipp-core/tests/skeleton.rs",
       "crates/ipp-core/tests/skeleton_animation.rs",
@@ -2209,6 +2217,7 @@
   "textures": {
     "description": "Streaming textures, optional attributes and context recovery",
     "sourceRoots": [
+      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-textures.ts",
       "tests/rendering/pages/texture.tsx"
     ],
     "files": [
@@ -2643,6 +2652,7 @@
   "gui-composites": {
     "description": "Real routed input for GUI composite foundations and the React kit's composites, in independently timed parts through native GLES and worker WebGL hosts",
     "sourceRoots": [
+      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-paths.ts",
       "tests/gui/composites/",
       "crates/ipp-core/src/services/gui_input/router/",
       "crates/ipp-core/src/world/systems/gui/local/",
@@ -4202,6 +4212,7 @@
   "native-window": {
     "description": "Native macOS window rendering, physical input, resize, reload and close through the real gallery client",
     "sourceRoots": [
+      "examples/demos/shared/native-assets.json",
       "tools/shared-host/",
       "crates/ipp-server/examples/",
       "crates/ipp-render-gl/examples/smoke/",
@@ -4223,8 +4234,6 @@
         "partitionExcludes": [
           "target/cef-demo-pages",
           "target/cef-engine",
-          "target/demos-cockpit-native-assets",
-          "target/gallery-platformer-native-assets",
           "target/gles-host"
         ],
         "builds": [
@@ -4244,6 +4253,7 @@
   "shared-host": {
     "description": "Shared GLES Host discovery, private font snapshots and isolated React sessions",
     "sourceRoots": [
+      "examples/demos/shared/native-assets.json",
       "tools/shared-host/",
       "tests/runtime/shared-host.test.mjs"
     ],
@@ -4251,8 +4261,6 @@
       {
         "name": "native",
         "partitionExcludes": [
-          "target/gallery-platformer-native-assets",
-          "target/demos-cockpit-native-assets",
           "target/cef-engine",
           "target/cef-demo-pages"
         ],
@@ -5189,9 +5197,7 @@
       "tests/rendering/pages/html-canvas.ts",
       "tests/rendering/pages/html-canvas-worker.ts",
       "tests/rendering/pages/html-canvas-device-worker.ts",
-      "crates/ipp-render-gl/src/services/render/device/webgl/webgl.ts",
-      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-web-images.ts",
-      "crates/ipp-render-gl/src/services/render/device/webgl/webgl-completion-fences.ts",
+      "crates/ipp-render-gl/src/services/render/device/webgl/",
       "tests/rendering/drivers/browser-html-canvas.ts",
       "tests/harness/shader-sources.ts",
       "crates/ipp-render-gl/src/services/render/shaders/",

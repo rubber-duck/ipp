@@ -65,6 +65,7 @@ async function runGallery(
     >;
     readonly readDataset: (name: string) => Promise<DatasetPage>;
     readonly record: (kind: string, value: unknown) => Promise<void>;
+    readonly writeJson: (name: string, value: unknown) => Promise<void>;
     readonly setSampleInterpolation: NonNullable<
       GalleryChartsDriver["setSampleInterpolation"]
     >;
@@ -141,6 +142,8 @@ async function runGallery(
           setSampleInterpolation: (chart, rate) =>
             setChartSampleInterpolation(observer, chart, rate),
           record: (kind, value) => environment.evidence.record(kind, value),
+          writeJson: (name, value) =>
+            environment.evidence.writeJson(name, value),
         });
       } catch (error) {
         failures.push(error);
@@ -274,7 +277,7 @@ test("native gallery captures all shared scenes, including moving particles and 
   await runGallery(
     context.signal,
     "scenes",
-    async ({ driver, directory, signal, worlds, record }) => {
+    async ({ driver, directory, signal, worlds, record, writeJson }) => {
       for (const scene of [
         "shapes",
         "lighting",
@@ -313,11 +316,15 @@ test("native gallery captures all shared scenes, including moving particles and 
             );
           }
           await exerciseNativeGalleryScene(driver, scene, directory, signal);
+          // Full scene reports together exceed the event log's budget and
+          // would hide later failures and connection cleanup results.
+          const artifact = `${scene}-state.json`;
+          await writeJson(artifact, state.report);
           await record("gallery_native_scene", {
             scene,
             worlds: await worlds(),
             visiblePixels: visiblePixels(frame),
-            state: state.report,
+            artifact,
           });
         } finally {
           await driver.close();

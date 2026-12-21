@@ -17,6 +17,16 @@ pub struct CameraViewRay {
 }
 
 impl CameraViewRay {
+    pub(crate) fn position_at(&self, distance: f64) -> Result<[f32; 3], ErrorReason> {
+        let position =
+            std::array::from_fn(|i| (self.ray.origin[i] + distance * self.ray.direction[i]) as f32);
+        if !position.iter().all(|value| value.is_finite()) {
+            return Err(ErrorReason::InvalidGeometry);
+        }
+
+        Ok(position)
+    }
+
     pub(crate) fn new(
         camera: &Camera,
         pose: &GeometryShapeTransform,
@@ -93,6 +103,20 @@ pub struct CameraPublication {
 }
 
 impl CameraPublication {
+    pub(crate) fn view_plane(&self, point: [f32; 3]) -> WorldPlane {
+        let forward = self.pose.vector([0.0, 0.0, -1.0]);
+        let length = forward
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .sqrt();
+
+        WorldPlane {
+            point,
+            normal: forward.map(|value| (value / length) as f32),
+        }
+    }
+
     /// Project the frozen camera inputs for the current physical viewport.
     pub fn prepare(&self, width: u32, height: u32) -> Result<PreparedCamera, ErrorReason> {
         self.prepare_for_extent([f64::from(width), f64::from(height)])

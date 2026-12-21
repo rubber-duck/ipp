@@ -1,10 +1,10 @@
+import { symbols, readControl } from "../../support/control-inspection.js";
 import type { Client, HostClientBase } from "@ipp/client";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 import { glassSkin } from "@ipp/react/gui-glass";
 import { image } from "../../../../tools/shared-host/presentation.js";
 import { crop, type RgbaImage } from "../../../../tools/shared-host/images.js";
 import { check } from "../../../harness/page/checks.js";
-import { symbols, readControl } from "../../composites/pages/composites.js";
 import {
   SpecimenSession,
   type Present,
@@ -71,10 +71,7 @@ export async function exerciseStepper(
       const read = async (name: string) => {
         const entity = beforeSymbols.get(name);
         check(entity !== undefined, `Missing step ${name}`);
-        const control = await readControl(
-          interaction.client as Parameters<typeof readControl>[0],
-          entity,
-        );
+        const control = await readControl(interaction.client, entity);
         check(control, `No native step control ${name}`);
         return control;
       };
@@ -183,7 +180,7 @@ export async function exerciseStepper(
             `Reskin/reorder replaced ${name}`,
           );
       const selected = await readControl(
-        interaction.client as Parameters<typeof readControl>[0],
+        interaction.client,
         after.get("wizard/step/review")!,
       );
       check(

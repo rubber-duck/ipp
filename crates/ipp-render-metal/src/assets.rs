@@ -1,9 +1,9 @@
 use std::{any::Any, mem::size_of, rc::Rc};
 
 use ipp_core::{
-    MeshAsset, TextureAsset,
+    HostRuntime, MeshAsset, TextureAsset, WorldPublicationId,
     services::asset_management::{
-        Asset, AssetLoadFailure, AssetLoader, AsyncAssetLoader,
+        Asset, AssetKey, AssetLoadFailure, AssetLoader, AsyncAssetLoader,
         formats::mesh_metadata::MeshMetadata,
     },
 };
@@ -11,6 +11,17 @@ use ipp_core::{
 use ipp_render_scene::mesh::mesh_vertices;
 
 use crate::device::{Device, MeshBuffers, MeshVertex, Object};
+
+pub(super) fn asset<T: 'static>(
+    host: &HostRuntime,
+    publication: WorldPublicationId,
+    key: u64,
+) -> Option<&T> {
+    host.publication_resource(publication, AssetKey::from_u64(key))?
+        .data()?
+        .as_any()
+        .downcast_ref()
+}
 
 pub(super) struct MetalMesh {
     pub(super) metadata: MeshMetadata,

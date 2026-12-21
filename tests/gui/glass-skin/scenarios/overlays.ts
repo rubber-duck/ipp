@@ -1,12 +1,12 @@
-import type { Client, HostClientBase } from "@ipp/client";
-import { image } from "../../../../tools/shared-host/presentation.js";
-import { check } from "../../../harness/page/checks.js";
 import {
   symbols,
   readControl,
   overlayVisible,
   componentFields,
-} from "../../composites/pages/composites.js";
+} from "../../support/control-inspection.js";
+import type { Client, HostClientBase } from "@ipp/client";
+import { image } from "../../../../tools/shared-host/presentation.js";
+import { check } from "../../../harness/page/checks.js";
 import {
   SpecimenSession,
   type Present,
@@ -52,7 +52,7 @@ export async function exerciseGlassOverlays(
   const read = async (name: string) => {
     const id = known.get(name);
     check(id, `Missing ${name}`);
-    return readControl(client as Parameters<typeof readControl>[0], id);
+    return readControl(client, id);
   };
   const click = async (interaction: SpecimenInteraction, name: string) => {
     await environment.record({ probe: name, phase: "begin" });
@@ -186,7 +186,7 @@ export async function assertToastFrame(
   let previousBottom = 0;
   for (const key of ["saved", "warning", "error"]) {
     const control = await readControl(
-      client as Parameters<typeof readControl>[0],
+      client,
       known.get(`glass-toasts/${key}`)!,
     );
     check(control, `Missing toast ${key}`);

@@ -6,6 +6,10 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { cpus, loadavg, release } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import {
+  galleryReadSources,
+  galleryAssetProducts,
+} from "../../tools/shared-host/gallery-assets.js";
 import { guiCases } from "./scenarios/gui-cases.js";
 import { runNativeEnvironment } from "../harness/native.js";
 import {
@@ -35,13 +39,7 @@ const assets: Record<string, string> = {};
 const gui = config.scene === "gui-rendering";
 for (const directory of gui
   ? ["target/font-assets", "target/demos-drawings"]
-  : [
-      "target/gallery-assets",
-      "target/gallery-platformer-native-assets",
-      "target/demos-cockpit-native-assets",
-      "target/demos-drawings",
-      "target/font-assets",
-    ]) {
+  : galleryAssetProducts.map((name) => join("target", name))) {
   const entries = await readdir(directory, {
     recursive: true,
     withFileTypes: true,
@@ -51,19 +49,7 @@ for (const directory of gui
     assets[path] = await hash(path);
   }
 }
-const ioRead = gui
-  ? []
-  : [
-      { prefix: "ipp-gallery://assets/", directory: resolve("target") },
-      {
-        prefix: "https://platformer.ipp.invalid/",
-        directory: resolve("target/gallery-platformer-native-assets"),
-      },
-      {
-        prefix: "https://cockpit.ipp.invalid/",
-        directory: resolve("target/demos-cockpit-native-assets"),
-      },
-    ];
+const ioRead = gui ? [] : galleryReadSources(resolve("target"));
 
 const controller = new AbortController();
 const interrupt = () => controller.abort();

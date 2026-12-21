@@ -10,10 +10,8 @@ import { createElement, Fragment, memo, useState } from "react";
 import type { BatchOutcome, Command } from "@ipp/client";
 import { Entity, Scalar, Transform, createRoot } from "../src/index.js";
 import type { ReactWorldClient } from "../src/index.js";
-import {
-  commitCounters,
-  type ReactWorldDescription,
-} from "../src/reconciler/tree.js";
+import { commitCounters } from "../src/reconciler/statistics.js";
+import type { ReactWorldDescription } from "../src/reconciler/tree.js";
 import { ReactWorldCommits } from "../src/reconciler/commits.js";
 import type { InspectionPage } from "@ipp/client";
 

@@ -7,6 +7,17 @@ use ipp_core::{
     systems::plot::{PlotPath, PlotPathGeometry},
 };
 
+/// A non-empty shape could not be prepared for drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathError {
+    /// Geometry exceeds the supported coverage table size.
+    Capacity,
+    /// A published non-empty Plot produced no coverage.
+    InvalidGeometry,
+    /// The device could not allocate or populate coverage storage.
+    Upload,
+}
+
 /// Packed quadratic or Plot coverage data shared by native fragment stages.
 pub struct PathRecords {
     /// Coverage coefficients and indices in upload order.
@@ -21,7 +32,10 @@ pub struct PathRecords {
 
 impl PathRecords {
     /// Prepare a bounded coverage table for quadratic contours.
-    pub fn contours(contours: &[QuadraticContour], rule: FillRule) -> Option<Self> {
+    pub fn contours(
+        contours: &[QuadraticContour],
+        rule: FillRule,
+    ) -> Result<Option<Self>, PathError> {
         let mut points = Vec::new();
         for contour in contours {
             let mut current = contour.start;
@@ -51,14 +65,14 @@ impl PathRecords {
             FillRule::NonZero => 3.0,
             FillRule::EvenOdd => 4.0,
         };
-        Self::upload(&points, mode, 0.0)
+        Self::pack(&points, mode, 0.0)
     }
 
     /// Prepare Plot stroke or fill records from the completed Plot geometry.
-    pub fn plot(plot: &PlotPath) -> Option<Self> {
+    pub fn plot(plot: &PlotPath) -> Result<Option<Self>, PathError> {
         match &plot.geometry {
             PlotPathGeometry::Contours(contours) => Self::contours(contours, plot.fill_rule),
-            PlotPathGeometry::Fill(triangles) => Self::upload(triangles, 5.0, 0.0),
+            PlotPathGeometry::Fill(triangles) => Self::pack(triangles, 5.0, 0.0),
             PlotPathGeometry::Stroke {
                 segments,
                 radius,
@@ -67,14 +81,17 @@ impl PathRecords {
                     .iter()
                     .map(|&[ax, ay, bx, by]| [[ax, ay], [bx, by], [ax, ay]])
                     .collect();
-                Self::upload(&points, 6.0, *radius)
+                Self::pack(&points, 6.0, *radius)
             }
         }
     }
 
-    fn upload(points: &[[[f32; 2]; 3]], mode: f32, radius: f32) -> Option<Self> {
-        if points.is_empty() || points.len() > 1_000_000 {
-            return None;
+    fn pack(points: &[[[f32; 2]; 3]], mode: f32, radius: f32) -> Result<Option<Self>, PathError> {
+        if points.len() > 1_000_000 {
+            return Err(PathError::Capacity);
+        }
+        if points.is_empty() {
+            return Ok(None);
         }
         let bounds = points.iter().flatten().fold(
             [
@@ -93,7 +110,7 @@ impl PathRecords {
             },
         );
         if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
-            return None;
+            return Ok(None);
         }
 
         let mut data = path_index(points, bounds, mode, radius);
@@ -104,12 +121,12 @@ impl PathRecords {
             data.push([cx, cy, quadratic, linear]);
         }
 
-        Some(Self {
+        Ok(Some(Self {
             records: data,
             bounds,
             mode,
             radius,
-        })
+        }))
     }
 }
 

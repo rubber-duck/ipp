@@ -1,3 +1,4 @@
+import { readControl } from "../../support/control-inspection.js";
 /**
  * The GUI kit's toast stack over the `buttons` panel: a React root on the
  * panel's own session declares a top-level manual overlay at the panel's top
@@ -19,7 +20,6 @@ import {
   canvasOf,
   json,
   openCompositePage,
-  readControl,
   type CompositeSetup,
 } from "./composites.js";
 import { PANEL, buttonsPanel } from "./panels.js";

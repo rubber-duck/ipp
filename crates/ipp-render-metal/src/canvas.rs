@@ -5,11 +5,11 @@ use ipp_core::{
 };
 
 use crate::{
+    MetalFrameSummary,
     analytic_surface::AnalyticPrimitive,
-    assets::MetalTexture,
+    assets::{MetalTexture, asset},
     device::{CanvasBinding, CanvasCoverage, Device, Frame, PaintParameters},
     paths::{Path, PathCache},
-    service::{MetalFrameSummary, asset},
     shaders::AuthoredPaint,
     web_images::WebImages,
 };
@@ -170,24 +170,29 @@ impl CanvasPass<'_, '_> {
                     let Some(outline) = data.glyph(glyph.glyph_id) else {
                         continue;
                     };
-                    if let Some(path) =
-                        paths.glyph(device, *font, glyph.glyph_id, &outline.contours)
-                    {
-                        let origin = std::array::from_fn(|i| {
-                            style.position[i] + style.scale[i] * glyph.position[i]
-                        });
-                        let scale = [unit * style.scale[0], -unit * style.scale[1]];
-                        let local = CanvasAffine::axis_aligned(origin, scale);
-                        let color = style.glyph_tint(glyph);
-                        self.draw_path(
-                            &placement,
-                            style.clip,
-                            local,
-                            path,
-                            [color[0], color[1], color[2], color[3] * style.opacity],
-                            None,
-                        );
-                    }
+                    let path = match paths.glyph(device, *font, glyph.glyph_id, &outline.contours) {
+                        Ok(Some(path)) => path,
+                        Ok(None) => continue,
+                        Err(_) => {
+                            self.summary.fail();
+                            continue;
+                        }
+                    };
+
+                    let origin = std::array::from_fn(|i| {
+                        style.position[i] + style.scale[i] * glyph.position[i]
+                    });
+                    let scale = [unit * style.scale[0], -unit * style.scale[1]];
+                    let local = CanvasAffine::axis_aligned(origin, scale);
+                    let color = style.glyph_tint(glyph);
+                    self.draw_path(
+                        &placement,
+                        style.clip,
+                        local,
+                        path,
+                        [color[0], color[1], color[2], color[3] * style.opacity],
+                        None,
+                    );
                 }
                 return;
             }
@@ -203,17 +208,24 @@ impl CanvasPass<'_, '_> {
                 let local =
                     CanvasAffine::axis_aligned(style.position, [style.scale[0], -style.scale[1]]);
                 for (i, layer) in data.layers().iter().enumerate() {
-                    if let Some(path) = paths.drawing(device, *drawing, i as u32, layer) {
-                        let [r, g, b, a] = layer.color.map(|v| f32::from(v) / 255.0);
-                        self.draw_path(
-                            &placement,
-                            style.clip,
-                            local,
-                            path,
-                            tint(&style, [linear(r), linear(g), linear(b), a]),
-                            None,
-                        );
-                    }
+                    let path = match paths.drawing(device, *drawing, i as u32, layer) {
+                        Ok(Some(path)) => path,
+                        Ok(None) => continue,
+                        Err(_) => {
+                            self.summary.fail();
+                            continue;
+                        }
+                    };
+
+                    let [r, g, b, a] = layer.color.map(|v| f32::from(v) / 255.0);
+                    self.draw_path(
+                        &placement,
+                        style.clip,
+                        local,
+                        path,
+                        tint(&style, [linear(r), linear(g), linear(b), a]),
+                        None,
+                    );
                 }
                 return;
             }
@@ -223,25 +235,30 @@ impl CanvasPass<'_, '_> {
                 ..
             } => {
                 let custom = paint.and_then(resolve);
-                if let Some(path) = paths.plot(device, path) {
-                    let mut input = style;
-                    if custom.is_some() {
-                        input.opacity = 1.0;
+                let path = match paths.plot(device, path) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return,
+                    Err(_) => {
+                        self.summary.fail();
+                        return;
                     }
-                    let local = CanvasAffine::axis_aligned(style.position, style.scale);
-                    self.draw_path(
-                        &placement,
-                        style.clip,
-                        local,
-                        path,
-                        tint(&input, [1.0; 4]),
-                        custom
-                            .as_ref()
-                            .map(|paint| (paint.parameters(), style.opacity)),
-                    );
-                } else if !path.is_empty() {
-                    self.summary.fail();
+                };
+
+                let mut input = style;
+                if custom.is_some() {
+                    input.opacity = 1.0;
                 }
+                let local = CanvasAffine::axis_aligned(style.position, style.scale);
+                self.draw_path(
+                    &placement,
+                    style.clip,
+                    local,
+                    path,
+                    tint(&input, [1.0; 4]),
+                    custom
+                        .as_ref()
+                        .map(|paint| (paint.parameters(), style.opacity)),
+                );
                 return;
             }
             CanvasPrimitive::Html {

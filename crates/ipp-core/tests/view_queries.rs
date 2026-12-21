@@ -232,8 +232,13 @@ fn picks_use_published_child_geometry_and_world_qualified_publication_identity()
     host.set_root_output(selected, viewport()).unwrap();
     host.frame(0.0).unwrap();
     let published = host.latest_publication(child).unwrap();
-    let (_, hit) = host.pick_view(root(selected), [0.5, 0.5], true).unwrap();
-    let hit = hit.unwrap();
+    let picked = host.pick_view(root(selected), [0.5, 0.5], true).unwrap();
+    assert_eq!(
+        host.pick_camera_domain(root(selected), &[], [0.5, 0.5], true)
+            .unwrap(),
+        picked,
+    );
+    let hit = picked.1.unwrap();
     assert_eq!(hit.identity.world, host.world_ref(child).unwrap());
     assert_eq!(hit.identity.entity, entity);
     assert_eq!(hit.identity.publication, published);

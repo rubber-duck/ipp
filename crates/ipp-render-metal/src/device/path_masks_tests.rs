@@ -14,7 +14,9 @@ fn outline(device: &Device, tip: [f32; 2]) -> Object {
             })
             .into(),
     };
-    let path = PathRecords::contours(&[contour], FillRule::NonZero).unwrap();
+    let path = PathRecords::contours(&[contour], FillRule::NonZero)
+        .unwrap()
+        .unwrap();
     device.path(&path.records).unwrap()
 }
 

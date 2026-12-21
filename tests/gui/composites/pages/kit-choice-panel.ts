@@ -1,3 +1,4 @@
+import { readControl, symbols } from "../../support/control-inspection.js";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 import type { GuiPhysicalKey } from "@ipp/client";
 import { createElement as h } from "react";
@@ -18,7 +19,7 @@ import {
   TreeView,
   type TreeViewHandle,
 } from "../../../../packages/ipp-react/src/gui-kit.js";
-import { readControl, symbols, type PanelSpec } from "./composites.js";
+import { type PanelSpec } from "./composites.js";
 
 /**
  * The GUI kit's choice composites: a panel World whose React root declares a

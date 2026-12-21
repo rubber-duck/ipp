@@ -1,13 +1,13 @@
+import {
+  symbols,
+  readControl,
+  overlayVisible,
+} from "../../support/control-inspection.js";
 import type { Client, HostClientBase } from "@ipp/client";
 import type { GlassKitContract } from "../../../../packages/ipp-react/src/gui-glass/kit-theme.js";
 import type { ThemeContract } from "../../skin-lab/theme.js";
 import { image } from "../../../../tools/shared-host/presentation.js";
 import { check } from "../../../harness/page/checks.js";
-import {
-  symbols,
-  readControl,
-  overlayVisible,
-} from "../../composites/pages/composites.js";
 import {
   SpecimenSession,
   type Present,
@@ -58,7 +58,7 @@ export async function exerciseGlassSelection(
   const read = async (name: string) => {
     const id = known.get(name);
     check(id, `Missing ${name}`);
-    return readControl(client as Parameters<typeof readControl>[0], id);
+    return readControl(client, id);
   };
   const click = async (interaction: SpecimenInteraction, name: string) => {
     await environment.record({ probe: name, phase: "begin" });

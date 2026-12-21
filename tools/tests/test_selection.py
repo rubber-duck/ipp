@@ -13,6 +13,42 @@ from pipeline.selection import affected
 
 
 class SelectionTests(unittest.TestCase):
+    def test_shared_fixture_changes_reach_their_consumers(self):
+        for source, suites in (
+            ("tests/fixtures/commands.ts", ["datasets", "lighting", "cameras"]),
+            ("tests/fixtures/mesh-poses.ts", ["mesh-poses", "custom-materials"]),
+            ("tests/harness/page/images.ts", ["lighting", "textures"]),
+            ("tests/harness/page-calls.ts", ["render", "skinning"]),
+            ("tests/rendering/canvas/support/react-cutoff-observer.ts", ["canvas"]),
+            (
+                "tests/gui/support/control-inspection.ts",
+                ["gui-composites", "gui-glass-skin", "gui-motion", "output-inclusion"],
+            ),
+        ):
+            with self.subTest(source=source):
+                ids, _ = affected([source], [])
+                self.assertTrue(set(suite_ids(suites)).issubset(ids))
+                self.assertTrue(set(suite_ids(["runner"])).isdisjoint(ids))
+
+    def test_webgl_modules_select_device_and_feature_coverage(self):
+        for module, suite in (
+            ("webgl-framebuffers", "lighting"),
+            ("webgl-meshes", "skinning"),
+            ("webgl-textures", "textures"),
+            ("webgl-paths", "gui-composites"),
+            ("webgl-programs", "lighting"),
+        ):
+            with self.subTest(module=module):
+                ids, _ = affected(
+                    [
+                        f"crates/ipp-render-gl/src/services/render/device/webgl/{module}.ts"
+                    ],
+                    [],
+                )
+                self.assertTrue(
+                    set(suite_ids(["render", "html-canvas", suite])).issubset(ids)
+                )
+
     def test_blender_changes_select_all_declared_source_owners(self):
         for source in (
             "integrations/blender/ipp_blender/exporter/particles.py",

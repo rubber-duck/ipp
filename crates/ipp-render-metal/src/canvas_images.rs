@@ -9,7 +9,7 @@ use ipp_core::{
 };
 
 use crate::{
-    canvas::CanvasScene, canvas_damage::CanvasDamage, device::Target, service::asset,
+    assets::asset, canvas::CanvasScene, canvas_damage::CanvasDamage, device::Target,
     shaders::MetalShader,
 };
 

@@ -1,5 +1,8 @@
 import { bindPresentation, type PresentationPort } from "./presentation.js";
 
+// Both transports can wait for a busy Host to finish a frame during shutdown.
+const DEFAULT_CLOSE_TIMEOUT_MS = 10_000;
+
 /** Allocates batch identities unique among a connection's open batches. */
 export interface BatchIdentitySource {
   allocate(): number;
@@ -81,7 +84,7 @@ export function webSocketTransport(url: string): MessageTransport {
         const timer = setTimeout(() => {
           cleanup();
           reject(new Error("WebSocket close timed out"));
-        }, 1_000);
+        }, DEFAULT_CLOSE_TIMEOUT_MS);
         socket.addEventListener("close", done, { once: true });
         socket.close();
       });
@@ -120,7 +123,7 @@ export class PortTransport implements MessageTransport {
     private readonly connection: bigint,
     private readonly dispose: () => void = () => {},
     presentation?: PresentationPort,
-    private readonly closeTimeoutMs = 10_000,
+    private readonly closeTimeoutMs = DEFAULT_CLOSE_TIMEOUT_MS,
     /**
      * How long messages may wait while the worker returns no credit before the
      * connection fails. It matches the worker's own 30-second delivery-progress

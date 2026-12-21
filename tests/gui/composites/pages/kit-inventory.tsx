@@ -1,3 +1,4 @@
+import { componentFields, symbols } from "../../support/control-inspection.js";
 import { createGuiAgent } from "@ipp/client";
 import {
   createRoot,
@@ -16,9 +17,7 @@ import {
 } from "../../fixtures/component-gallery.js";
 import {
   canvasOf,
-  componentFields,
   openCompositePage,
-  symbols,
   type CompositeSetup,
   type PanelSpec,
 } from "./composites.js";

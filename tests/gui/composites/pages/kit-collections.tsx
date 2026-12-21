@@ -1,3 +1,9 @@
+import {
+  componentFields,
+  overlayVisible,
+  readControl,
+  symbols,
+} from "../../support/control-inspection.js";
 import { TransformedControls } from "./transformed-controls.js";
 import { useState } from "react";
 import type { GuiPhysicalContext } from "@ipp/client";
@@ -23,11 +29,7 @@ import {
 } from "../../../../packages/ipp-react/src/gui-kit.js";
 import {
   canvasOf,
-  componentFields,
   openCompositePage,
-  overlayVisible,
-  readControl,
-  symbols,
   type CompositeSetup,
   type PanelSpec,
 } from "./composites.js";

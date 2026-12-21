@@ -1,10 +1,9 @@
 //! Explicit completed camera domains and producer navigation, without presentation ownership.
 
-use super::{CameraMotion, CameraPublication, CameraSystem};
+use super::{CameraMotion, CameraSystem};
 use crate::{
-    ErrorReason, HostIngressView, HostRuntime, OutputKind, OutputRef, RootOutputBinding,
-    ViewDescriptor, ViewQueryTarget, WorldAttachmentMode, WorldAttachmentToken, WorldPlane,
-    WorldPublicationId, WorldRef,
+    ErrorReason, HostIngressView, OutputRef, RootOutputBinding, ViewDescriptor,
+    WorldAttachmentMode, WorldAttachmentToken, WorldPublicationId, WorldRef,
 };
 
 /// Gesture deltas; projection dimensions come from the validated view, never client target pixels.
@@ -61,178 +60,21 @@ pub struct CameraNavigationCommand {
     exact_source: bool,
 }
 
-impl HostRuntime {
-    /// Resolve an explicit completed Camera path without borrowing mutable World components.
-    pub fn resolve_camera_view(
-        &self,
-        root: ViewQueryTarget,
-        path: &[WorldAttachmentToken],
-    ) -> Result<CameraProjectionView, ErrorReason> {
-        let root = self.resolve_view(root)?;
-        let mut output = root.output;
-        let mut publication = self
-            .publication(root.publication)
-            .ok_or(ErrorReason::InvalidEntity)?;
-        let mut extent = [
-            f64::from(root.viewport.width),
-            f64::from(root.viewport.height),
-        ];
-        for token in path {
-            let edge = publication
-                .attachments
-                .iter()
-                .find(|edge| &edge.token == token)
-                .ok_or(ErrorReason::InvalidEntity)?;
-            if edge.placement_output.is_some_and(|owner| owner != output)
-                || (output.kind() == OutputKind::Canvas && edge.placement_output != Some(output))
-            {
-                return Err(ErrorReason::InvalidEntity);
-            }
-            publication = self
-                .attached_publication(edge)
-                .ok_or(ErrorReason::InvalidEntity)?;
-            if edge.mode != WorldAttachmentMode::Spatial {
-                output = edge.output.ok_or(ErrorReason::InvalidEntity)?;
-                extent = edge.surface_extent.ok_or(ErrorReason::InvalidGeometry)?;
-            }
-        }
-        let camera = self
-            .output(publication.id, output)
-            .and_then(|chunk| chunk.data::<CameraPublication>())
-            .ok_or(ErrorReason::InvalidEntity)?;
-        camera.prepare_for_extent(extent)?;
-        Ok(CameraProjectionView {
-            root,
-            output,
-            publication: publication.id,
-            extent,
-            path: path.into(),
-        })
-    }
-
-    /// Project normalized coordinates in the selected nested Camera domain onto its explicit plane.
-    pub fn project_camera_view(
-        &self,
-        root: ViewQueryTarget,
-        path: &[WorldAttachmentToken],
-        point: [f32; 2],
-        plane: WorldPlane,
-    ) -> Result<(CameraProjectionView, Option<[f32; 3]>), ErrorReason> {
-        let view = self.resolve_camera_view(root, path)?;
-        let camera = self
-            .output(view.publication, view.output)
-            .and_then(|chunk| chunk.data::<CameraPublication>())
-            .ok_or(ErrorReason::InvalidEntity)?;
-        let position = camera.project_for_extent(point, view.extent, plane)?;
-        Ok((view, position))
-    }
-
-    /// Pick explicit geometry inside this Camera domain, returning its World-qualified identity.
-    pub fn pick_camera_view(
-        &self,
-        root: ViewQueryTarget,
-        path: &[WorldAttachmentToken],
-        point: [f32; 2],
-    ) -> Result<(CameraProjectionView, Option<crate::PublishedSceneHit>), ErrorReason> {
-        let view = self.resolve_camera_view(root, path)?;
-        let camera = self
-            .output(view.publication, view.output)
-            .and_then(|chunk| chunk.data::<CameraPublication>())
-            .ok_or(ErrorReason::InvalidEntity)?;
-        let ray = camera.ray_for_extent(point, view.extent)?;
-        let hit =
-            self.pick_publication(view.publication, view.output, &ray.ray, ray.near, ray.far)?;
-        Ok((view, hit))
-    }
-
-    /// Pick in the selected Camera domain, with a plane for scene-local dragging.
-    pub fn pick_camera_domain(
-        &self,
-        root: ViewQueryTarget,
-        path: &[WorldAttachmentToken],
-        point: [f32; 2],
-        include_view_plane: bool,
-    ) -> Result<(ViewDescriptor, Option<crate::ViewPickHit>), ErrorReason> {
-        if !point
-            .iter()
-            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
-        {
-            return Err(ErrorReason::InvalidViewport);
-        }
-        let view = self.resolve_camera_view(root, path)?;
-        let camera = self
-            .output(view.publication, view.output)
-            .and_then(|chunk| chunk.data::<CameraPublication>())
-            .ok_or(ErrorReason::InvalidEntity)?;
-        let ray = camera.ray_for_extent(point, view.extent)?;
-        let hit =
-            self.pick_publication(view.publication, view.output, &ray.ray, ray.near, ray.far)?;
-        let hit = hit
-            .map(|mut identity| {
-                let position = std::array::from_fn(|index| {
-                    (ray.ray.origin[index] + identity.hit.distance * ray.ray.direction[index])
-                        as f32
-                });
-                if !position.iter().all(|value| value.is_finite()) {
-                    return Err(ErrorReason::InvalidGeometry);
-                }
-                let view_plane = if include_view_plane {
-                    let forward = camera.pose.vector([0.0, 0.0, -1.0]);
-                    let length = forward
-                        .iter()
-                        .map(|value| value * value)
-                        .sum::<f64>()
-                        .sqrt();
-                    Some(WorldPlane {
-                        point: position,
-                        normal: forward.map(|value| (value / length) as f32),
-                    })
-                } else {
-                    None
-                };
-                let mut composed_path: Vec<_> = path
-                    .iter()
-                    .map(|token| (token.parent(), token.anchor()))
-                    .collect();
-                composed_path.append(&mut identity.path);
-                identity.path = composed_path;
-
-                Ok(crate::ViewPickHit {
-                    identity,
-                    position,
-                    view_plane,
-                })
-            })
-            .transpose()?;
-        Ok((view.root, hit))
-    }
-
-    /// Prepare a normal queued CameraSystem command. No evaluation or authoring occurs here.
-    /// No source constraint reads current completed state at mutation; an exact source never falls back.
-    pub fn camera_navigation(
-        &self,
+impl CameraNavigationCommand {
+    pub(crate) fn from_view(
         binding: RootOutputBinding,
-        publication: Option<WorldPublicationId>,
-        path: &[WorldAttachmentToken],
+        view: CameraProjectionView,
         motion: CameraViewMotion,
-    ) -> Result<CameraNavigationCommand, ErrorReason> {
-        let view = self.resolve_camera_view(
-            ViewQueryTarget::BoundView {
-                binding,
-                publication,
-            },
-            path,
-        )?;
-        Ok(CameraNavigationCommand {
+        exact_source: bool,
+    ) -> Self {
+        Self {
             binding,
             view,
             motion,
-            exact_source: publication.is_some(),
-        })
+            exact_source,
+        }
     }
-}
 
-impl CameraNavigationCommand {
     /// Exact mutation destination; no fallback to CameraSystem's legacy active selection.
     pub fn output(&self) -> OutputRef {
         self.view.output

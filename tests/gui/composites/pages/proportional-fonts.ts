@@ -1,3 +1,4 @@
+import { componentFields, symbols } from "../../support/control-inspection.js";
 import { createElement } from "react";
 import { createRoot, type ReactWorldClient } from "@ipp/react";
 import {
@@ -7,9 +8,7 @@ import {
 } from "../scenarios/proportional-fonts.js";
 import {
   canvasOf,
-  componentFields,
   openCompositePage,
-  symbols,
   type CompositeSetup,
   type PanelSpec,
 } from "./composites.js";

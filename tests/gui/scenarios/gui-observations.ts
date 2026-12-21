@@ -1,3 +1,4 @@
+import { controlTarget } from "../support/control-inspection.js";
 import type {
   BatchOutcome,
   Client,
@@ -14,7 +15,7 @@ import {
 } from "../../fixtures/commands.js";
 import type { GuiTransportProbe } from "../drivers/browser-gui-local.js";
 import { guiAction } from "../../fixtures/gui-actions.js";
-import { control, controlTarget, setFields } from "./gui-lifecycle.js";
+import { control, setFields } from "./gui-lifecycle.js";
 import { check } from "../../harness/page/checks.js";
 
 /** The exact target of control component `name` on `entity`. */

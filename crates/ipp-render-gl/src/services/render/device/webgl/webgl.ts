@@ -6,13 +6,21 @@ import { createWebGlCompletionFences } from "./webgl-completion-fences.js";
 import { createWebGlTextureReadback } from "./webgl-texture-readback.js";
 import { createWebGlCallCounts } from "./webgl-call-counts.js";
 import { createWebGlGpuQueries } from "./webgl-gpu-queries.js";
-declare const IPP_INSTRUMENTATION: boolean;
+import type { WebGlCommands } from "./webgl-types.js";
+import { createWebGlTextures } from "./webgl-textures.js";
+import { createWebGlMeshes } from "./webgl-meshes.js";
+import { createWebGlPaths } from "./webgl-paths.js";
+import {
+  createWebGlPrograms,
+  REQUIRED_VERTEX_ATTRIBUTES,
+  type WebGlRenderProgram,
+} from "./webgl-programs.js";
+import {
+  createWebGlFramebuffers,
+  type WebGlTarget,
+} from "./webgl-framebuffers.js";
 
-/**
- * Vertex attribute locations used by the widest built-in layout: instanced
- * particles beside the position, normal, texture, weight, pose and skin streams.
- */
-const REQUIRED_VERTEX_ATTRIBUTES = 14;
+declare const IPP_INSTRUMENTATION: boolean;
 
 /** Host bindings for the Rust GL device. No scene data or draw preparation lives here. */
 export interface WebGlHostExports {
@@ -37,22 +45,6 @@ export interface WebGlHostExports {
   info(): Record<string, unknown>;
 }
 
-type WebGlRenderProgram = {
-  object: WebGLProgram;
-  mvp: WebGLUniformLocation | null;
-  parameters: number;
-  /** Whether the parameter block is bound to uniform buffer binding zero. */
-  parametersBound: boolean;
-  parameterLocations: Map<string, WebGLUniformLocation | null>;
-  /** Per-draw uniform values last uploaded to this program, by location. */
-  values: Map<WebGLUniformLocation, number | Float32Array>;
-  material: WebGLUniformLocation | null;
-  lighting?: Record<string, WebGLUniformLocation | null>;
-  texture?: WebGLUniformLocation | null;
-  joints?: WebGLUniformLocation | null;
-  poseWeight?: WebGLUniformLocation | null;
-};
-
 /** Retained GUI record storage laid out by a Rust-owned attribute table. */
 type WebGlRetainedBatch = {
   vao: WebGLVertexArrayObject;
@@ -63,18 +55,6 @@ type WebGlRetainedBatch = {
   attributes: readonly (readonly [number, number, number])[];
   /** First record the attribute pointers address; draws from another repoint them. */
   based: number;
-};
-
-type WebGlRenderMesh = {
-  vao: WebGLVertexArrayObject;
-  vertex: WebGLBuffer;
-  color?: WebGLBuffer;
-  normal?: WebGLBuffer;
-  weight?: WebGLBuffer;
-  index: WebGLBuffer;
-  count: number;
-  uv?: WebGLBuffer;
-  skin?: [WebGLBuffer, WebGLBuffer];
 };
 
 /** Supply imports as `ipp_gl`; set memory after instantiate, before Rust attach. */
@@ -154,110 +134,16 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     throw new Error("WebGL renderbuffer size baseline unavailable");
   }
 
-  let maxParameterBytes = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE) as number;
-  let maxParameterTextures = Math.min(
-    gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) as number,
-    gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) as number,
-  );
   let surfaceDoubleSided: boolean | undefined;
   let boundProgram: WebGLProgram | null | undefined;
   let boundVertexArray: WebGLVertexArrayObject | null | undefined;
   let blendMode: number | undefined;
-  let boundShadowMap: number | undefined;
-  let ippSampler: WebGLSampler | null | undefined;
-
-  /** The shared IPP sampler (linear, clamp-to-edge) for portable programs. */
-  function portableSampler(): WebGLSampler {
-    if (!ippSampler) {
-      ippSampler = gl.createSampler();
-      if (!ippSampler) throw new Error("IPP sampler allocation failed");
-      gl.samplerParameteri(ippSampler, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.samplerParameteri(ippSampler, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.samplerParameteri(ippSampler, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.samplerParameteri(ippSampler, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    }
-    return ippSampler;
-  }
-
-  /*
-   * Framebuffer bindings, viewport and depth writes as this bridge last set
-   * them. Passes that interrupt a target (Surface cache repaints, glyph atlas
-   * population, shadow maps and the linear frame target) save and restore it
-   * without synchronous getParameter queries. Only this bridge changes the
-   * worker-owned context; creation and restoration read the defaults.
-   */
-  let drawFramebuffer: WebGLFramebuffer | null = null;
-  let readFramebuffer: WebGLFramebuffer | null = null;
-  let viewportState: readonly number[] = Array.from(
-    gl.getParameter(gl.VIEWPORT) as Int32Array,
-  );
-  let depthWrite = gl.getParameter(gl.DEPTH_WRITEMASK) as boolean;
-
-  function bindFramebuffers(
-    draw: WebGLFramebuffer | null,
-    read: WebGLFramebuffer | null,
-  ): void {
-    const drawChanged = draw !== drawFramebuffer;
-    const readChanged = read !== readFramebuffer;
-    if (drawChanged && readChanged && draw === read)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, draw);
-    else {
-      if (drawChanged) gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
-      if (readChanged) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
-    }
-    drawFramebuffer = draw;
-    readFramebuffer = read;
-  }
-
-  function setViewport(viewport: readonly number[]): void {
-    const [x, y, width, height] = viewport as [number, number, number, number];
-    const known = viewportState;
-    if (
-      known[0] === x &&
-      known[1] === y &&
-      known[2] === width &&
-      known[3] === height
-    )
-      return;
-    gl.viewport(x, y, width, height);
-    viewportState = [x, y, width, height];
-  }
-
-  function setDepthMask(enabled: boolean): void {
-    if (depthWrite === enabled) return;
-    gl.depthMask(enabled);
-    depthWrite = enabled;
-  }
-
-  type WebGlTarget = {
-    framebuffer: WebGLFramebuffer | null;
-    readFramebuffer: WebGLFramebuffer | null;
-    viewport: readonly number[];
-    depthMask: boolean;
-  };
-
-  /** The bound target; the viewport array is replaced, never mutated. */
-  function currentTarget(): WebGlTarget {
-    return {
-      framebuffer: drawFramebuffer,
-      readFramebuffer,
-      viewport: viewportState,
-      depthMask: depthWrite,
-    };
-  }
-
-  /** Deleting a bound framebuffer binds the default framebuffer. */
-  function forgetFramebuffer(framebuffer: WebGLFramebuffer): void {
-    if (drawFramebuffer === framebuffer) drawFramebuffer = null;
-    if (readFramebuffer === framebuffer) readFramebuffer = null;
-  }
-
   function invalidateSubmission(): void {
     surfaceDoubleSided = undefined;
     boundProgram = undefined;
     boundVertexArray = undefined;
     blendMode = undefined;
-    boundShadowMap = undefined;
+    framebuffers.invalidateShadow();
   }
 
   let surfaceMultiDraw = gl.getExtension("WEBGL_multi_draw");
@@ -326,35 +212,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
   }
 
   let lossExtension = gl.getExtension("WEBGL_lose_context");
-  const programs = new Map<number, WebGlRenderProgram>();
-  const meshes = new Map<number, WebGlRenderMesh>();
-  const textures = new Map<number, WebGLTexture>();
-  const textureExtents = new Map<number, readonly [number, number]>();
-  const surfacePaths = new Map<
-    number,
-    {
-      texture: WebGLTexture;
-      bandTexture: WebGLTexture;
-      vao: WebGLVertexArrayObject;
-      /** Curve texels, including contour terminators. */
-      count: number;
-      width: number;
-      height: number;
-      curveBits: number;
-      bandBits: number;
-      bandHeight: number;
-      /** Power of two converting fixed-point curve texels to path units. */
-      scale: number;
-      bandCount: number;
-      bandWidth: number;
-    }
-  >();
   let surfaceQuadVao: WebGLVertexArrayObject | null = null;
-  /** Retained analytic instance streams, each with its own instanced vertex array. */
-  const surfaceInstanceStreams = new Map<
-    number,
-    { vao: WebGLVertexArrayObject; vbo: WebGLBuffer; count: number }
-  >();
   const guiBatches = new Map<number, WebGlRetainedBatch>();
   const glyphAtlasPages = new Map<
     number,
@@ -487,22 +345,26 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     blendMode = undefined;
   }
 
-  /** Bind a path's curve texture to unit 0 and its band texture to unit 1. */
-  function bindPathTextures(path: {
-    texture: WebGLTexture;
-    bandTexture: WebGLTexture;
-  }): void {
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, path.texture);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, path.bandTexture);
-  }
-
   /** Unbind unit 1 after a path draw, which also holds the shadow map. */
   function releaseBandTexture(): void {
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0);
-    boundShadowMap = undefined;
+    framebuffers.invalidateShadow();
+  }
+
+  function beginSurfaceBlend() {
+    if (blendMode !== 2) {
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFuncSeparate(
+        gl.SRC_ALPHA,
+        gl.ONE_MINUS_SRC_ALPHA,
+        gl.ONE,
+        gl.ONE_MINUS_SRC_ALPHA,
+      );
+      setDepthMask(false);
+      blendMode = 2;
+    }
   }
 
   /** Antialiasing viewport of Surface draws: atlas page, then cache target, then drawing buffer. */
@@ -513,283 +375,10 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
       return [surfaceCacheTarget.width, surfaceCacheTarget.height];
     return [gl.drawingBufferWidth, gl.drawingBufferHeight];
   }
-  const shadows = new Map<
-    number,
-    { texture: WebGLTexture; framebuffer: WebGLFramebuffer; size: number }
-  >();
-  let shadowTarget: WebGlTarget | undefined;
-  const decoder = new TextDecoder("utf-8", { fatal: true });
   const encoder = new TextEncoder();
   let memory: WebAssembly.Memory | undefined;
   let floatMemory: Float32Array<ArrayBuffer> | undefined;
-  let wordMemory: Uint32Array<ArrayBuffer> | undefined;
-  let parameterCapacity = 0;
-  let instanceCapacity = 0;
   let nextId = 1;
-  let parameterBuffer: WebGLBuffer | null = null;
-  /** Whether `parameterBuffer` is bound to uniform buffer binding zero. */
-  let parameterBufferBound = false;
-  let linearTarget:
-    | {
-        framebuffer: WebGLFramebuffer;
-        color: WebGLTexture;
-        depth: WebGLRenderbuffer;
-        vao: WebGLVertexArrayObject;
-        program: WebGLProgram;
-        /** Whether the program's sampler selects unit 0; set on first use. */
-        samplerSet: boolean;
-        width: number;
-        height: number;
-      }
-    | undefined;
-  let presentationTarget: WebGlTarget | undefined;
-
-  function releaseLinearTarget() {
-    if (!linearTarget) return;
-    forgetFramebuffer(linearTarget.framebuffer);
-    gl.deleteFramebuffer(linearTarget.framebuffer);
-    gl.deleteTexture(linearTarget.color);
-    gl.deleteRenderbuffer(linearTarget.depth);
-    gl.deleteVertexArray(linearTarget.vao);
-    gl.deleteProgram(linearTarget.program);
-    linearTarget = undefined;
-  }
-
-  function beginLinearTarget(
-    width: number,
-    height: number,
-    vertex: string,
-    fragment: string,
-  ) {
-    if (width > maxTextureSize || height > maxTextureSize)
-      throw new Error("Linear target exceeds texture limits");
-    const previous = currentTarget();
-    if (
-      linearTarget &&
-      (linearTarget.width !== width || linearTarget.height !== height)
-    )
-      releaseLinearTarget();
-    if (!linearTarget) {
-      const framebuffer = gl.createFramebuffer(),
-        color = gl.createTexture(),
-        depth = gl.createRenderbuffer(),
-        vao = gl.createVertexArray(),
-        program = gl.createProgram();
-      let vs: WebGLShader | undefined, fs: WebGLShader | undefined;
-      try {
-        if (!framebuffer || !color || !depth || !vao || !program)
-          throw new Error("Linear target allocation failed");
-        vs = compile(gl.VERTEX_SHADER, vertex);
-        fs = compile(gl.FRAGMENT_SHADER, fragment);
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS))
-          throw new Error(
-            gl.getProgramInfoLog(program) || "Presentation shader link failed",
-          );
-        gl.bindTexture(gl.TEXTURE_2D, color);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          // sRGB storage preserves dark gradients at 8 bits. The framebuffer
-          // blends in linear space, and sampling decodes before presentation.
-          gl.SRGB8_ALPHA8,
-          width,
-          height,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          null,
-        );
-        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-        gl.renderbufferStorage(
-          gl.RENDERBUFFER,
-          gl.DEPTH_COMPONENT24,
-          width,
-          height,
-        );
-        bindFramebuffers(framebuffer, framebuffer);
-        gl.framebufferTexture2D(
-          gl.FRAMEBUFFER,
-          gl.COLOR_ATTACHMENT0,
-          gl.TEXTURE_2D,
-          color,
-          0,
-        );
-        gl.framebufferRenderbuffer(
-          gl.FRAMEBUFFER,
-          gl.DEPTH_ATTACHMENT,
-          gl.RENDERBUFFER,
-          depth,
-        );
-        if (
-          gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
-        )
-          throw new Error("Incomplete linear target");
-        check();
-        linearTarget = {
-          framebuffer,
-          color,
-          depth,
-          vao,
-          program,
-          samplerSet: false,
-          width,
-          height,
-        };
-      } catch (error) {
-        if (framebuffer) forgetFramebuffer(framebuffer);
-        gl.deleteFramebuffer(framebuffer);
-        gl.deleteTexture(color);
-        gl.deleteRenderbuffer(depth);
-        gl.deleteVertexArray(vao);
-        gl.deleteProgram(program);
-        bindFramebuffers(previous.framebuffer, previous.readFramebuffer);
-        throw error;
-      } finally {
-        if (vs) gl.deleteShader(vs);
-        if (fs) gl.deleteShader(fs);
-      }
-    }
-    presentationTarget = previous;
-    bindFramebuffers(linearTarget.framebuffer, linearTarget.framebuffer);
-  }
-
-  function presentLinearTarget() {
-    const previous = presentationTarget,
-      target = linearTarget;
-    if (!previous || !target) return;
-    presentationTarget = undefined;
-    bindFramebuffers(previous.framebuffer, previous.readFramebuffer);
-    setViewport([0, 0, target.width, target.height]);
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    surfaceDoubleSided = true;
-    gl.disable(gl.BLEND);
-    setDepthMask(false);
-    // Draws before the next begin_frame, such as Surface cache repaints,
-    // must reapply their blending.
-    blendMode = undefined;
-    useProgram(target.program);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindSampler(0, null);
-    gl.bindTexture(gl.TEXTURE_2D, target.color);
-    if (!target.samplerSet) {
-      gl.uniform1i(gl.getUniformLocation(target.program, "u_texture"), 0);
-      target.samplerSet = true;
-    }
-    bindVertexArray(target.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    setViewport(previous.viewport);
-    setDepthMask(true);
-  }
-
-  function parameterLocation(program: WebGlRenderProgram, name: string) {
-    if (!program.parameterLocations.has(name))
-      program.parameterLocations.set(
-        name,
-        gl.getUniformLocation(program.object, name),
-      );
-    return program.parameterLocations.get(name)!;
-  }
-
-  /*
-   * Uniform values belong to their program and persist across draws, frames
-   * and targets. Only this bridge sets them and programs are never relinked,
-   * so these helpers skip values the current program already holds. Values
-   * compare with Object.is, so a signed zero still uploads.
-   */
-  function programInt(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation | null | undefined,
-    value: number,
-  ): void {
-    if (!location || Object.is(program.values.get(location), value)) return;
-    program.values.set(location, value);
-    gl.uniform1i(location, value);
-  }
-
-  function programFloat(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation | null | undefined,
-    value: number,
-  ): void {
-    if (!location || Object.is(program.values.get(location), value)) return;
-    program.values.set(location, value);
-    gl.uniform1f(location, value);
-  }
-
-  /** Record `count` floats for `location`; true when they must be uploaded. */
-  function changedFloats(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation,
-    values: ArrayLike<number>,
-    offset: number,
-    count: number,
-  ): boolean {
-    let known = program.values.get(location);
-    if (!(known instanceof Float32Array) || known.length !== count) {
-      known = new Float32Array(count);
-      program.values.set(location, known);
-      for (let index = 0; index < count; index++)
-        known[index] = values[offset + index]!;
-      return true;
-    }
-    let changed = false;
-    for (let index = 0; index < count; index++) {
-      const value = values[offset + index]!;
-      if (!Object.is(known[index], value)) {
-        known[index] = value;
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  function programVec4(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation | null | undefined,
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-  ): void {
-    if (!location || !changedFloats(program, location, [x, y, z, w], 0, 4))
-      return;
-    gl.uniform4f(location, x, y, z, w);
-  }
-
-  /** Set a vec4 uniform from WASM memory if it changed. */
-  function programVec4At(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation | null | undefined,
-    pointer: number,
-  ): void {
-    if (!location) return;
-    const memory = wholeFloats(pointer, 4);
-    if (changedFloats(program, location, memory, pointer / 4, 4))
-      gl.uniform4fv(location, memory, pointer / 4, 4);
-  }
-
-  /** Set a mat4 uniform from WASM memory if it changed. */
-  function programMatrixAt(
-    program: WebGlRenderProgram,
-    location: WebGLUniformLocation | null | undefined,
-    pointer: number,
-  ): void {
-    if (!location) return;
-    const memory = wholeFloats(pointer, 16);
-    if (changedFloats(program, location, memory, pointer / 4, 16))
-      gl.uniformMatrix4fv(location, false, memory, pointer / 4, 16);
-  }
-
-  let shaderProgramsCreated = 0;
-  let shaderProgramAttempts = 0;
   let disposed = false;
   let lastError = "WebGL operation failed";
 
@@ -960,112 +549,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     checkDraw();
   };
 
-  /** Header texels per packed path: an offset and count for 16 + 16 bands. */
-  const SURFACE_BAND_HEADER_TEXELS = 64;
-
-  /**
-   * Width and rows for `count` packed path texels within the texture size
-   * limit, balancing rows so padding stays below one texel per row.
-   */
-  const surfaceTexelLayout = (
-    count: number,
-  ): { width: number; rows: number } | undefined => {
-    if (count === 0) return undefined;
-    const rows = Math.ceil(count / maxTextureSize);
-    if (rows > maxTextureSize) return undefined;
-    return { width: Math.ceil(count / rows), rows };
-  };
-
-  /**
-   * Allocate the bound texture and copy `values` into it in row order, leaving
-   * the unused end of the last row undefined, without a padded staging copy.
-   */
-  const uploadSurfaceTexels = (
-    layout: { width: number; rows: number },
-    lanes: number,
-    internalFormat: number,
-    format: number,
-    type: number,
-    values: Int16Array | Int32Array | Uint16Array | Uint32Array,
-    allocate = true,
-  ): void => {
-    const { width, rows } = layout;
-    const count = values.length / lanes;
-    const fullRows = Math.floor(count / width);
-    const remainder = count - fullRows * width;
-    if (allocate) {
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        internalFormat,
-        width,
-        rows,
-        0,
-        format,
-        type,
-        null,
-      );
-    }
-    if (fullRows > 0)
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        0,
-        width,
-        fullRows,
-        format,
-        type,
-        values.subarray(0, fullRows * width * lanes),
-      );
-    if (remainder > 0)
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        fullRows,
-        remainder,
-        1,
-        format,
-        type,
-        values.subarray(fullRows * width * lanes),
-      );
-  };
-
-  /**
-   * View a packed analytic instance stream of `count` sixteen-float instances after
-   * validating each descriptor against the path's curve and band ranges.
-   */
-  const surfaceInstanceValues = (
-    pathHandle: number,
-    instancePointer: number,
-    count: number,
-  ): Float32Array<ArrayBuffer> => {
-    const path = surfacePaths.get(pathHandle >>> 0);
-    count >>>= 0;
-    if (!path) throw new Error("Stale surface path handle");
-    if (count === 0) throw new Error("Empty surface instance stream");
-    const values = floats(instancePointer >>> 0, count * 16);
-    for (let index = 0; index < count; index += 1) {
-      const base = index * 16;
-      const curveStart = values[base + 12]!;
-      const curveCount = values[base + 13]!;
-      const bandOffset = values[base + 14]!;
-      if (
-        curveCount <= 0 ||
-        curveStart + curveCount > path.count ||
-        bandOffset < 0 ||
-        bandOffset + SURFACE_BAND_HEADER_TEXELS > path.bandCount
-      )
-        throw new Error("Invalid surface instance range");
-    }
-    return values;
-  };
-
   function wholeFloats(
     pointer: number,
     count: number,
@@ -1076,51 +559,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     return floatMemory;
   }
 
-  function wholeWords(
-    pointer: number,
-    count: number,
-  ): Uint32Array<ArrayBuffer> {
-    const current = buffer(pointer, count * 4, 4);
-    if (wordMemory?.buffer !== current) wordMemory = new Uint32Array(current);
-    return wordMemory;
-  }
-
-  function matrixUniform(
-    location: WebGLUniformLocation | null,
-    pointer: number,
-    count: number,
-  ): void {
-    gl.uniformMatrix4fv(
-      location,
-      false,
-      wholeFloats(pointer, count),
-      pointer / 4,
-      count,
-    );
-  }
-
-  function vector3Uniform(
-    location: WebGLUniformLocation | null,
-    pointer: number,
-    count: number,
-  ): void {
-    gl.uniform3fv(location, wholeFloats(pointer, count), pointer / 4, count);
-  }
-
-  function vector4Uniform(
-    location: WebGLUniformLocation | null,
-    pointer: number,
-    count: number,
-  ): void {
-    gl.uniform4fv(location, wholeFloats(pointer, count), pointer / 4, count);
-  }
-
-  function source(pointer: number, length: number): string {
-    return decoder.decode(
-      new Uint8Array(buffer(pointer, length), pointer, length),
-    );
-  }
-
   function status(operation: () => number): number {
     try {
       live();
@@ -1129,31 +567,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
       lastError = error instanceof Error ? error.message : String(error);
       return 0;
     }
-  }
-
-  function compile(kind: number, text: string): WebGLShader {
-    const shader = gl.createShader(kind);
-    if (!shader) throw new Error("WebGL shader allocation failed");
-    gl.shaderSource(shader, text);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const message =
-        gl.getShaderInfoLog(shader) || "WebGL shader compilation failed";
-      gl.deleteShader(shader);
-      throw new Error(message);
-    }
-    return shader;
-  }
-
-  function deleteMesh(mesh: WebGlRenderMesh): void {
-    gl.deleteVertexArray(mesh.vao);
-    gl.deleteBuffer(mesh.vertex);
-    gl.deleteBuffer(mesh.index);
-    if (mesh.color) gl.deleteBuffer(mesh.color);
-    if (mesh.normal) gl.deleteBuffer(mesh.normal);
-    if (mesh.skin) for (const value of mesh.skin) gl.deleteBuffer(value);
-    if (mesh.weight) gl.deleteBuffer(mesh.weight);
-    if (mesh.uv) gl.deleteBuffer(mesh.uv);
   }
 
   function resize(width: number, height: number): void {
@@ -1176,13 +589,81 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     checkDraw();
   }
 
+  const commands: WebGlCommands = {
+    get disposed() {
+      return disposed;
+    },
+    get maxTextureSize() {
+      return maxTextureSize;
+    },
+    id,
+    status,
+    check,
+    checkDraw,
+    buffer,
+    floats,
+    wholeFloats,
+    useProgram,
+    bindVertexArray,
+    invalidateSubmission,
+  };
+  const textureStorage = createWebGlTextures(gl, commands);
+  const { textures, textureExtents } = textureStorage;
+  const shaderPrograms = createWebGlPrograms(
+    gl,
+    commands,
+    textures,
+    () => surfaceCacheTarget !== undefined || glyphAtlasTarget !== undefined,
+  );
+  const {
+    programs,
+    parameterLocation,
+    programInt,
+    programFloat,
+    programVec4,
+    programVec4At,
+    programMatrixAt,
+    matrixUniform,
+    vector3Uniform,
+    vector4Uniform,
+    source,
+  } = shaderPrograms;
+  const meshStorage = createWebGlMeshes(gl, commands, shaderPrograms, textures);
+  const { meshes } = meshStorage;
+  const pathStorage = createWebGlPaths(gl, commands, shaderPrograms, {
+    beginSurfaceBlend,
+    activeSurfaceViewport,
+    releaseBandTexture,
+  });
+
+  const framebuffers = createWebGlFramebuffers(gl, commands, shaderPrograms, {
+    get maxViewport() {
+      return maxViewport;
+    },
+    invalidateBlend() {
+      blendMode = undefined;
+    },
+    disableCulling() {
+      gl.disable(gl.CULL_FACE);
+      surfaceDoubleSided = true;
+    },
+  });
+  const {
+    bindFramebuffers,
+    setViewport,
+    setDepthMask,
+    currentTarget,
+    forgetFramebuffer,
+    beginLinearTarget,
+    presentLinearTarget,
+  } = framebuffers;
   const textureReadback = createWebGlTextureReadback(gl, {
     texture: (id) => textures.get(id),
     id,
     live,
     check,
     memory: buffer,
-    target: () => ({ draw: drawFramebuffer, read: readFramebuffer }),
+    target: framebuffers.readbackTarget,
     bind: bindFramebuffers,
   });
 
@@ -1200,80 +681,59 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
   });
   const completionFences = createWebGlCompletionFences(gl, { id, live, check });
 
-  function lost(event: Event): void {
-    linearTarget = undefined;
-    presentationTarget = undefined;
-    ippSampler = undefined;
-    parameterBuffer = null;
-    parameterBufferBound = false;
-    parameterCapacity = 0;
-    instanceCapacity = 0;
-    instanceBuffer = null;
-    instanceCount = 0;
-    surfacePaths.clear();
+  function resetResources(lost: boolean): void {
+    textureReadback.reset(lost);
+    webImages.reset();
+    completionFences.reset(lost);
+    framebuffers.reset(lost);
+    pathStorage.reset(lost);
+    shaderPrograms.reset(lost);
+    meshStorage.reset(lost);
+    textureStorage.reset(lost);
+    if (!lost) {
+      for (const batch of guiBatches.values()) {
+        gl.deleteVertexArray(batch.vao);
+        gl.deleteBuffer(batch.vbo);
+      }
+      for (const page of glyphAtlasPages.values())
+        gl.deleteFramebuffer(page.framebuffer);
+      for (const target of surfaceCacheTargets.values()) {
+        gl.deleteFramebuffer(target.framebuffer);
+        gl.deleteTexture(target.texture);
+        if (target.ownership) gl.deleteTexture(target.ownership);
+        if (target.depth) gl.deleteRenderbuffer(target.depth);
+      }
+      gl.deleteVertexArray(surfaceQuadVao);
+    }
     surfaceQuadVao = null;
-    surfaceInstanceStreams.clear();
     surfaceCacheTargets.clear();
     surfaceCacheTarget = undefined;
     guiBatches.clear();
     glyphAtlasPages.clear();
     glyphAtlasTarget = undefined;
+    invalidateSubmission();
+  }
 
+  function lost(event: Event): void {
     event.preventDefault();
     if (IPP_INSTRUMENTATION) {
       gpuQueries!.reset();
       glCalls!.contextLost();
     }
-    invalidateSubmission();
-    programs.clear();
-    meshes.clear();
-    textureReadback.reset(true);
-    webImages.reset();
-    completionFences.reset(true);
-    textures.clear();
-    textureExtents.clear();
-    shadows.clear();
-    shadowTarget = undefined;
+    resetResources(true);
   }
 
   function restored(): void {
     initializeAttributeDefaults();
     capabilities = deviceCapabilities();
-    ippSampler = undefined;
-    parameterBufferBound = false;
-    // A restored context starts from default bindings and state.
-    drawFramebuffer = null;
-    readFramebuffer = null;
-    viewportState = Array.from(gl.getParameter(gl.VIEWPORT) as Int32Array);
-    depthWrite = gl.getParameter(gl.DEPTH_WRITEMASK) as boolean;
-    programs.clear();
-    meshes.clear();
-    textureReadback.reset(true);
-    webImages.reset();
-    completionFences.reset(true);
-    textures.clear();
-    textureExtents.clear();
-    surfacePaths.clear();
-    surfaceQuadVao = null;
-    surfaceInstanceStreams.clear();
-    surfaceCacheTargets.clear();
-    surfaceCacheTarget = undefined;
-    guiBatches.clear();
-    glyphAtlasPages.clear();
-    glyphAtlasTarget = undefined;
-    shadows.clear();
-    shadowTarget = undefined;
+    resetResources(true);
+    framebuffers.restore();
     gl.drawingBufferColorSpace = "srgb";
     if (IPP_INSTRUMENTATION) gpuQueries!.restore();
     maxViewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
     maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
     maxRenderbufferSize = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number;
-    maxParameterBytes = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE) as number;
-    maxParameterTextures = Math.min(
-      gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) as number,
-      gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) as number,
-    );
-    invalidateSubmission();
+    shaderPrograms.restore();
     lossExtension = gl.getExtension("WEBGL_lose_context");
     surfaceMultiDraw = gl.getExtension("WEBGL_multi_draw");
   }
@@ -1281,309 +741,12 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
   canvas.addEventListener("webglcontextlost", lost);
   canvas.addEventListener("webglcontextrestored", restored);
 
-  function createMesh(
-    vptr: number,
-    vertexCount: number,
-    colorPointer: number,
-    iptr: number,
-    indexCount: number,
-    normalPointer = 0,
-    uvPointer = 0,
-    weightPointer = 0,
-  ): number {
-    return status(() => {
-      const vertices = floats(vptr >>> 0, (vertexCount >>> 0) * 3);
-      const indices = new Uint16Array(
-        buffer(iptr >>> 0, (indexCount >>> 0) * 2, 2),
-        iptr >>> 0,
-        indexCount >>> 0,
-      );
-      const vao = gl.createVertexArray();
-      const vertex = gl.createBuffer();
-      const index = gl.createBuffer();
-      let uv: WebGLBuffer | null = null;
-      let color: WebGLBuffer | null = null;
-      let normal: WebGLBuffer | null = null;
-      let weight: WebGLBuffer | null = null;
-      let retained = false;
-      try {
-        if (!vao || !vertex || !index)
-          throw new Error("WebGL mesh allocation failed");
-        bindVertexArray(vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, vertex);
-        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-        if (normalPointer !== 0) {
-          normal = gl.createBuffer();
-          if (!normal) throw new Error("WebGL normal allocation failed");
-          gl.bindBuffer(gl.ARRAY_BUFFER, normal);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            floats(normalPointer >>> 0, (vertexCount >>> 0) * 3),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(4);
-          gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 0, 0);
-        }
-        if (colorPointer !== 0) {
-          color = gl.createBuffer();
-          if (!color) throw new Error("WebGL color allocation failed");
-          gl.bindBuffer(gl.ARRAY_BUFFER, color);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            floats(colorPointer >>> 0, (vertexCount >>> 0) * 3),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(1);
-          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-        }
-        if (uvPointer !== 0) {
-          uv = gl.createBuffer();
-          if (!uv) throw new Error("WebGL UV allocation failed");
-          gl.bindBuffer(gl.ARRAY_BUFFER, uv);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            floats(uvPointer >>> 0, (vertexCount >>> 0) * 2),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(2);
-          gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
-        }
-        if (weightPointer !== 0) {
-          weight = gl.createBuffer();
-          if (!weight) throw new Error("WebGL weight allocation failed");
-          gl.bindBuffer(gl.ARRAY_BUFFER, weight);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            new Uint8Array(
-              buffer(weightPointer >>> 0, vertexCount >>> 0),
-              weightPointer >>> 0,
-              vertexCount >>> 0,
-            ),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(3);
-          gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, true, 0, 0);
-        }
-        check();
-        const handle = id();
-        meshes.set(handle, {
-          vao,
-          vertex,
-          index,
-          count: indices.length,
-          ...(color ? { color } : {}),
-          ...(normal ? { normal } : {}),
-          ...(weight ? { weight } : {}),
-          ...(uv ? { uv } : {}),
-        });
-        retained = true;
-        return handle;
-      } finally {
-        bindVertexArray(null);
-        gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        if (!retained) {
-          gl.deleteVertexArray(vao);
-          gl.deleteBuffer(vertex);
-          gl.deleteBuffer(index);
-          gl.deleteBuffer(color);
-          gl.deleteBuffer(normal);
-          gl.deleteBuffer(weight);
-          gl.deleteBuffer(uv);
-        }
-      }
-    });
-  }
-
-  let instanceBuffer: WebGLBuffer | null = null;
-  let instanceCount = 0;
-
-  function prepareParameterStorage(
-    program: WebGlRenderProgram,
-    count: number,
-    textureCount: number,
-  ): void {
-    if (
-      count * 4 > maxParameterBytes ||
-      textureCount + 2 > maxParameterTextures
-    )
-      throw new Error("Custom material exceeds parameter limits");
-    if (
-      count === 0 ||
-      program.parameters === gl.INVALID_INDEX ||
-      (parameterBuffer && count * 4 <= parameterCapacity)
-    )
-      return;
-    parameterBuffer ??= gl.createBuffer();
-    if (!parameterBuffer) throw new Error("Parameter buffer allocation failed");
-    const capacity = Math.max(count * 4, parameterCapacity * 2, 256);
-    gl.bindBuffer(gl.UNIFORM_BUFFER, parameterBuffer);
-    gl.bufferData(gl.UNIFORM_BUFFER, capacity, gl.STREAM_DRAW);
-    check();
-    parameterCapacity = capacity;
-  }
-
-  function drawMesh(
-    programId: number,
-    meshId: number,
-    mvpPointer: number,
-    materialPointer: number,
-    textureId = 0,
-    poseId = 0,
-    poseWeight = 0,
-  ): number {
-    return status(() => {
-      const program = programs.get(programId >>> 0);
-      const mesh = meshes.get(meshId >>> 0);
-      if (!program || !mesh) throw new Error("WebGL resource handle is stale");
-      useProgram(program.object);
-      matrixUniform(program.mvp, mvpPointer >>> 0, 16);
-      vector3Uniform(program.material, materialPointer >>> 0, 3);
-      if (program.texture) {
-        const texture = textureId === 0 ? null : textures.get(textureId >>> 0);
-        if (texture === undefined)
-          throw new Error("WebGL texture handle is stale");
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindSampler(0, null);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        programInt(program, program.texture, 0);
-      }
-      const target = poseId !== 0 ? meshes.get(poseId >>> 0) : undefined;
-      if (poseId !== 0 && !target)
-        throw new Error("WebGL mesh pose handle is stale");
-      bindVertexArray(mesh.vao);
-      try {
-        if (target) {
-          gl.uniform1f(program.poseWeight!, poseWeight);
-          gl.bindBuffer(gl.ARRAY_BUFFER, target.vertex);
-          gl.enableVertexAttribArray(7);
-          gl.vertexAttribPointer(7, 3, gl.FLOAT, false, 0, 0);
-          if (mesh.normal && target.normal) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, target.normal);
-            gl.enableVertexAttribArray(8);
-            gl.vertexAttribPointer(8, 3, gl.FLOAT, false, 0, 0);
-          }
-        }
-        if (instanceCount > 0) {
-          gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-          for (let slot = 9; slot < 14; slot++) {
-            gl.enableVertexAttribArray(slot);
-            gl.vertexAttribPointer(
-              slot,
-              4,
-              gl.FLOAT,
-              false,
-              80,
-              (slot - 9) * 16,
-            );
-            gl.vertexAttribDivisor(slot, 1);
-          }
-          gl.drawElementsInstanced(
-            gl.TRIANGLES,
-            mesh.count,
-            gl.UNSIGNED_SHORT,
-            0,
-            instanceCount,
-          );
-          gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertex);
-          for (let slot = 9; slot < 14; slot++) {
-            gl.vertexAttribDivisor(slot, 0);
-            gl.disableVertexAttribArray(slot);
-            gl.vertexAttribPointer(slot, 3, gl.FLOAT, false, 0, 0);
-          }
-        } else {
-          gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
-        }
-      } finally {
-        if (target) {
-          // Disabling alone retains the target buffer in the VAO. Replace both
-          // pointers before a target resource may unload or be replaced.
-          gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertex);
-          for (const slot of [7, 8]) {
-            gl.vertexAttribPointer(slot, 3, gl.FLOAT, false, 0, 0);
-            gl.disableVertexAttribArray(slot);
-          }
-          gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        }
-      }
-      checkDraw();
-      return 1;
-    });
-  }
-
-  const skinImports = {
-    mesh_skin(
-      meshId: number,
-      indicesPointer: number,
-      weightsPointer: number,
-      count: number,
-    ): number {
-      return status(() => {
-        const mesh = meshes.get(meshId >>> 0);
-        if (!mesh || mesh.skin) throw new Error("Invalid mesh skin attachment");
-        const indices = gl.createBuffer();
-        const weights = gl.createBuffer();
-        let retained = false;
-        try {
-          if (!indices || !weights)
-            throw new Error("WebGL skin allocation failed");
-          bindVertexArray(mesh.vao);
-          gl.bindBuffer(gl.ARRAY_BUFFER, indices);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            new Uint8Array(
-              buffer(indicesPointer >>> 0, (count >>> 0) * 4),
-              indicesPointer >>> 0,
-              (count >>> 0) * 4,
-            ),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(5);
-          gl.vertexAttribPointer(5, 4, gl.UNSIGNED_BYTE, false, 0, 0);
-          gl.bindBuffer(gl.ARRAY_BUFFER, weights);
-          gl.bufferData(
-            gl.ARRAY_BUFFER,
-            floats(weightsPointer >>> 0, (count >>> 0) * 4),
-            gl.STATIC_DRAW,
-          );
-          gl.enableVertexAttribArray(6);
-          gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 0, 0);
-          check();
-          mesh.skin = [indices, weights];
-          retained = true;
-          return 1;
-        } finally {
-          bindVertexArray(null);
-          gl.bindBuffer(gl.ARRAY_BUFFER, null);
-          if (!retained) {
-            gl.deleteBuffer(indices);
-            gl.deleteBuffer(weights);
-          }
-        }
-      });
-    },
-    set_skin_palette(
-      programId: number,
-      pointer: number,
-      count: number,
-    ): number {
-      return status(() => {
-        const program = programs.get(programId >>> 0);
-        if (!program || count < 1 || count > 32)
-          throw new Error("Invalid skin palette");
-        if (!program.joints) return 1;
-        useProgram(program.object);
-        matrixUniform(program.joints, pointer >>> 0, count * 16);
-        checkDraw();
-        return 1;
-      });
-    },
-  };
-
   const imports: WebAssembly.Imports[string] = {
+    ...framebuffers.imports,
+    ...meshStorage.imports,
+    ...textureStorage.imports,
+    ...shaderPrograms.imports,
+    ...pathStorage.imports,
     set_draw_checks(enabled: number): void {
       exhaustiveDrawChecks = enabled !== 0;
     },
@@ -1594,107 +757,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         maxRenderbufferSize,
         maxTextureSize,
       );
-    },
-    prepare_custom_parameters(
-      handle: number,
-      count: number,
-      textureCount: number,
-    ): number {
-      return status(() => {
-        const program = programs.get(handle >>> 0);
-        if (!program) throw new Error("Unknown custom program");
-        prepareParameterStorage(program, count >>> 0, textureCount >>> 0);
-        checkDraw();
-        return 1;
-      });
-    },
-    set_custom_parameters(
-      handle: number,
-      pointer: number,
-      count: number,
-      textureCount: number,
-      alphaMode: number,
-      alphaCutoff: number,
-    ): number {
-      return status(() => {
-        const program = programs.get(handle >>> 0);
-        if (!program) throw new Error("Unknown custom program");
-        prepareParameterStorage(program, count >>> 0, textureCount >>> 0);
-        useProgram(program.object);
-        if (count > 0 && program.parameters !== gl.INVALID_INDEX) {
-          gl.bindBuffer(gl.UNIFORM_BUFFER, parameterBuffer);
-          gl.bufferSubData(
-            gl.UNIFORM_BUFFER,
-            0,
-            wholeWords(pointer >>> 0, count),
-            (pointer >>> 0) / 4,
-            count,
-          );
-          if (!parameterBufferBound) {
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, parameterBuffer);
-            parameterBufferBound = true;
-          }
-          if (!program.parametersBound) {
-            gl.uniformBlockBinding(program.object, program.parameters, 0);
-            program.parametersBound = true;
-          }
-        }
-        programInt(
-          program,
-          parameterLocation(program, "u_alpha_mode"),
-          alphaMode,
-        );
-        programFloat(
-          program,
-          parameterLocation(program, "u_alpha_cutoff"),
-          alphaCutoff,
-        );
-        checkDraw();
-        return 1;
-      });
-    },
-    bind_custom_texture(
-      handle: number,
-      index: number,
-      pointer: number,
-      length: number,
-      texture: number,
-      portableSampling: number,
-    ): number {
-      return status(() => {
-        const program = programs.get(handle >>> 0),
-          object = textures.get(texture >>> 0);
-        if (!program || !object) throw new Error("Custom texture unavailable");
-        const unit = index + 2;
-        useProgram(program.object);
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindSampler(unit, portableSampling ? portableSampler() : null);
-        gl.bindTexture(gl.TEXTURE_2D, object);
-        programInt(
-          program,
-          parameterLocation(
-            program,
-            `p_${source(pointer >>> 0, length >>> 0)}`,
-          ),
-          unit,
-        );
-        checkDraw();
-        return 1;
-      });
-    },
-    set_mesh_opacity(programId: number, opacity: number): number {
-      return status(() => {
-        const program = programs.get(programId >>> 0);
-        if (!program) throw new Error("WebGL program handle is stale");
-        useProgram(program.object);
-        programFloat(
-          program,
-          parameterLocation(program, "u_transparency"),
-          1 - opacity,
-        );
-        checkDraw();
-        return 1;
-      });
     },
     set_alpha_blend(enabled: number): number {
       return status(() => {
@@ -1735,360 +797,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
       },
     },
     ...{
-      surface_path_texture_limit(): number {
-        return disposed || gl.isContextLost() ? 0 : maxTextureSize;
-      },
-
-      create_surface_path(
-        curvePointer: number,
-        count: number,
-        curveBits: number,
-        scale: number,
-        bandPointer: number,
-        bandCount: number,
-        bandBits: number,
-        reuseHandle: number,
-      ): number {
-        return status(() => {
-          count >>>= 0;
-          bandCount >>>= 0;
-          curvePointer >>>= 0;
-          bandPointer >>>= 0;
-          const previous = reuseHandle
-            ? surfacePaths.get(reuseHandle >>> 0)
-            : undefined;
-          if (reuseHandle && !previous)
-            throw new Error("Stale derived path handle");
-          const keepCurves =
-            previous &&
-            previous.curveBits === curveBits &&
-            count <= previous.width * previous.height;
-          const keepBands =
-            previous &&
-            previous.bandBits === bandBits &&
-            bandCount <= previous.bandWidth * previous.bandHeight;
-          const reserve = (value: number) =>
-            surfaceTexelLayout(
-              previous
-                ? Math.min(
-                    2 ** Math.ceil(Math.log2(value)),
-                    maxTextureSize ** 2,
-                  )
-                : value,
-            );
-          const curveLayout = keepCurves
-            ? { width: previous.width, rows: previous.height }
-            : reserve(count);
-          const bandLayout = keepBands
-            ? { width: previous.bandWidth, rows: previous.bandHeight }
-            : reserve(bandCount);
-          if (
-            !curveLayout ||
-            !bandLayout ||
-            count > curveLayout.width * curveLayout.rows ||
-            bandCount > bandLayout.width * bandLayout.rows ||
-            !(scale > 0)
-          )
-            throw new Error("Surface path exceeds device limits");
-          // Fixed-point curve texels hold four signed lanes; see assets/paths.rs.
-          const curves =
-            curveBits === 16
-              ? new Int16Array(
-                  buffer(curvePointer, count * 8, 2),
-                  curvePointer,
-                  count * 4,
-                )
-              : new Int32Array(
-                  buffer(curvePointer, count * 16, 4),
-                  curvePointer,
-                  count * 4,
-                );
-          const bands =
-            bandBits === 16
-              ? new Uint16Array(
-                  buffer(bandPointer, bandCount * 2, 2),
-                  bandPointer,
-                  bandCount,
-                )
-              : new Uint32Array(
-                  buffer(bandPointer, bandCount * 4, 4),
-                  bandPointer,
-                  bandCount,
-                );
-          const texture = previous?.texture ?? gl.createTexture();
-          const bandTexture = previous?.bandTexture ?? gl.createTexture();
-          const vao = previous?.vao ?? gl.createVertexArray();
-          if (!texture || !bandTexture || !vao) {
-            if (texture) gl.deleteTexture(texture);
-            if (bandTexture) gl.deleteTexture(bandTexture);
-            if (vao) gl.deleteVertexArray(vao);
-            throw new Error("Surface path allocation failed");
-          }
-          let retained = false;
-          try {
-            gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            uploadSurfaceTexels(
-              curveLayout,
-              4,
-              curveBits === 16 ? gl.RGBA16I : gl.RGBA32I,
-              gl.RGBA_INTEGER,
-              curveBits === 16 ? gl.SHORT : gl.INT,
-              curves,
-              !keepCurves,
-            );
-            gl.bindTexture(gl.TEXTURE_2D, bandTexture);
-            uploadSurfaceTexels(
-              bandLayout,
-              1,
-              bandBits === 16 ? gl.R16UI : gl.R32UI,
-              gl.RED_INTEGER,
-              bandBits === 16 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
-              bands,
-              !keepBands,
-            );
-            gl.bindTexture(gl.TEXTURE_2D, null);
-            check();
-            const handle = reuseHandle || id();
-            surfacePaths.set(handle, {
-              texture,
-              bandTexture,
-              vao,
-              count,
-              width: curveLayout.width,
-              height: curveLayout.rows,
-              curveBits,
-              bandBits,
-              bandHeight: bandLayout.rows,
-              scale,
-              bandCount,
-              bandWidth: bandLayout.width,
-            });
-            retained = true;
-            return handle;
-          } finally {
-            if (!retained && !previous) {
-              gl.deleteTexture(texture);
-              gl.deleteTexture(bandTexture);
-              gl.deleteVertexArray(vao);
-            }
-          }
-        });
-      },
-      draw_surface_path(
-        programHandle: number,
-        pathHandle: number,
-        boundsPointer: number,
-        curveStart: number,
-        curveCount: number,
-        bandOffset: number,
-        mvpPointer: number,
-        placementPointer: number,
-        clipPointer: number,
-        colorPointer: number,
-        fillRule: number,
-      ): number {
-        return status(() => {
-          const program = programs.get(programHandle >>> 0);
-          const path = surfacePaths.get(pathHandle >>> 0);
-          if (!program || !path)
-            throw new Error("Stale surface program or path handle");
-          curveStart >>>= 0;
-          curveCount >>>= 0;
-          bandOffset >>>= 0;
-          if (curveCount === 0 || curveStart + curveCount > path.count)
-            throw new Error("Invalid surface curve range");
-          if (bandOffset + SURFACE_BAND_HEADER_TEXELS > path.bandCount)
-            throw new Error("Invalid surface band range");
-          if (blendMode !== 2) {
-            gl.enable(gl.BLEND);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.blendFuncSeparate(
-              gl.SRC_ALPHA,
-              gl.ONE_MINUS_SRC_ALPHA,
-              gl.ONE,
-              gl.ONE_MINUS_SRC_ALPHA,
-            );
-            setDepthMask(false);
-            blendMode = 2;
-          }
-          useProgram(program.object);
-          const uniform = (name: string) => parameterLocation(program, name);
-          programMatrixAt(program, program.mvp, mvpPointer >>> 0);
-          programVec4At(program, uniform("u_bounds"), boundsPointer >>> 0);
-          programVec4At(
-            program,
-            uniform("u_placement"),
-            placementPointer >>> 0,
-          );
-          programVec4At(program, uniform("u_clip"), clipPointer >>> 0);
-          programVec4At(program, uniform("u_color"), colorPointer >>> 0);
-          programInt(program, uniform("u_curves"), 0);
-          programFloat(program, uniform("u_curve_scale"), path.scale);
-          programInt(program, uniform("u_curve_start"), curveStart);
-          programInt(program, uniform("u_curve_width"), path.width);
-          programInt(program, uniform("u_fill_rule"), fillRule >>> 0);
-          programInt(program, uniform("u_bands"), 1);
-          programInt(program, uniform("u_band_offset"), bandOffset);
-          programInt(program, uniform("u_band_width"), path.bandWidth);
-          const [viewportWidth, viewportHeight] = activeSurfaceViewport();
-          programVec4(
-            program,
-            uniform("u_viewport"),
-            viewportWidth,
-            viewportHeight,
-            0,
-            0,
-          );
-          bindPathTextures(path);
-          bindVertexArray(path.vao);
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-          releaseBandTexture();
-          checkDraw();
-          return 1;
-        });
-      },
-      delete_surface_path(handle: number): void {
-        const path = surfacePaths.get(handle >>> 0);
-        surfacePaths.delete(handle >>> 0);
-        if (path && !disposed && !gl.isContextLost()) {
-          gl.deleteTexture(path.texture);
-          gl.deleteTexture(path.bandTexture);
-          gl.deleteVertexArray(path.vao);
-        }
-      },
-      create_surface_instances(
-        pathHandle: number,
-        instancePointer: number,
-        count: number,
-      ): number {
-        return status(() => {
-          const values = surfaceInstanceValues(
-            pathHandle,
-            instancePointer,
-            count,
-          );
-          const vao = gl.createVertexArray();
-          const vbo = gl.createBuffer();
-          if (!vao || !vbo) {
-            if (vao) gl.deleteVertexArray(vao);
-            if (vbo) gl.deleteBuffer(vbo);
-            throw new Error("Surface instance allocation failed");
-          }
-          bindVertexArray(vao);
-          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-          gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
-          for (let slot = 0; slot < 4; slot += 1) {
-            gl.enableVertexAttribArray(slot);
-            gl.vertexAttribPointer(slot, 4, gl.FLOAT, false, 64, slot * 16);
-            gl.vertexAttribDivisor(slot, 1);
-          }
-          bindVertexArray(null);
-          gl.bindBuffer(gl.ARRAY_BUFFER, null);
-          try {
-            check();
-          } catch (error) {
-            gl.deleteVertexArray(vao);
-            gl.deleteBuffer(vbo);
-            throw error;
-          }
-          const handle = id();
-          surfaceInstanceStreams.set(handle, {
-            vao,
-            vbo,
-            count: count >>> 0,
-          });
-          return handle;
-        });
-      },
-      update_surface_instances(
-        streamHandle: number,
-        pathHandle: number,
-        instancePointer: number,
-        count: number,
-      ): number {
-        return status(() => {
-          const stream = surfaceInstanceStreams.get(streamHandle >>> 0);
-          if (!stream) throw new Error("Stale surface instance handle");
-          const values = surfaceInstanceValues(
-            pathHandle,
-            instancePointer,
-            count,
-          );
-          // Replace the complete store; queued draws keep the previous one.
-          gl.bindBuffer(gl.ARRAY_BUFFER, stream.vbo);
-          gl.bufferData(gl.ARRAY_BUFFER, values, gl.STATIC_DRAW);
-          gl.bindBuffer(gl.ARRAY_BUFFER, null);
-          // Outside exhaustive mode the device checks this frame's end instead.
-          checkDraw();
-          stream.count = count >>> 0;
-          return 1;
-        });
-      },
-      delete_surface_instances(streamHandle: number): void {
-        const stream = surfaceInstanceStreams.get(streamHandle >>> 0);
-        surfaceInstanceStreams.delete(streamHandle >>> 0);
-        if (stream && !disposed && !gl.isContextLost()) {
-          gl.deleteVertexArray(stream.vao);
-          gl.deleteBuffer(stream.vbo);
-        }
-      },
-      draw_surface_instances(
-        programHandle: number,
-        pathHandle: number,
-        streamHandle: number,
-        mvpPointer: number,
-        clipPointer: number,
-        fillRule: number,
-      ): number {
-        return status(() => {
-          const program = programs.get(programHandle >>> 0);
-          const path = surfacePaths.get(pathHandle >>> 0);
-          const stream = surfaceInstanceStreams.get(streamHandle >>> 0);
-          if (!program || !path || !stream)
-            throw new Error("Stale surface instance handle");
-          if (stream.count === 0) return 1;
-          if (blendMode !== 2) {
-            gl.enable(gl.BLEND);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.blendFuncSeparate(
-              gl.SRC_ALPHA,
-              gl.ONE_MINUS_SRC_ALPHA,
-              gl.ONE,
-              gl.ONE_MINUS_SRC_ALPHA,
-            );
-            setDepthMask(false);
-            blendMode = 2;
-          }
-          useProgram(program.object);
-          const uniform = (name: string) => parameterLocation(program, name);
-          programMatrixAt(program, program.mvp, mvpPointer >>> 0);
-          programVec4At(program, uniform("u_clip"), clipPointer >>> 0);
-          programInt(program, uniform("u_curves"), 0);
-          programFloat(program, uniform("u_curve_scale"), path.scale);
-          programInt(program, uniform("u_curve_width"), path.width);
-          programInt(program, uniform("u_bands"), 1);
-          programInt(program, uniform("u_band_width"), path.bandWidth);
-          programInt(program, uniform("u_fill_rule"), fillRule >>> 0);
-          const [viewportWidth, viewportHeight] = activeSurfaceViewport();
-          programVec4(
-            program,
-            uniform("u_viewport"),
-            viewportWidth,
-            viewportHeight,
-            0,
-            0,
-          );
-          bindVertexArray(stream.vao);
-          bindPathTextures(path);
-          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, stream.count);
-          releaseBandTexture();
-          checkDraw();
-          return 1;
-        });
-      },
       draw_surface_bitmap(
         programHandle: number,
         textureHandle: number,
@@ -2102,18 +810,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
           const texture = textures.get(textureHandle >>> 0);
           if (!program || !texture)
             throw new Error("Stale surface bitmap handle");
-          if (blendMode !== 2) {
-            gl.enable(gl.BLEND);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.blendFuncSeparate(
-              gl.SRC_ALPHA,
-              gl.ONE_MINUS_SRC_ALPHA,
-              gl.ONE,
-              gl.ONE_MINUS_SRC_ALPHA,
-            );
-            setDepthMask(false);
-            blendMode = 2;
-          }
+          beginSurfaceBlend();
           if (!surfaceQuadVao) surfaceQuadVao = gl.createVertexArray();
           if (!surfaceQuadVao)
             throw new Error("Surface quad allocation failed");
@@ -2744,18 +1441,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
             atlas = textures.get(atlasHandle >>> 0);
             if (!atlas) throw new Error("Stale glyph atlas texture handle");
           }
-          if (blendMode !== 2) {
-            gl.enable(gl.BLEND);
-            gl.blendEquation(gl.FUNC_ADD);
-            gl.blendFuncSeparate(
-              gl.SRC_ALPHA,
-              gl.ONE_MINUS_SRC_ALPHA,
-              gl.ONE,
-              gl.ONE_MINUS_SRC_ALPHA,
-            );
-            setDepthMask(false);
-            blendMode = 2;
-          }
+          beginSurfaceBlend();
           useProgram(program.object);
           programMatrixAt(program, program.mvp, mvpPointer >>> 0);
           const [viewportWidth, viewportHeight] = activeSurfaceViewport();
@@ -2903,91 +1589,9 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         return page ? page.texture : 0;
       },
     },
-    create_program(
-      vptr: number,
-      vlen: number,
-      fptr: number,
-      flen: number,
-    ): number {
-      return status(() => {
-        // Depth bits describe the bound framebuffer. Surface cache targets and
-        // glyph atlas pages have no depth, and programs may be created lazily
-        // while one is bound during a repaint.
-        const offscreen =
-          surfaceCacheTarget !== undefined || glyphAtlasTarget !== undefined;
-        if (
-          (!offscreen && gl.getParameter(gl.DEPTH_BITS) < 16) ||
-          gl.getParameter(gl.MAX_VERTEX_ATTRIBS) < REQUIRED_VERTEX_ATTRIBUTES
-        ) {
-          throw new Error(
-            "Restored WebGL depth/attribute baseline unavailable",
-          );
-        }
-        shaderProgramAttempts++;
-        let vertex: WebGLShader | undefined;
-        let fragment: WebGLShader | undefined;
-        let object: WebGLProgram | null = null;
-        try {
-          vertex = compile(gl.VERTEX_SHADER, source(vptr >>> 0, vlen >>> 0));
-          fragment = compile(
-            gl.FRAGMENT_SHADER,
-            source(fptr >>> 0, flen >>> 0),
-          );
-          object = gl.createProgram();
-          if (!object) throw new Error("WebGL program allocation failed");
-          gl.attachShader(object, vertex);
-          gl.attachShader(object, fragment);
-          gl.linkProgram(object);
-          if (!gl.getProgramParameter(object, gl.LINK_STATUS)) {
-            throw new Error(
-              gl.getProgramInfoLog(object) || "WebGL program link failed",
-            );
-          }
-          const mvp = gl.getUniformLocation(object, "u_mvp");
-          const material = gl.getUniformLocation(object, "u_material");
-          check();
-          const handle = id();
-          programs.set(handle, {
-            object,
-            parameters: gl.getUniformBlockIndex(object, "IppParameters"),
-            parametersBound: false,
-            parameterLocations: new Map(),
-            values: new Map(),
-            mvp,
-            material,
-            lighting: Object.fromEntries(
-              [
-                "u_model",
-                "u_normal",
-                "u_camera",
-                "u_ambient",
-                "u_surface",
-                "u_lights[0]",
-                "u_light_count",
-                "u_shadow_map",
-                "u_shadow_matrix",
-                "u_shadow_settings",
-              ].map((name) => [name, gl.getUniformLocation(object!, name)]),
-            ),
-            poseWeight: gl.getUniformLocation(object, "u_pose_weight"),
-            joints: gl.getUniformLocation(object, "u_joints[0]"),
-            texture: gl.getUniformLocation(object, "u_texture"),
-          });
-          shaderProgramsCreated++;
-          object = null;
-          return handle;
-        } finally {
-          if (vertex) gl.deleteShader(vertex);
-          if (fragment) gl.deleteShader(fragment);
-          if (object) gl.deleteProgram(object);
-        }
-      });
-    },
-    draw_pose: drawMesh,
-    create_mesh: createMesh,
     clear_depth(): number {
       return status(() => {
-        const previous = depthWrite;
+        const previous = framebuffers.depthWrite;
         setDepthMask(true);
         gl.disable(gl.SCISSOR_TEST);
         gl.clearDepth(1);
@@ -3040,39 +1644,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
       });
     },
     ...{
-      set_instances: (pointer: number, count: number) =>
-        status(() => {
-          pointer >>>= 0;
-          count >>>= 0;
-          instanceCount = count;
-          if (count === 0) {
-            checkDraw();
-            return 1;
-          }
-          if (count > 0) {
-            instanceBuffer ??= gl.createBuffer();
-            if (!instanceBuffer)
-              throw new Error("Instance buffer allocation failed");
-            gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-            if (instanceCapacity < count * 80) {
-              instanceCapacity = Math.max(
-                count * 80,
-                instanceCapacity * 2,
-                1024,
-              );
-              gl.bufferData(gl.ARRAY_BUFFER, instanceCapacity, gl.STREAM_DRAW);
-            }
-            gl.bufferSubData(
-              gl.ARRAY_BUFFER,
-              0,
-              wholeFloats(pointer, count * 20),
-              pointer / 4,
-              count * 20,
-            );
-          }
-          checkDraw();
-          return 1;
-        }),
       set_additive: (enabled: number) =>
         status(() => {
           if (enabled && blendMode !== 3) {
@@ -3083,7 +1654,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
           return 1;
         }),
     },
-    draw: drawMesh,
     /**
      * Present, then check requested frames and frames containing kept passes.
      * Coalescing pass checks avoids a GPU round trip after every pane. Loss during
@@ -3094,7 +1664,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         presentLinearTarget();
         bindVertexArray(null);
         useProgram(null);
-        boundShadowMap = undefined;
+        framebuffers.invalidateShadow();
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindSampler(1, null);
@@ -3113,19 +1683,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         return 1;
       });
     },
-    delete_mesh(handle: number): void {
-      const mesh = meshes.get(handle >>> 0);
-      invalidateSubmission();
-      meshes.delete(handle >>> 0);
-      if (mesh && !disposed && !gl.isContextLost()) deleteMesh(mesh);
-    },
-    delete_program(handle: number): void {
-      invalidateSubmission();
-      const program = programs.get(handle >>> 0);
-      programs.delete(handle >>> 0);
-      if (program && !disposed && !gl.isContextLost())
-        gl.deleteProgram(program.object);
-    },
     is_context_lost(): number {
       return disposed || gl.isContextLost() ? 1 : 0;
     },
@@ -3141,8 +1698,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
 
   if (IPP_INSTRUMENTATION) Object.assign(imports, gpuQueries!.imports);
   if (IPP_INSTRUMENTATION) Object.assign(imports, glCalls!.imports);
-
-  Object.assign(imports, skinImports);
 
   {
     imports.set_lighting = (
@@ -3212,188 +1767,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
       return 1;
     });
 
-  imports.shadow_map_limit = (): number =>
-    Math.min(maxTextureSize, maxViewport[0]!, maxViewport[1]!);
-  imports.create_shadow_map = (size: number): number =>
-    status(() => {
-      size >>>= 0;
-      if (
-        !size ||
-        size > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
-        size > maxViewport[0]! ||
-        size > maxViewport[1]!
-      )
-        throw new Error("Shadow map exceeds WebGL limits");
-      const texture = gl.createTexture();
-      const framebuffer = gl.createFramebuffer();
-      const previous = currentTarget();
-      let retained = false;
-      try {
-        if (!texture || !framebuffer)
-          throw new Error("Shadow map allocation failed");
-        boundShadowMap = undefined;
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.DEPTH_COMPONENT24,
-          size,
-          size,
-          0,
-          gl.DEPTH_COMPONENT,
-          gl.UNSIGNED_INT,
-          null,
-        );
-        bindFramebuffers(framebuffer, framebuffer);
-        gl.framebufferTexture2D(
-          gl.FRAMEBUFFER,
-          gl.DEPTH_ATTACHMENT,
-          gl.TEXTURE_2D,
-          texture,
-          0,
-        );
-        gl.drawBuffers([gl.NONE]);
-        gl.readBuffer(gl.NONE);
-        if (
-          gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
-        )
-          throw new Error("WebGL depth framebuffer unavailable");
-        check();
-        const handle = id();
-        shadows.set(handle, { texture, framebuffer, size });
-        retained = true;
-        return handle;
-      } finally {
-        bindFramebuffers(previous.framebuffer, previous.readFramebuffer);
-        gl.bindTexture(gl.TEXTURE_2D, null);
-        if (!retained) {
-          gl.deleteTexture(texture);
-          gl.deleteFramebuffer(framebuffer);
-        }
-      }
-    });
-  imports.begin_shadow = (handle: number, slot: number, grid: number): number =>
-    status(() => {
-      const map = shadows.get(handle >>> 0);
-      if (!map) throw new Error("Stale shadow map");
-      shadowTarget = currentTarget();
-      boundShadowMap = undefined;
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      bindFramebuffers(map.framebuffer, readFramebuffer);
-      const tile = map.size / grid;
-      setViewport([
-        (slot % grid) * tile,
-        Math.floor(slot / grid) * tile,
-        tile,
-        tile,
-      ]);
-      gl.colorMask(false, false, false, false);
-      if (slot === 0) {
-        blendMode = undefined;
-        setDepthMask(true);
-        gl.clearDepth(1);
-        gl.clear(gl.DEPTH_BUFFER_BIT);
-      }
-      check();
-      return 1;
-    });
-  imports.end_shadow = (): number =>
-    status(() => {
-      if (shadowTarget) {
-        const saved = shadowTarget;
-        shadowTarget = undefined;
-        bindFramebuffers(saved.framebuffer, saved.readFramebuffer);
-        setViewport(saved.viewport);
-        gl.colorMask(true, true, true, true);
-      }
-      check();
-      return 1;
-    });
-  imports.bind_shadow = (
-    handle: number,
-    mapId: number,
-    matrix: number,
-    settings: number,
-    count: number,
-    changed: number,
-  ): number =>
-    status(() => {
-      const program = programs.get(handle >>> 0);
-      const map = shadows.get(mapId >>> 0);
-      if (!program?.lighting || !map) throw new Error("Stale shadow binding");
-      if (
-        !program.lighting.u_shadow_map &&
-        !program.lighting.u_shadow_matrix &&
-        !program.lighting.u_shadow_settings
-      ) {
-        checkDraw();
-        return 1;
-      }
-      useProgram(program.object);
-      if (boundShadowMap !== mapId) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindSampler(1, null);
-        gl.bindTexture(gl.TEXTURE_2D, map.texture);
-        boundShadowMap = mapId;
-      }
-      if (changed & 128) gl.uniform1i(program.lighting.u_shadow_map!, 1);
-      if (changed & 32 && count > 0)
-        matrixUniform(
-          program.lighting.u_shadow_matrix!,
-          matrix >>> 0,
-          count * 16,
-        );
-      if (changed & 64 && count > 0)
-        vector4Uniform(
-          program.lighting.u_shadow_settings!,
-          settings >>> 0,
-          count * 4,
-        );
-      checkDraw();
-      return 1;
-    });
-  imports.delete_shadow_map = (handle: number): void => {
-    boundShadowMap = undefined;
-    const map = shadows.get(handle >>> 0);
-    shadows.delete(handle >>> 0);
-    if (map) forgetFramebuffer(map.framebuffer);
-    if (map && !disposed && !gl.isContextLost()) {
-      gl.deleteTexture(map.texture);
-      gl.deleteFramebuffer(map.framebuffer);
-    }
-  };
-
   {
-    imports.create_mesh_uv = createMesh;
-    imports.reorder_mesh_indices = (
-      handle: number,
-      pointer: number,
-      count: number,
-    ): number =>
-      status(() => {
-        const mesh = meshes.get(handle >>> 0);
-        if (!mesh || mesh.count !== count >>> 0)
-          throw new Error("mesh index count changed");
-        const indices = new Uint16Array(
-          buffer(pointer >>> 0, (count >>> 0) * 2, 2),
-          pointer >>> 0,
-          count >>> 0,
-        );
-        bindVertexArray(mesh.vao);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.index);
-        gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, indices);
-        check();
-        return 1;
-      });
-    imports.draw_textured = drawMesh;
     imports.texture_readback_begin = (
       texture: number,
       width: number,
@@ -3440,141 +1814,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         webImages.release(image);
       }
     };
-    imports.create_texture = (
-      width: number,
-      height: number,
-      pointer: number,
-      byteLength: number,
-    ): number =>
-      status(() => {
-        width >>>= 0;
-        height >>>= 0;
-        byteLength >>>= 0;
-        const expectedBytes = width * height * 4;
-        if (
-          !Number.isSafeInteger(expectedBytes) ||
-          width === 0 ||
-          height === 0 ||
-          width > maxTextureSize ||
-          height > maxTextureSize ||
-          (byteLength !== 0 && expectedBytes !== byteLength)
-        ) {
-          throw new Error("Invalid texture size or MAX_TEXTURE_SIZE exceeded");
-        }
-        const pixels =
-          byteLength === 0
-            ? null
-            : new Uint8Array(
-                buffer(pointer >>> 0, byteLength),
-                pointer >>> 0,
-                byteLength,
-              );
-        const texture = gl.createTexture();
-        if (!texture) throw new Error("WebGL texture allocation failed");
-        let retained = false;
-        try {
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, texture);
-          gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-          gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-          gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
-          gl.texImage2D(
-            gl.TEXTURE_2D,
-            0,
-            gl.SRGB8_ALPHA8,
-            width,
-            height,
-            0,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            pixels,
-          );
-          check();
-          const handle = id();
-          textures.set(handle, texture);
-          textureExtents.set(handle, [width, height]);
-          retained = true;
-          return handle;
-        } finally {
-          gl.bindTexture(gl.TEXTURE_2D, null);
-          if (!retained) gl.deleteTexture(texture);
-        }
-      });
-    imports.upload_texture_rows = (
-      handle: number,
-      width: number,
-      firstRow: number,
-      rows: number,
-      pointer: number,
-      byteLength: number,
-    ): number =>
-      status(() => {
-        const texture = textures.get(handle >>> 0);
-        width >>>= 0;
-        firstRow >>>= 0;
-        rows >>>= 0;
-        byteLength >>>= 0;
-        if (
-          !texture ||
-          width === 0 ||
-          rows === 0 ||
-          width > maxTextureSize ||
-          firstRow + rows > maxTextureSize ||
-          width * rows * 4 !== byteLength
-        ) {
-          throw new Error("Invalid texture upload rows or stale handle");
-        }
-        const pixels = new Uint8Array(
-          buffer(pointer >>> 0, byteLength),
-          pointer >>> 0,
-          byteLength,
-        );
-        try {
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, texture);
-          gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
-          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-          gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
-          gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-          gl.texSubImage2D(
-            gl.TEXTURE_2D,
-            0,
-            0,
-            firstRow,
-            width,
-            rows,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            pixels,
-          );
-          check();
-          return 1;
-        } finally {
-          gl.bindTexture(gl.TEXTURE_2D, null);
-        }
-      });
-    imports.delete_texture = (handle: number): void => {
-      const texture = textures.get(handle >>> 0);
-      textures.delete(handle >>> 0);
-      textureExtents.delete(handle >>> 0);
-      if (texture && !disposed && !gl.isContextLost())
-        gl.deleteTexture(texture);
-    };
   }
 
   check();
@@ -3616,70 +1855,11 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     isContextLost: () => disposed || gl.isContextLost(),
     dispose() {
       if (IPP_INSTRUMENTATION) gpuQueries!.reset();
-      gl.deleteBuffer(instanceBuffer);
-      instanceBuffer = null;
-      instanceCount = 0;
       if (disposed) return;
-      webImages.reset();
-      completionFences.reset(gl.isContextLost());
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", restored);
-      if (!gl.isContextLost()) {
-        textureReadback.reset(false);
-        releaseLinearTarget();
-        gl.deleteBuffer(parameterBuffer);
-        parameterBuffer = null;
-        parameterCapacity = 0;
-        instanceCapacity = 0;
-        for (const mesh of meshes.values()) deleteMesh(mesh);
-        for (const map of shadows.values()) {
-          gl.deleteTexture(map.texture);
-          gl.deleteFramebuffer(map.framebuffer);
-        }
-        shadows.clear();
-        for (const batch of guiBatches.values()) {
-          gl.deleteVertexArray(batch.vao);
-          gl.deleteBuffer(batch.vbo);
-        }
-        for (const page of glyphAtlasPages.values())
-          gl.deleteFramebuffer(page.framebuffer);
-        for (const texture of textures.values()) gl.deleteTexture(texture);
-        for (const path of surfacePaths.values()) {
-          gl.deleteTexture(path.texture);
-          gl.deleteTexture(path.bandTexture);
-          gl.deleteVertexArray(path.vao);
-        }
-        for (const target of surfaceCacheTargets.values()) {
-          gl.deleteFramebuffer(target.framebuffer);
-          gl.deleteTexture(target.texture);
-          if (target.ownership) gl.deleteTexture(target.ownership);
-          if (target.depth) gl.deleteRenderbuffer(target.depth);
-        }
-        surfacePaths.clear();
-        for (const stream of surfaceInstanceStreams.values()) {
-          gl.deleteVertexArray(stream.vao);
-          gl.deleteBuffer(stream.vbo);
-        }
-        surfaceInstanceStreams.clear();
-        gl.deleteVertexArray(surfaceQuadVao);
-        surfaceQuadVao = null;
-        for (const program of programs.values())
-          gl.deleteProgram(program.object);
-        if (ippSampler) gl.deleteSampler(ippSampler);
-        ippSampler = undefined;
-      }
-      guiBatches.clear();
-      glyphAtlasPages.clear();
-      glyphAtlasTarget = undefined;
-      surfaceCacheTargets.clear();
-      surfaceCacheTarget = undefined;
-      meshes.clear();
-      textureReadback.reset(true);
-      textures.clear();
-      textureExtents.clear();
-      shadows.clear();
-      shadowTarget = undefined;
-      programs.clear();
+      resetResources(gl.isContextLost());
+      floatMemory = undefined;
       memory = undefined;
       disposed = true;
     },
@@ -3703,9 +1883,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         contextAttributes: capabilities.contextAttributes
           ? { ...capabilities.contextAttributes }
           : null,
-        shaderProgramsCreated,
-        shaderProgramAttempts,
-        shaderProgramsLive: programs.size,
+        ...shaderPrograms.statistics(),
         maxViewport: Array.from(maxViewport),
         maxTextureSize,
         surfaceCacheTargetsLive: surfaceCacheTargets.size,

@@ -3,6 +3,7 @@
 
 mod format;
 mod track;
+mod validation;
 
 pub use format::ANIMATION_TYPE;
 pub(crate) use format::animation_asset_loader;

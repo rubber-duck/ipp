@@ -1,3 +1,4 @@
+import { controlTarget } from "../support/control-inspection.js";
 import { renderDiagnostics } from "../../../packages/ipp-client/src/diagnostics.js";
 import {
   canvasOutput,
@@ -22,7 +23,6 @@ export {
   presentationTransport,
   workerTransport,
 } from "../../rendering/drivers/browser-presentation.js";
-import { controlTarget } from "./gui-lifecycle.js";
 import {
   ATTACHMENTS,
   LIFECYCLE,

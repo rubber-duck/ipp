@@ -1,3 +1,4 @@
+import { readControl } from "../../support/control-inspection.js";
 import type { Client, HostClientBase } from "@ipp/client";
 import { check } from "../../../harness/page/checks.js";
 import {
@@ -7,7 +8,6 @@ import {
 import type { GlassSkinEnvironment } from "./glass-skin.js";
 import type { RgbaImage } from "../../../../tools/shared-host/images.js";
 import { valuesSpecimen } from "../composites/values-specimen.js";
-import { readControl } from "../../composites/pages/composites.js";
 
 function base64(bytes: Uint8Array) {
   let result = "";
@@ -71,7 +71,7 @@ export async function exerciseGlassValues(
       present,
       async (interaction) =>
         (await readControl(
-          interaction.client as Parameters<typeof readControl>[0],
+          interaction.client,
           interaction.control("color").target.entity,
         ))!.bounds,
     );

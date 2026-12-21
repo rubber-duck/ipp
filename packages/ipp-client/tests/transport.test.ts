@@ -1,7 +1,41 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { MessageChannel } from "node:worker_threads";
 import test from "node:test";
-import { PortTransport, type TransportEvents } from "../src/transport.js";
+import {
+  PortTransport,
+  type TransportEvents,
+  webSocketTransport,
+} from "../src/transport.js";
+
+test("WebSocket close accepts a delayed reply and still bounds a stalled peer", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const peer = () =>
+    Object.assign(new EventTarget(), {
+      readyState: WebSocket.OPEN,
+      close: context.mock.fn(),
+    });
+  const slow = peer();
+  const stalled = peer();
+  const sockets = [slow, stalled];
+  context.mock.method(globalThis, "WebSocket", function () {
+    return sockets.shift()!;
+  });
+
+  const transport = webSocketTransport("ws://slow.invalid");
+  const closing = transport.close();
+  assert.equal(transport.close(), closing);
+  context.mock.timers.tick(1_200);
+  slow.dispatchEvent(new Event("close"));
+  await closing;
+  assert.equal(slow.close.mock.callCount(), 1);
+  assert.equal(getEventListeners(slow, "close").length, 0);
+
+  const timeout = webSocketTransport("ws://stalled.invalid").close();
+  context.mock.timers.tick(10_000);
+  await assert.rejects(timeout, /WebSocket close timed out/);
+  assert.equal(getEventListeners(stalled, "close").length, 0);
+});
 
 /** A worker's ready envelope granting its default ingress credit window. */
 function readyEnvelope(

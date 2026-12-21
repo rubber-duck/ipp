@@ -1,3 +1,8 @@
+import {
+  componentFields,
+  readControl,
+  symbols,
+} from "../../support/control-inspection.js";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 import { createElement as h } from "react";
 import {
@@ -14,12 +19,7 @@ import {
   ColorPicker,
   GuiKit,
 } from "../../../../packages/ipp-react/src/gui-kit.js";
-import {
-  componentFields,
-  readControl,
-  symbols,
-  type PanelSpec,
-} from "./composites.js";
+import { type PanelSpec } from "./composites.js";
 
 /**
  * The GUI kit's colour picker: a panel World whose React root declares one

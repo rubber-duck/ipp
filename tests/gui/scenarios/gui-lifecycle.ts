@@ -1,3 +1,8 @@
+import {
+  controlTarget,
+  controlValue,
+  type GuiControlValue,
+} from "../support/control-inspection.js";
 import type { GuiKitContract } from "@ipp/react/gui-kit";
 import { applyClientSkin } from "../support/client-skin.js";
 /** Ordinary GUI entity lifecycle through a generated client, independent of
@@ -130,19 +135,6 @@ const CONTROL_KINDS = {
   GuiVirtualList: "virtualList",
 } as const;
 
-/** A control's value as its value fields hold it. */
-export type GuiControlValue =
-  | { kind: "none" }
-  | { kind: "bool"; value: boolean }
-  | { kind: "scalar"; value: number }
-  | { kind: "text"; value: string }
-  | {
-      kind: "scroll";
-      offset: readonly [number, number];
-      anchorIndex: number;
-      anchorOffset: number;
-    };
-
 /**
  * One control's state read through the public surfaces: its component and
  * GuiBehavior/CanvasBounds fields, the GUI focus and pointer queries, and its
@@ -179,32 +171,6 @@ export interface GuiControlState {
   readonly bounds: readonly [number, number, number, number];
 }
 
-/** The exact target of `component` on `entity`, from a lifecycle baseline. */
-export async function controlTarget(
-  client: GuiWorldClient,
-  entity: bigint,
-  component: number,
-): Promise<GuiTarget | undefined> {
-  const watch = await client.watchLifecycle(
-    [{ target: { kind: "component", entity, component }, kinds: 8 }],
-    () => {},
-  );
-  try {
-    const lifetime = watch.baselines[0]?.lifetime;
-    if (lifetime?.kind !== "component" || lifetime.incarnation === null)
-      return undefined;
-    check(client.worldReference, "GUI client has no exact World");
-    return {
-      world: client.worldReference,
-      entity,
-      component,
-      incarnation: lifetime.incarnation,
-    };
-  } finally {
-    await watch.remove();
-  }
-}
-
 /** The control on `entity`, or undefined when it holds none. */
 export async function controlState(
   client: GuiWorldClient,
@@ -236,23 +202,7 @@ export async function controlState(
   const pair = (field: string) =>
     [number(`${field}_x`), number(`${field}_y`)] as const;
   const kind = CONTROL_KINDS[name];
-  const value: GuiControlValue =
-    kind === "checkbox"
-      ? { kind: "bool", value: fields.checked === true }
-      : kind === "slider"
-        ? { kind: "scalar", value: number("value") }
-        : kind === "text" && fields.numeric === true
-          ? { kind: "scalar", value: number("value") }
-          : kind === "text"
-            ? { kind: "text", value: String(fields.text ?? "") }
-            : kind === "scrollView" || kind === "virtualList"
-              ? {
-                  kind: "scroll",
-                  offset: pair("offset"),
-                  anchorIndex: number("anchor_index"),
-                  anchorOffset: number("anchor_offset"),
-                }
-              : { kind: "none" };
+  const value = controlValue(name, fields);
   const behavior = fieldsNamed("GuiBehavior") ?? {};
   const bounds = fieldsNamed("CanvasBounds") ?? {};
   const focus = await client.inspectPage({

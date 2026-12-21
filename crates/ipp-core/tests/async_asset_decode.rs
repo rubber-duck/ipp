@@ -324,6 +324,52 @@ fn fixtures() -> Vec<(Format, Vec<u8>)> {
     )
     .unwrap();
     fixtures.push((Format::Animation, clip.encode()));
+
+    // Exercise target and control-value checks through every split, truncation,
+    // and record corruption case below as well as through the owned decoder.
+    let dynamic = |v| {
+        AnimationValue::Field(ipp_core::components::schema::FieldValue::Dynamic(
+            ipp_core::DynamicValue::F32(v),
+        ))
+    };
+    let mixed = AnimationClip::new(
+        1.,
+        vec![
+            AnimationTrack {
+                target: AnimationTrackTarget::DynamicProperty {
+                    component: ipp_core::ComponentValue::CUSTOM_MATERIAL,
+                    name: "weight".into(),
+                },
+                keys: vec![
+                    AnimationKeyframe {
+                        time: 0.,
+                        value: dynamic(0.),
+                        interpolation: AnimationInterpolation::Bezier {
+                            time1: 0.25,
+                            value1: dynamic(0.4),
+                            time2: 0.75,
+                            value2: dynamic(0.6),
+                        },
+                    },
+                    AnimationKeyframe {
+                        time: 1.,
+                        value: dynamic(1.),
+                        interpolation: AnimationInterpolation::Step,
+                    },
+                ],
+            },
+            AnimationTrack {
+                target: AnimationTrackTarget::Joints(vec![0]),
+                keys: vec![AnimationKeyframe {
+                    time: 0.,
+                    value: AnimationValue::Pose(vec![ipp_core::components::Transform::default()]),
+                    interpolation: AnimationInterpolation::Step,
+                }],
+            },
+        ],
+    )
+    .unwrap();
+    fixtures.push((Format::Animation, mixed.encode()));
     let geometry = GeometryDefinition::from(ipp_core::systems::geometry::GeometryShape::Sphere {
         center: [0.; 3],
         radius: 1.,

@@ -1,3 +1,8 @@
+import {
+  controlTarget,
+  componentFields,
+  symbols,
+} from "../../support/control-inspection.js";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 import { GuiKit, ControlSkin } from "@ipp/react/gui-kit";
 import type { GuiTarget } from "@ipp/client";
@@ -15,8 +20,7 @@ import {
   type GuiHsva,
 } from "../../../../packages/ipp-react/src/gui.js";
 import { accepted, guiAction } from "../../../fixtures/gui-actions.js";
-import { controlTarget } from "../../scenarios/gui-lifecycle.js";
-import { componentFields, symbols, type PanelSpec } from "./composites.js";
+import { type PanelSpec } from "./composites.js";
 
 /**
  * The colour control: a panel World whose React root declares one `120 x 96`

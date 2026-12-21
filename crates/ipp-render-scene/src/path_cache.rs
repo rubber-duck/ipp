@@ -1,0 +1,202 @@
+//! Retain uploaded path coverage by immutable asset or Plot identity for one device.
+
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::{Arc, Weak},
+};
+
+use ipp_core::{
+    services::asset_management::{
+        AssetKey,
+        formats::{
+            drawing::{DrawingLayer, FillRule},
+            quadratic::QuadraticContour,
+        },
+    },
+    systems::plot::PlotPath,
+};
+
+use crate::paths::{PathError, PathRecords};
+
+/// Backend-owned, append-only storage. Previously returned ranges must remain
+/// valid while referenced by a path or a submitted draw.
+pub trait PathPages: Default {
+    /// Device that owns the pages.
+    type Device;
+    /// Retained binding for a page or dedicated allocation.
+    type Buffer;
+
+    /// Return the binding and first record, or fail without publishing a range.
+    fn upload(
+        &mut self,
+        device: &Self::Device,
+        records: &[[f32; 4]],
+    ) -> Option<(Self::Buffer, u32)>;
+}
+
+/// An immutable coverage range and its drawing parameters.
+pub struct UploadedPath<B> {
+    /// Device-owned coverage table.
+    pub buffer: B,
+    /// First record within the bound table.
+    pub start: u32,
+    /// Local left, top, right and bottom bounds.
+    pub bounds: [f32; 4],
+    /// Coverage mode selected by the primitive and fill rule.
+    pub mode: f32,
+    /// Half-width for a stroked path.
+    pub radius: f32,
+}
+
+struct CachedPath<B> {
+    // Only an empty shape may be retained without a binding.
+    path: Option<UploadedPath<B>>,
+    last_frame: u64,
+}
+
+impl<B> CachedPath<B> {
+    fn new<P: PathPages<Buffer = B>>(
+        records: Option<PathRecords>,
+        pages: &mut P,
+        device: &P::Device,
+        frame: u64,
+    ) -> Result<Self, PathError> {
+        let path = if let Some(data) = records {
+            let (buffer, start) = pages
+                .upload(device, &data.records)
+                .ok_or(PathError::Upload)?;
+
+            Some(UploadedPath {
+                buffer,
+                start,
+                bounds: data.bounds,
+                mode: data.mode,
+                radius: data.radius,
+            })
+        } else {
+            None
+        };
+
+        Ok(Self {
+            path,
+            last_frame: frame,
+        })
+    }
+
+    fn touch(&mut self, frame: u64) -> Option<&UploadedPath<B>> {
+        self.last_frame = frame;
+        self.path.as_ref()
+    }
+}
+
+struct CachedPlot<B> {
+    // Keep the address reserved while it is a key, without retaining its geometry.
+    owner: Weak<PlotPath>,
+    item: CachedPath<B>,
+}
+
+/// Per-device coverage cache. Empty geometry is a successful no-op. An upload
+/// error leaves the entry vacant so the next draw can retry.
+pub struct PathCache<P: PathPages> {
+    assets: HashMap<(AssetKey, u32), CachedPath<P::Buffer>>,
+    plots: HashMap<usize, CachedPlot<P::Buffer>>,
+    frame: u64,
+    asset_pages: P,
+    plot_pages: P,
+}
+
+impl<P: PathPages> Default for PathCache<P> {
+    fn default() -> Self {
+        Self {
+            assets: HashMap::new(),
+            plots: HashMap::new(),
+            frame: 0,
+            asset_pages: P::default(),
+            plot_pages: P::default(),
+        }
+    }
+}
+
+impl<P: PathPages> PathCache<P> {
+    /// Advance the retention window once before composing the frame.
+    pub fn next_frame(&mut self) {
+        self.frame = self.frame.saturating_add(1);
+        if self.frame.is_multiple_of(60) {
+            self.assets
+                .retain(|_, item| self.frame - item.last_frame <= 120);
+            self.plots.retain(|_, plot| {
+                plot.owner.strong_count() > 0 && self.frame - plot.item.last_frame <= 120
+            });
+        }
+    }
+
+    /// Resolve a glyph outline, including empty spacing glyphs.
+    pub fn glyph(
+        &mut self,
+        device: &P::Device,
+        key: AssetKey,
+        glyph: u32,
+        contours: &[QuadraticContour],
+    ) -> Result<Option<&UploadedPath<P::Buffer>>, PathError> {
+        self.asset(device, (key, glyph), contours, FillRule::NonZero)
+    }
+
+    /// Resolve one drawing layer in source order.
+    pub fn drawing(
+        &mut self,
+        device: &P::Device,
+        key: AssetKey,
+        layer: u32,
+        drawing: &DrawingLayer,
+    ) -> Result<Option<&UploadedPath<P::Buffer>>, PathError> {
+        self.asset(device, (key, layer), &drawing.contours, drawing.fill_rule)
+    }
+
+    fn asset(
+        &mut self,
+        device: &P::Device,
+        key: (AssetKey, u32),
+        contours: &[QuadraticContour],
+        fill_rule: FillRule,
+    ) -> Result<Option<&UploadedPath<P::Buffer>>, PathError> {
+        let item = match self.assets.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(CachedPath::new(
+                PathRecords::contours(contours, fill_rule)?,
+                &mut self.asset_pages,
+                device,
+                self.frame,
+            )?),
+        };
+
+        Ok(item.touch(self.frame))
+    }
+
+    /// Resolve a published Plot path by its immutable allocation identity.
+    pub fn plot(
+        &mut self,
+        device: &P::Device,
+        plot: &Arc<PlotPath>,
+    ) -> Result<Option<&UploadedPath<P::Buffer>>, PathError> {
+        let cached = match self.plots.entry(Arc::as_ptr(plot) as usize) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let records = PathRecords::plot(plot)?;
+                if records.is_none() && !plot.is_empty() {
+                    return Err(PathError::InvalidGeometry);
+                }
+
+                entry.insert(CachedPlot {
+                    owner: Arc::downgrade(plot),
+                    item: CachedPath::new(records, &mut self.plot_pages, device, self.frame)?,
+                })
+            }
+        };
+
+        Ok(cached.item.touch(self.frame))
+    }
+}
+
+#[cfg(test)]
+#[path = "path_cache_tests.rs"]
+mod tests;

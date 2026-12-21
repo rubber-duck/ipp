@@ -38,7 +38,8 @@ import { NativeWindowChannel, dispatchWindowInput } from "./window.js";
 import { sleep } from "./host.js";
 import { image } from "./presentation.js";
 
-export const GALLERY_ASSET_PREFIX = "ipp-gallery://assets/";
+import { nativeGalleryPath, GALLERY_ASSET_PREFIX } from "./gallery-assets.js";
+
 export const GALLERY_REGISTRY = "examples/demos/scene-registry.ts";
 
 /** Local reads and immutable, session-owned resources for a scene mount. */
@@ -51,20 +52,7 @@ class NativeGalleryAssets implements GalleryAssets {
   ) {}
 
   private path(path: string): string {
-    const relative = path.startsWith(GALLERY_ASSET_PREFIX)
-      ? path.slice(GALLERY_ASSET_PREFIX.length)
-      : path.replace(/^\/?target\//, "");
-    const targetPath = relative.replace(
-      /^gallery-platformer-assets\//,
-      "gallery-platformer-native-assets/",
-    );
-    const file = resolve(
-      this.root,
-      targetPath.replace(
-        /^demos-cockpit-assets\//,
-        "demos-cockpit-native-assets/",
-      ),
-    );
+    const file = resolve(this.root, nativeGalleryPath(path));
     if (file !== this.root && !file.startsWith(this.root + sep))
       throw new Error(`Gallery asset escapes its target directory: ${path}`);
     return file;

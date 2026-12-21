@@ -1,11 +1,12 @@
 //! Typed keyframe tracks, their sampling, and the validated immutable clip.
 
+use super::validation::ClipValidation;
 use crate::systems::animation::{math, targets::pose};
 use crate::{
     ComponentValue, EntityId, ErrorReason, components::schema::FieldValue,
     services::asset_management::export,
 };
-use std::{any::Any, collections::BTreeSet, fmt::Debug, sync::Arc};
+use std::{any::Any, fmt::Debug, sync::Arc};
 
 /// A typed property value, complete xyzw rotation or joint-local pose.
 #[derive(Clone, Debug, PartialEq)]
@@ -585,6 +586,32 @@ impl IntoAnimationTrack for Box<dyn AnimationTrackData> {
     }
 }
 
+impl AnimationKeyframe {
+    pub(super) fn typed<T: AnimationSample>(self) -> Result<AnimationKeyframe<T>, ErrorReason> {
+        let interpolation = match self.interpolation {
+            AnimationInterpolation::Step => AnimationInterpolation::Step,
+            AnimationInterpolation::Linear => AnimationInterpolation::Linear,
+            AnimationInterpolation::Bezier {
+                time1,
+                value1,
+                time2,
+                value2,
+            } => AnimationInterpolation::Bezier {
+                time1,
+                value1: T::from_value(value1)?,
+                time2,
+                value2: T::from_value(value2)?,
+            },
+        };
+
+        Ok(AnimationKeyframe {
+            time: self.time,
+            value: T::from_value(self.value)?,
+            interpolation,
+        })
+    }
+}
+
 impl AnimationTrack {
     fn typed<T: AnimationSample>(self) -> Result<Box<dyn AnimationTrackData>, ErrorReason> {
         let mut track = AnimationTrack::<T> {
@@ -592,27 +619,7 @@ impl AnimationTrack {
             keys: self
                 .keys
                 .into_iter()
-                .map(|key| {
-                    Ok(AnimationKeyframe {
-                        time: key.time,
-                        value: T::from_value(key.value)?,
-                        interpolation: match key.interpolation {
-                            AnimationInterpolation::Step => AnimationInterpolation::Step,
-                            AnimationInterpolation::Linear => AnimationInterpolation::Linear,
-                            AnimationInterpolation::Bezier {
-                                time1,
-                                value1,
-                                time2,
-                                value2,
-                            } => AnimationInterpolation::Bezier {
-                                time1,
-                                value1: T::from_value(value1)?,
-                                time2,
-                                value2: T::from_value(value2)?,
-                            },
-                        },
-                    })
-                })
+                .map(AnimationKeyframe::typed)
                 .collect::<Result<_, ErrorReason>>()?,
         };
         // Collect can reuse the much larger interchange-enum allocation in place.
@@ -674,160 +681,19 @@ impl AnimationClip {
             .iter()
             .map(|track| track.interchange())
             .collect();
-        if !duration.is_finite()
-            || duration <= 0.0
-            || tracks.is_empty()
-            || u32::try_from(tracks.len()).is_err()
-        {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let mut bytes = 20usize;
+
+        let mut validation = ClipValidation::new(duration, tracks.len())?;
         for track in &tracks {
-            if u32::try_from(track.keys.len()).is_err() || track.keys.is_empty() {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            let kind = track.keys[0].value.kind();
-            match &track.target {
-                AnimationTrackTarget::EntityLink => {
-                    if kind != 10 {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                }
-                AnimationTrackTarget::DynamicProperty {
-                    component,
-                    name,
-                } => {
-                    crate::DynamicProperties::validate_name(name)
-                        .map_err(|_| ErrorReason::InvalidAsset)?;
-                    if !ComponentValue::supports_dynamic_properties(*component) || kind != 11 {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                    let expected = match &track.keys[0].value {
-                        AnimationValue::Field(FieldValue::Dynamic(v)) => v.kind(),
-                        _ => unreachable!(),
-                    };
-                    for key in &track.keys {
-                        let valid = |v: &AnimationValue| matches!(v, AnimationValue::Field(FieldValue::Dynamic(v)) if v.kind() == expected);
-                        if !valid(&key.value)
-                            || matches!(&key.interpolation, AnimationInterpolation::Bezier { value1, value2, .. } if !valid(value1) || !valid(value2))
-                        {
-                            return Err(ErrorReason::InvalidAsset);
-                        }
-                    }
-                }
-                AnimationTrackTarget::AnimationProperty(property) => {
-                    if !matches!(property.offsets.len(), 1 | 4)
-                        || (kind == 8) != (property.offsets.len() == 4)
-                        || matches!(kind, 9 | 10)
-                    {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                }
-                AnimationTrackTarget::Joints(joints) => {
-                    if joints.is_empty()
-                        || joints.len() > crate::MAX_JOINTS
-                        || joints
-                            .iter()
-                            .any(|&joint| joint as usize >= crate::MAX_JOINTS)
-                        || joints.windows(2).any(|pair| pair[0] >= pair[1])
-                        || kind != 9
-                    {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                    for key in &track.keys {
-                        let valid = |value: &AnimationValue| matches!(value, AnimationValue::Pose(pose) if pose.len() == joints.len());
-                        if !valid(&key.value)
-                            || matches!(&key.interpolation,
-                            AnimationInterpolation::Bezier { value1, value2, .. } if !valid(value1) || !valid(value2))
-                        {
-                            return Err(ErrorReason::InvalidAsset);
-                        }
-                    }
-                }
-            }
-            let mut properties = BTreeSet::new();
-            for &index in track.target.indices() {
-                if !properties.insert(index) {
-                    return Err(ErrorReason::InvalidAsset);
-                }
-            }
-            let target_bytes = match &track.target {
-                AnimationTrackTarget::EntityLink => 5,
-                AnimationTrackTarget::DynamicProperty {
-                    name,
-                    ..
-                } => {
-                    u32::try_from(name.len()).map_err(|_| ErrorReason::Capacity)?;
-                    11usize
-                        .checked_add(name.len())
-                        .ok_or(ErrorReason::Capacity)?
-                }
-                AnimationTrackTarget::AnimationProperty(property) => 8usize
-                    .checked_add(
-                        property
-                            .offsets
-                            .len()
-                            .checked_mul(4)
-                            .ok_or(ErrorReason::Capacity)?,
-                    )
-                    .ok_or(ErrorReason::Capacity)?,
-                AnimationTrackTarget::Joints(joints) => 9usize
-                    .checked_add(joints.len().checked_mul(4).ok_or(ErrorReason::Capacity)?)
-                    .ok_or(ErrorReason::Capacity)?,
-            };
-            bytes = bytes
-                .checked_add(target_bytes)
-                .ok_or(ErrorReason::Capacity)?;
-            for (index, key) in track.keys.iter().enumerate() {
-                if !key.time.is_finite()
-                    || !(0.0..=duration).contains(&key.time)
-                    || !key.value.same_type(&track.keys[0].value)
-                {
-                    return Err(ErrorReason::InvalidAsset);
-                }
-                key.value.validate()?;
-                bytes = bytes
-                    .checked_add(9 + key.value.encoded_bytes())
-                    .ok_or(ErrorReason::Capacity)?;
-                let next = track.keys.get(index + 1);
-                if next.is_some_and(|next| key.time >= next.time) {
-                    return Err(ErrorReason::InvalidAsset);
-                }
-                match &key.interpolation {
-                    AnimationInterpolation::Step => {}
-                    AnimationInterpolation::Linear if next.is_some() && key.value.numeric() => {}
-                    AnimationInterpolation::Bezier {
-                        time1,
-                        value1,
-                        time2,
-                        value2,
-                    } => {
-                        let next = next.ok_or(ErrorReason::InvalidAsset)?;
-                        if !key.value.numeric()
-                            || !time1.is_finite()
-                            || !time2.is_finite()
-                            || !(key.time..=next.time).contains(time1)
-                            || !(time1..=&next.time).contains(&time2)
-                            || !value1.same_type(&key.value)
-                            || !value2.same_type(&key.value)
-                        {
-                            return Err(ErrorReason::InvalidAsset);
-                        }
-                        value1.validate()?;
-                        value2.validate()?;
-                        bytes = bytes
-                            .checked_add(16 + value1.encoded_bytes() + value2.encoded_bytes())
-                            .ok_or(ErrorReason::Capacity)?;
-                    }
-                    _ => return Err(ErrorReason::InvalidAsset),
-                }
+            validation.add_track(track)?;
+            for index in 0..track.keys.len() {
+                validation.add_key(track, index)?;
             }
         }
 
         Ok(Self {
             duration,
             tracks: owned_tracks.into_iter().map(std::sync::Arc::from).collect(),
-            bytes,
+            bytes: validation.bytes,
         })
     }
 

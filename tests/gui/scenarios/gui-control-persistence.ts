@@ -1,3 +1,4 @@
+import { type GuiControlValue } from "../support/control-inspection.js";
 import type {
   Client,
   Command,
@@ -22,7 +23,6 @@ import {
   control,
   setFields,
   type GuiControlState,
-  type GuiControlValue,
   TREE_PAGE_MAX_DEPTH,
 } from "./gui-lifecycle.js";
 import { guiAction } from "../../fixtures/gui-actions.js";

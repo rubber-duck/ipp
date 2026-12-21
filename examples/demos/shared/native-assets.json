@@ -1,0 +1,18 @@
+{
+  "prefix": "ipp-gallery://assets/",
+  "common": ["font-assets", "gallery-assets", "demos-drawings"],
+  "scenes": [
+    {
+      "scene": "platformer",
+      "prefix": "https://platformer.ipp.invalid/",
+      "directory": "gallery-platformer-native-assets",
+      "browserDirectory": "gallery-platformer-assets"
+    },
+    {
+      "scene": "cockpit",
+      "prefix": "https://cockpit.ipp.invalid/",
+      "directory": "demos-cockpit-native-assets",
+      "browserDirectory": "demos-cockpit-assets"
+    }
+  ]
+}

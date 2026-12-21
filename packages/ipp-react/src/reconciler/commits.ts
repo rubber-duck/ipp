@@ -1,183 +1,35 @@
 import { ReactFieldWatches } from "../scope/field-watches.js";
 import type { ReactWorldServiceOptions } from "../scope/world.js";
-import { isAssetReference } from "../assets/declarations.js";
 import { ReactDataSourceRegistry } from "../data/registry.js";
 import { ReactControlRefs } from "../gui/control-ref-registry.js";
 import { ReactGuiCallbacks } from "../gui/callback-registry.js";
-import { fieldIdentity, type DeclarationFieldValue } from "./field-values.js";
 import { ReactAnimationRegistry } from "../animation/registry.js";
 import { ReactAssetRegistry } from "../assets/registry.js";
 import type { ReactCompositionHost } from "../composition/attached-world.js";
-import {
-  orderEntityLinks,
-  siblingChains,
-  siblingsInPlace,
-  type ResolvedEntityLink,
-} from "./entity-links.js";
-import type { ReactEntityReference } from "./entity-references.js";
-import type {
-  BatchOutcome,
-  Command,
-  ComponentDescriptor,
-  DynamicValue,
-  EntityRef,
-  FieldWrite,
-  SystemCommand,
-} from "@ipp/client";
+import type { BatchOutcome, Command, SystemCommand } from "@ipp/client";
 import type { ReactWorldClient } from "./world-client.js";
+import type { ReactEntityDescription, ReactWorldDescription } from "./tree.js";
+import { DeclarationRecords, type EntityRecord } from "./records.js";
 import {
-  commitCounters,
-  type ReactComponentDescription,
-  type ReactEntityDescription,
-  type ReactWorldDescription,
-  type ReactWorldFieldValue,
-} from "./tree.js";
+  ReactWorldBatchRejectedError,
+  acknowledgeBatch,
+  appliedCommands,
+  removedAlready,
+  type AppliedBatch,
+  type PlannedCommand,
+} from "./acknowledgement.js";
+import { ComponentWrites } from "./component-writes.js";
+import {
+  planBatch,
+  planChanges,
+  planCleanup,
+  planEntities,
+  type UnappliedChanges,
+} from "./batch-plan.js";
 
 export interface ReactWorldRootOptions extends ReactWorldServiceOptions {
   host?: ReactCompositionHost;
   onError?: (error: Error) => void;
-}
-
-export class ReactWorldBatchRejectedError extends Error {
-  constructor(readonly outcome: Extract<BatchOutcome, { ok: false }>) {
-    super(
-      `React commit rejected at ${outcome.error.scope}${outcome.error.operation === null ? "" : ` ${outcome.error.operation}`}: ${outcome.error.reason}`,
-    );
-    this.name = "ReactWorldBatchRejectedError";
-  }
-}
-
-/**
- * An entity this root reaches through an Entity declaration. A declared
- * entity (`<Entity id>`) is created or adopted by the root and deleted when
- * its declaration disappears; a bound entity (`<Entity bindTo>`) is only
- * referred to by its symbolic id and never deleted.
- */
-interface EntityRecord {
-  description: ReactEntityDescription;
-  /** The handle; a bound entity's is learned when a command resolves it. */
-  entity: bigint | undefined;
-}
-
-/**
- * A component declaration whose component the root inserted or adopted; the
- * component is removed when its declaration disappears.
- */
-interface ComponentRecord {
-  description: ReactComponentDescription;
-  readonly entity: EntityRecord;
-  /** Changes when the root inserts or adopts the component again. */
-  readonly serial: number;
-  /** Acknowledged declared values, with batch aliases replaced by handles. */
-  readonly fields: Map<number, DeclarationFieldValue>;
-  readonly properties: Record<string, DynamicValue | null>;
-  /** The resolved field map whose every value is acknowledged. */
-  declared: ReadonlyMap<number, ReactWorldFieldValue> | undefined;
-}
-
-/** The placement the root last applied for a link declaration. */
-interface LinkRecord {
-  description: ResolvedEntityLink;
-  readonly entity: EntityRecord;
-}
-
-/**
- * Declarations that changed since the records last matched a description, by
- * their position in the descriptions; later changes replace earlier ones.
- */
-interface UnappliedChanges {
-  readonly entities: Map<number, ReactEntityDescription>;
-  readonly components: Map<number, ReactComponentDescription>;
-}
-
-/** One command and the acknowledged state it establishes once applied. */
-interface PlannedCommand {
-  readonly command: Command;
-  readonly applied?: (batch: AppliedBatch, operation: number) => void;
-}
-
-/** What one batch outcome reported about aliases and symbols. */
-class AppliedBatch {
-  private readonly aliases = new Map<number, bigint>();
-  readonly symbols = new Map<string, bigint>();
-
-  constructor(outcome: BatchOutcome) {
-    for (const { alias, id } of outcome.aliases) this.aliases.set(alias, id);
-    for (const { symbol, id } of outcome.symbols) this.symbols.set(symbol, id);
-  }
-
-  /** The entity a same-batch alias named. */
-  entity(alias: number): bigint {
-    const entity = this.aliases.get(alias);
-    if (entity === undefined)
-      throw new Error(`Missing entity of alias ${alias}`);
-    return entity;
-  }
-}
-
-/**
- * How many leading commands of `count` an outcome applied, or `undefined`
- * when the outcome does not say. Batches apply in order and stop at the
- * failing operation; a commit failure follows every operation, except a
- * faulted World, which applies nothing.
- */
-function appliedCommands(
-  outcome: BatchOutcome,
-  count: number,
-): number | undefined {
-  if (outcome.ok) return count;
-  const { scope, operation, reason } = outcome.error;
-  if (scope === "operation")
-    return operation !== null &&
-      Number.isInteger(operation) &&
-      operation >= 0 &&
-      operation < count
-      ? operation
-      : undefined;
-  return reason === "NonConvergentCommit" ? undefined : count;
-}
-
-/** Rejections of a removal whose target is already gone. */
-const alreadyRemoved = new Set([
-  "InvalidEntity",
-  "MissingComponent",
-  "MissingSymbolicId",
-]);
-
-/** Whether a failed removal only found its target already gone. */
-function removedAlready(command: Command, outcome: BatchOutcome): boolean {
-  return (
-    !outcome.ok &&
-    outcome.error.scope === "operation" &&
-    (command.kind === "delete" || command.kind === "removeComponent") &&
-    alreadyRemoved.has(outcome.error.reason)
-  );
-}
-
-function equalField(
-  left: DeclarationFieldValue | undefined,
-  right: DeclarationFieldValue,
-): boolean {
-  return left !== undefined && fieldIdentity(left) === fieldIdentity(right);
-}
-
-function writes(
-  fields: ReadonlyMap<number, DeclarationFieldValue>,
-): FieldWrite[] {
-  return [...fields].map(([offset, value]) => ({ offset, value }));
-}
-
-/** A value with a same-batch entity alias replaced by the entity it named. */
-function acknowledgedValue(
-  value: DeclarationFieldValue,
-  batch: AppliedBatch,
-): DeclarationFieldValue {
-  return value.kind === "entity" && value.value.kind === "alias"
-    ? {
-        kind: "entity",
-        value: { kind: "handle", id: batch.entity(value.value.alias) },
-      }
-    : value;
 }
 
 export interface ReactCommitStatus {
@@ -253,26 +105,8 @@ export class ReactWorldCommits {
   }
 
   private unknownOutcome: unknown;
-  private readonly entities = new Map<number, EntityRecord>();
-  /** Records whose declaration disappeared and whose cleanup is pending. */
-  private readonly orphans = new Set<EntityRecord>();
-  /**
-   * Symbolic ids of entities a batch of unknown applied extent may have
-   * created. They have no record, so cleanup deletes them by symbol.
-   */
-  private readonly uncertain = new Set<string>();
-  private readonly components = new Map<number, ComponentRecord>();
-  /**
-   * Component declarations whose acknowledgement changed since controls were
-   * last published, so publication rechecks only these.
-   */
-  private readonly reacknowledged = new Set<number>();
-  private readonly links = new Map<number, LinkRecord>();
-  /** Per resolved parent, each link's position in the last fully applied
-   * sibling chain; a partially applied placement forgets its group. */
-  private linkOrders = new Map<bigint | null, ReadonlyMap<number, number>>();
-  private nextSerial = 1;
-  private componentsById: Map<number, ComponentDescriptor> | undefined;
+  private readonly records = new DeclarationRecords();
+  private readonly writes: ComponentWrites;
   private readonly session: bigint;
   private tail: Promise<void> = Promise.resolve();
   private latest: Promise<void> = Promise.resolve();
@@ -300,10 +134,6 @@ export class ReactWorldCommits {
    * compares the whole description.
    */
   private unapplied: UnappliedChanges | undefined;
-  /** Entity records changed since they were last published to callbacks. */
-  private entityRecordsChanged = true;
-  /** The handle each symbol had when bound records last learned it. */
-  private readonly learned = new Map<string, bigint>();
 
   constructor(
     private readonly client: ReactWorldClient,
@@ -367,6 +197,7 @@ export class ReactWorldCommits {
       },
       (error) => this.report(error),
     );
+    this.writes = new ComponentWrites(client, this.assets, this.records);
   }
 
   report(error: unknown): Error {
@@ -380,55 +211,13 @@ export class ReactWorldCommits {
     return result;
   }
 
-  /** Forget a record and every component and link declared on it. */
-  private forgetEntity(record: EntityRecord): void {
-    this.entityRecordsChanged = true;
-    this.orphans.delete(record);
-    for (const [identity, entity] of this.entities)
-      if (entity === record) this.entities.delete(identity);
-    for (const [identity, component] of this.components)
-      if (component.entity === record) this.forgetComponent(identity);
-    for (const [identity, link] of this.links)
-      if (link.entity === record) this.links.delete(identity);
-  }
-
-  /** Forget one component record; its control is acknowledged anew. */
-  private forgetComponent(identity: number): void {
-    this.components.delete(identity);
-    this.reacknowledged.add(identity);
-  }
-
-  /** Forget bound records whose declared components are all removed. */
-  private pruneOrphans(): void {
-    for (const record of this.orphans)
-      if (
-        record.description.kind === "bound" &&
-        ![...this.components.values()].some(
-          (component) => component.entity === record,
-        )
-      )
-        this.orphans.delete(record);
-  }
-
-  /** Forget every record after its World state was deleted. */
-  private forgetRecords(): void {
-    this.entities.clear();
-    this.orphans.clear();
-    this.components.clear();
-    this.links.clear();
-    this.linkOrders.clear();
-    this.learned.clear();
-    this.unapplied = undefined;
-    this.publishEntities();
-  }
-
   private publishEntities(): void {
-    this.entityRecordsChanged = false;
+    this.records.entityRecordsChanged = false;
     const acknowledged: {
       description: ReactEntityDescription;
       entity: bigint;
     }[] = [];
-    for (const record of this.entities.values())
+    for (const record of this.records.entities.values())
       if (record.entity !== undefined)
         acknowledged.push({
           description: record.description,
@@ -652,32 +441,10 @@ export class ReactWorldCommits {
     }
   }
 
-  /** The record of the one entity a symbolic reference names. */
-  private namedEntity(reference: string): EntityRecord {
-    let match: EntityRecord | undefined;
-    for (const record of this.entities.values()) {
-      if (
-        record.description.symbolicId !== reference ||
-        record.entity === undefined
-      )
-        continue;
-      if (match && match.entity !== record.entity)
-        throw new Error(
-          `Reference must identify one acknowledged Entity: ${reference}`,
-        );
-      match = record;
-    }
-    if (!match)
-      throw new Error(
-        `Reference must identify one acknowledged Entity: ${reference}`,
-      );
-    return match;
-  }
-
   resolveEntity(reference: string | bigint): bigint {
     this.checkSession();
     if (typeof reference === "bigint") return reference;
-    return this.namedEntity(reference).entity!;
+    return this.records.namedEntity(reference).entity!;
   }
 
   /**
@@ -690,12 +457,12 @@ export class ReactWorldCommits {
     if (typeof reference === "bigint") return undefined;
     let record: EntityRecord;
     try {
-      record = this.namedEntity(reference);
+      record = this.records.namedEntity(reference);
     } catch {
       return undefined;
     }
     const component = this.client.components.Camera?.id;
-    for (const declared of this.components.values())
+    for (const declared of this.records.components.values())
       if (
         declared.entity === record &&
         declared.description.component === component
@@ -767,7 +534,7 @@ export class ReactWorldCommits {
       ]),
     );
     const owned = new Set(
-      [...this.components.values()]
+      [...this.records.components.values()]
         .filter(
           (record) =>
             record.description.component ===
@@ -816,45 +583,6 @@ export class ReactWorldCommits {
     } while (after !== 0n);
   }
 
-  private component(id: number): ComponentDescriptor | undefined {
-    this.componentsById ??= new Map(
-      Object.values(this.client.components).map((component) => [
-        component.id,
-        component,
-      ]),
-    );
-    return this.componentsById.get(id);
-  }
-
-  /** Replace asset references with the prepared asset each names. */
-  private resolveAssets(
-    declared: ReactComponentDescription,
-  ): ReadonlyMap<number, ReactWorldFieldValue> {
-    let fields: Map<number, ReactWorldFieldValue> | undefined;
-    for (const [offset, value] of declared.fields) {
-      if (value.kind !== "row-asset" && value.kind !== "asset") continue;
-      fields ??= new Map(declared.fields);
-      const current = this.assets.get(value.value)?.current;
-      if (value.kind === "row-asset") {
-        fields.set(
-          offset,
-          current
-            ? { kind: "dynamic", value: { kind: "asset", value: current } }
-            : { kind: "unset" },
-        );
-        continue;
-      }
-      fields.set(offset, { kind: "string", value: current?.source ?? "" });
-      const variant = this.component(declared.component)?.fields.variant;
-      if (variant)
-        fields.set(variant.offset, {
-          kind: "u32",
-          value: current?.variant ?? 0,
-        });
-    }
-    return fields ?? declared.fields;
-  }
-
   /**
    * Apply a description that differs from the one the records match only in
    * `changes`: write the changed fields of those component declarations and
@@ -872,210 +600,26 @@ export class ReactWorldCommits {
     await this.dataSources.prepare(description.dataSources ?? []);
     await this.assets.prepare(description.assets);
     this.checkSession();
-    if (this.needsReset || this.orphans.size || this.uncertain.size)
+    if (
+      this.needsReset ||
+      this.records.orphans.size ||
+      this.records.uncertain.size
+    )
       return false;
-    const entities: [EntityRecord, ReactEntityDescription][] = [];
-    for (const entity of changes.entities.values()) {
-      const record = this.entities.get(entity.identity);
-      if (
-        record?.description.symbolicId !== entity.symbolicId ||
-        record.description.kind !== entity.kind
-      )
-        return false;
-      entities.push([record, entity]);
-    }
-    const components: [ComponentRecord, ReactComponentDescription][] = [];
-    for (const index of [...changes.components.keys()].sort((a, b) => a - b)) {
-      const declared = changes.components.get(index)!;
-      const record = this.components.get(declared.identity);
-      if (
-        record?.description.component !== declared.component ||
-        this.entities.get(declared.entity) !== record.entity
-      )
-        return false;
-      components.push([record, declared]);
-    }
-    for (const [record, entity] of entities) record.description = entity;
-    const entityRef = (identity: number): EntityRef =>
-      this.recordRef(this.entities.get(identity)!);
-    const plan = components.flatMap(([record, declared]) =>
-      this.updateComponent(record, declared, entityRef),
-    );
+
+    const plan = planChanges(this.records, this.writes, changes);
+    if (!plan) return false;
     // Nothing is removed, so no removal can find its target gone.
     if (plan.length) await this.commit(plan);
     await this.animations.apply(
       description.animations,
       this.assets,
-      (identity) => this.entities.get(identity)?.entity,
+      (identity) => this.records.entities.get(identity)?.entity,
     );
     await this.assets.releaseUnused();
     await this.dataSources.releaseUnused(description.dataSources ?? []);
     await this.publishControls();
     return true;
-  }
-
-  private recordRef(record: EntityRecord): EntityRef {
-    return record.description.kind === "bound" || record.entity === undefined
-      ? { kind: "symbol", symbol: record.description.symbolicId }
-      : { kind: "handle", id: record.entity };
-  }
-
-  /**
-   * The declared fields of `declared` with asset and entity references
-   * resolved: `resolved` as declared, `fields` as written.
-   */
-  private declaredFields(
-    declared: ReactComponentDescription,
-    entityRef: (identity: number) => EntityRef,
-  ): {
-    resolved: ReadonlyMap<number, ReactWorldFieldValue>;
-    fields: Map<number, DeclarationFieldValue>;
-  } {
-    const resolved = this.resolveAssets(declared);
-    const fields = new Map<number, DeclarationFieldValue>();
-    for (const [offset, value] of resolved) {
-      if (value.kind === "asset" || value.kind === "row-asset")
-        throw new Error("Unresolved asset reference");
-      if (value.kind !== "entity-reference") {
-        fields.set(offset, value);
-        continue;
-      }
-      if (typeof value.value === "string")
-        throw new Error("Unresolved entity reference");
-      fields.set(offset, {
-        kind: "entity",
-        value:
-          typeof value.value === "bigint"
-            ? { kind: "handle", id: value.value }
-            : entityRef(value.value.entity),
-      });
-    }
-    return { resolved, fields };
-  }
-
-  /** Resolve named asset references without losing a previous pending selection. */
-  private declaredProperties(
-    declared: ReactComponentDescription,
-  ): Record<string, DynamicValue | null> {
-    const properties: Record<string, DynamicValue | null> = {};
-    for (const [name, value] of Object.entries(declared.properties ?? {})) {
-      if (isAssetReference(value)) {
-        const current = this.assets.get(value.assetId)?.current;
-        if (current) properties[name] = { kind: "asset", value: current };
-      } else properties[name] = value;
-    }
-    return properties;
-  }
-
-  /**
-   * Plan the writes that bring the component `record` acknowledges to the
-   * declaration `declared`, and take its description.
-   */
-  private updateComponent(
-    record: ComponentRecord,
-    declared: ReactComponentDescription,
-    entityRef: (identity: number) => EntityRef,
-  ): PlannedCommand[] {
-    // Structural validation still visits the scene, but stable plain fields
-    // need no field diff or asset resolution merely because a sibling moved.
-    if (
-      record.description === declared &&
-      record.declared === declared.fields &&
-      declared.properties === undefined &&
-      ![...declared.fields.values()].some(
-        (value) => value.kind === "entity-reference",
-      )
-    )
-      return [];
-    commitCounters.compared++;
-    const { resolved, fields } = this.declaredFields(declared, entityRef);
-    const properties = this.declaredProperties(declared);
-    record.description = declared;
-    // An unchanged field map needs no comparison unless it names
-    // entities, whose handles may have changed.
-    if (
-      resolved === record.declared &&
-      declared.properties === undefined &&
-      ![...resolved.values()].some((value) => value.kind === "entity-reference")
-    )
-      return [];
-    // A removed prop leaves its last value in place; declaring it again
-    // writes it again.
-    for (const offset of record.fields.keys())
-      if (!fields.has(offset)) record.fields.delete(offset);
-    const commands: PlannedCommand[] = [];
-    const changed = new Map(
-      [...fields].filter(
-        ([offset, value]) => !equalField(record.fields.get(offset), value),
-      ),
-    );
-    // Several changed fields are one write, validated together, so a
-    // constraint between fields, such as a slider's bounds or a range's
-    // two values, never sees half of the change.
-    const acknowledge = (batch: AppliedBatch) => {
-      for (const [offset, value] of changed)
-        record.fields.set(offset, acknowledgedValue(value, batch));
-    };
-    if (changed.size > 1)
-      commands.push({
-        command: {
-          kind: "insertComponent",
-          entity: entityRef(declared.entity),
-          component: declared.component,
-          fields: writes(changed),
-          adopt: true,
-        },
-        applied: acknowledge,
-      });
-    else
-      for (const [offset, value] of changed)
-        commands.push({
-          command: {
-            kind: "setField",
-            entity: entityRef(declared.entity),
-            component: declared.component,
-            field: { offset, value },
-          },
-          applied: acknowledge,
-        });
-    for (const [name, value] of Object.entries(properties)) {
-      if (
-        Object.hasOwn(record.properties, name) &&
-        JSON.stringify(record.properties[name]) === JSON.stringify(value)
-      )
-        continue;
-      commands.push({
-        command:
-          value === null
-            ? {
-                kind: "removeDynamicProperty",
-                entity: entityRef(declared.entity),
-                component: declared.component,
-                name,
-              }
-            : {
-                kind: "setDynamicProperty",
-                entity: entityRef(declared.entity),
-                component: declared.component,
-                name,
-                value,
-              },
-        applied: () => {
-          record.properties[name] = value;
-        },
-      });
-    }
-    const last = commands.at(-1);
-    if (!last) record.declared = resolved;
-    else
-      commands[commands.length - 1] = {
-        command: last.command,
-        applied: (batch, operation) => {
-          last.applied!(batch, operation);
-          record.declared = resolved;
-        },
-      };
-    return commands;
   }
 
   /**
@@ -1094,412 +638,15 @@ export class ReactWorldCommits {
     await this.dataSources.prepare(description.dataSources ?? []);
     await this.assets.prepare(description.assets);
     this.checkSession();
-    // Entity records may change below; bound records may be new.
-    this.entityRecordsChanged = true;
-    this.learned.clear();
-    const plan: PlannedCommand[] = [];
-    let nextAlias = 1;
 
-    // Entity records: keep a declaration's record while its symbolic id is
-    // unchanged. An id that moved to another node (a keyed remount or a moved
-    // declaration) takes over the record whose declaration disappeared, so
-    // its entity is not deleted. A description has at most one `<Entity id>`
-    // declaration per symbolic id.
-    const desiredEntities = new Map(
-      description.entities.map((entity) => [entity.identity, entity]),
+    const entities = planEntities(this.records, description);
+    if (entities.inspect) await this.resolveBoundEntities(entities.inspect);
+    const { plan, deletions, placed, interrupted } = planBatch(
+      this.records,
+      this.writes,
+      description,
+      entities,
     );
-    for (const [identity, record] of this.entities) {
-      const next = desiredEntities.get(identity);
-      if (next?.symbolicId === record.description.symbolicId)
-        record.description = next;
-      else {
-        this.entities.delete(identity);
-        this.orphans.add(record);
-      }
-    }
-    const orphanSymbols = new Map<string, Set<EntityRecord>>();
-    for (const record of this.orphans) {
-      const symbol = record.description.symbolicId;
-      const records = orphanSymbols.get(symbol) ?? new Set<EntityRecord>();
-      records.add(record);
-      orphanSymbols.set(symbol, records);
-    }
-    const knownSymbols = new Map<string, EntityRecord>();
-    for (const record of this.entities.values())
-      if (
-        record.entity !== undefined &&
-        !knownSymbols.has(record.description.symbolicId)
-      )
-        knownSymbols.set(record.description.symbolicId, record);
-    const created = new Map<number, number>();
-    for (const entity of description.entities) {
-      if (this.entities.has(entity.identity)) continue;
-      const orphan = orphanSymbols
-        .get(entity.symbolicId)
-        ?.values()
-        .next().value;
-      if (orphan) {
-        this.orphans.delete(orphan);
-        orphanSymbols.get(entity.symbolicId)!.delete(orphan);
-        orphan.description = entity;
-        this.entities.set(entity.identity, orphan);
-        if (orphan.entity !== undefined && !knownSymbols.has(entity.symbolicId))
-          knownSymbols.set(entity.symbolicId, orphan);
-      } else if (entity.kind === "bound") {
-        const known = knownSymbols.get(entity.symbolicId);
-        this.entities.set(entity.identity, {
-          description: entity,
-          entity: known?.entity,
-        });
-      } else created.set(entity.identity, nextAlias++);
-    }
-    this.pruneOrphans();
-
-    // Links compare entities by handle, so two bound declarations that name
-    // one entity by different symbolic ids conflict. Resolve the bound
-    // entities links name before planning, so such a conflict rejects the
-    // render before any placement. A bound declaration of an entity this
-    // render creates has no handle yet; its symbol resolves at the Host once
-    // the creation applies.
-    const creating = new Set(
-      [...created.keys()].map(
-        (identity) => desiredEntities.get(identity)!.symbolicId,
-      ),
-    );
-    const linked = (reference: ReactEntityReference | null) => {
-      if (reference === null || typeof reference === "bigint") return false;
-      const record = this.entities.get(reference.entity);
-      return (
-        record?.entity === undefined &&
-        record?.description.kind === "bound" &&
-        !creating.has(record.description.symbolicId)
-      );
-    };
-    if (
-      description.links.some(
-        (link) =>
-          linked({ entity: link.entity }) ||
-          linked(link.parent) ||
-          linked(link.before),
-      )
-    )
-      await this.resolveBoundEntities(creating);
-
-    const recordRef = (record: EntityRecord): EntityRef =>
-      this.recordRef(record);
-    const entityRef = (identity: number): EntityRef => {
-      const alias = created.get(identity);
-      if (alias !== undefined) return { kind: "alias", alias };
-      const record = this.entities.get(identity);
-      if (!record) throw new Error("Missing declaration entity");
-      return recordRef(record);
-    };
-
-    // Component declarations that disappeared or moved. Another declaration
-    // of the same component on the same entity takes over its component;
-    // entity deletion removes the components of declared entities.
-    const desiredComponents = new Map(
-      description.components.map((component) => [
-        component.identity,
-        component,
-      ]),
-    );
-    const componentOwners = new Map<number, Map<string, Set<number>>>();
-    for (const declaration of description.components) {
-      const owners =
-        componentOwners.get(declaration.component) ??
-        new Map<string, Set<number>>();
-      const symbol = desiredEntities.get(declaration.entity)!.symbolicId;
-      const identities = owners.get(symbol) ?? new Set<number>();
-      identities.add(declaration.identity);
-      owners.set(symbol, identities);
-      componentOwners.set(declaration.component, owners);
-    }
-    const retained = new Map<number, ComponentRecord>();
-    for (const [identity, record] of this.components) {
-      const next = desiredComponents.get(identity);
-      const entity = record.entity;
-      const component = record.description.component;
-      if (
-        next &&
-        next.component === component &&
-        this.entities.get(next.entity) === entity
-      ) {
-        retained.set(identity, record);
-        continue;
-      }
-      // Another declaration of the component on the same entity keeps it,
-      // including one under a `bindTo` reference to its symbolic id.
-      const owners = componentOwners
-        .get(component)
-        ?.get(entity.description.symbolicId);
-      const covered = !!owners && (owners.size > 1 || !owners.has(identity));
-      const deleted =
-        entity.description.kind === "declared" && this.orphans.has(entity);
-      if (covered || deleted) {
-        this.forgetComponent(identity);
-        continue;
-      }
-      plan.push({
-        command: {
-          kind: "removeComponent",
-          entity: recordRef(entity),
-          component,
-        },
-        applied: () => {
-          if (this.components.get(identity) === record)
-            this.forgetComponent(identity);
-        },
-      });
-    }
-    this.pruneOrphans();
-
-    for (const entity of description.entities) {
-      const alias = created.get(entity.identity);
-      if (alias === undefined) continue;
-      plan.push({
-        command: {
-          kind: "create",
-          alias,
-          metadata: { symbolicId: entity.symbolicId, classes: [] },
-          adopt: true,
-        },
-        applied: (batch) => {
-          this.entities.set(entity.identity, {
-            description: entity,
-            entity: batch.entity(alias),
-          });
-        },
-      });
-    }
-
-    // Link ordering compares entities by handle; an entity whose handle this
-    // batch reveals has a negative placeholder key until it applies.
-    const placeholders = new Map<bigint, number>();
-    let nextPlaceholder = -1n;
-    const keyOf = (identity: number): bigint => {
-      const record = created.has(identity)
-        ? undefined
-        : this.entities.get(identity);
-      if (record?.entity !== undefined) return record.entity;
-      const key = nextPlaceholder--;
-      placeholders.set(key, identity);
-      return key;
-    };
-    const entityKeys = new Map<number, bigint>();
-    const resolveKey = (
-      reference: ReactEntityReference | null,
-    ): bigint | null => {
-      if (reference === null || typeof reference === "bigint") return reference;
-      let key = entityKeys.get(reference.entity);
-      if (key === undefined) {
-        if (!desiredEntities.has(reference.entity))
-          throw new Error("Missing link declaration entity");
-        key = keyOf(reference.entity);
-        entityKeys.set(reference.entity, key);
-      }
-      return key;
-    };
-    const keyRef = (key: bigint): EntityRef =>
-      key < 0n
-        ? entityRef(placeholders.get(key)!)
-        : { kind: "handle", id: key };
-    /** The handle a placeholder key stands for, once a batch revealed it. */
-    const acknowledgedKey = (
-      key: bigint | null,
-      batch: AppliedBatch | undefined,
-    ): bigint | null | undefined => {
-      if (key === null || key >= 0n) return key;
-      const identity = placeholders.get(key)!;
-      const alias = created.get(identity);
-      if (alias !== undefined) return batch?.entity(alias);
-      return batch?.symbols.get(desiredEntities.get(identity)!.symbolicId);
-    };
-    const acknowledgedLink = (
-      link: ResolvedEntityLink,
-      batch: AppliedBatch | undefined,
-    ): ResolvedEntityLink => {
-      const target = acknowledgedKey(link.target, batch);
-      const parent = acknowledgedKey(link.parent, batch);
-      const before = acknowledgedKey(link.before, batch);
-      if (target == null || parent === undefined || before === undefined)
-        throw new Error("Missing entity of an applied placement");
-      return { ...link, target, parent, before };
-    };
-
-    const desiredLinks = new Map(
-      description.links.map((link) => [link.identity, link]),
-    );
-    const keptLinks = new Map<number, LinkRecord>();
-    for (const [identity, link] of this.links) {
-      const next = desiredLinks.get(identity);
-      if (
-        next &&
-        next.entity === link.description.entity &&
-        !created.has(next.entity) &&
-        this.entities.get(next.entity) === link.entity
-      )
-        keptLinks.set(identity, link);
-      // A removed link leaves its entity where it was.
-      else this.links.delete(identity);
-    }
-    const resolvedLinks = orderEntityLinks(
-      description.links.map((link) => ({
-        ...link,
-        target: resolveKey({ entity: link.entity })!,
-        parent: resolveKey(link.parent),
-        before: resolveKey(link.before),
-      })),
-    );
-    // Placement labels are fixed when a link is placed, so a sibling keeps
-    // its label until moved. Within one sibling chain, keep the largest set of
-    // retained links whose previous order already agrees and place every
-    // other link before its successor, last sibling first. Groups that are
-    // not one chain re-place any link whose declaration or anchor moved.
-    const chains = siblingChains(resolvedLinks);
-    const chained = new Set<number>();
-    const inPlace = new Set<number>();
-    for (const [parent, order] of chains) {
-      if (!order) continue;
-      for (const identity of order) chained.add(identity);
-      const previous = this.linkOrders.get(parent);
-      if (!previous) continue;
-      const candidates = order.filter(
-        (identity) => keptLinks.get(identity)?.description.parent === parent,
-      );
-      for (const identity of siblingsInPlace(candidates, previous))
-        inPlace.add(identity);
-    }
-    const placedGroups = new Set<bigint | null>();
-    const unplaced: { record: LinkRecord; link: ResolvedEntityLink }[] = [];
-    const movedLinks = new Set<bigint>();
-    for (const link of resolvedLinks) {
-      const kept = keptLinks.get(link.identity);
-      if (kept) {
-        const moves = chained.has(link.identity)
-          ? !inPlace.has(link.identity)
-          : kept.description.parent !== link.parent ||
-            kept.description.before !== link.before ||
-            (link.before !== null && movedLinks.has(link.before));
-        if (!moves) {
-          unplaced.push({ record: kept, link });
-          continue;
-        }
-      }
-      placedGroups.add(link.parent);
-      movedLinks.add(link.target);
-      plan.push({
-        command: {
-          kind: "placeEntity",
-          entity: keyRef(link.target),
-          placement: {
-            parent: link.parent === null ? null : keyRef(link.parent),
-            before: link.before === null ? null : keyRef(link.before),
-          },
-        },
-        applied: (batch) => {
-          const entity = this.entities.get(link.entity);
-          if (entity)
-            this.links.set(link.identity, {
-              description: acknowledgedLink(link, batch),
-              entity,
-            });
-        },
-      });
-    }
-
-    for (const declared of description.components) {
-      const record = retained.get(declared.identity);
-      if (record) {
-        plan.push(...this.updateComponent(record, declared, entityRef));
-        continue;
-      }
-      const { resolved, fields } = this.declaredFields(declared, entityRef);
-      const properties = this.declaredProperties(declared);
-      let inserted: ComponentRecord | undefined;
-      plan.push({
-        command: {
-          kind: "insertComponent",
-          entity: entityRef(declared.entity),
-          component: declared.component,
-          fields: writes(fields),
-          adopt: true,
-        },
-        applied: (batch) => {
-          const entity = this.entities.get(declared.entity);
-          if (!entity) throw new Error("Missing declaration entity");
-          inserted = {
-            description: declared,
-            entity,
-            serial: this.nextSerial++,
-            fields: new Map(
-              [...fields].map(([offset, value]) => [
-                offset,
-                acknowledgedValue(value, batch),
-              ]),
-            ),
-            properties: {},
-            declared: Object.keys(properties).length ? undefined : resolved,
-          };
-          this.components.set(declared.identity, inserted);
-          this.reacknowledged.add(declared.identity);
-        },
-      });
-      const names = Object.keys(properties);
-      names.forEach((name, index) =>
-        plan.push({
-          command:
-            properties[name] === null
-              ? {
-                  kind: "removeDynamicProperty",
-                  entity: entityRef(declared.entity),
-                  component: declared.component,
-                  name,
-                }
-              : {
-                  kind: "setDynamicProperty",
-                  entity: entityRef(declared.entity),
-                  component: declared.component,
-                  name,
-                  value: properties[name]!,
-                },
-          applied: () => {
-            if (!inserted) return;
-            inserted.properties[name] = properties[name]!;
-            if (index === names.length - 1) inserted.declared = resolved;
-          },
-        }),
-      );
-    }
-
-    // Entities whose declarations disappeared are deleted last, after the
-    // commands that may still refer to them.
-    const deletions: PlannedCommand[] = [];
-    for (const record of this.orphans)
-      if (record.description.kind === "declared")
-        deletions.push({
-          command: { kind: "delete", entity: recordRef(record) },
-          applied: () => this.forgetEntity(record),
-        });
-
-    // Once every placement applied, retained links that kept their labels
-    // adopt their declared anchors and each sibling chain becomes the order
-    // later commits compare against.
-    const placed = (batch: AppliedBatch | undefined) => {
-      for (const { record, link } of unplaced)
-        if (this.links.get(link.identity) === record)
-          record.description = acknowledgedLink(link, batch);
-      const orders = new Map<bigint | null, ReadonlyMap<number, number>>();
-      for (const [parent, order] of chains) {
-        const key = acknowledgedKey(parent, batch);
-        if (!order || key === undefined) continue;
-        orders.set(
-          key,
-          new Map(order.map((identity, index) => [identity, index])),
-        );
-      }
-      this.linkOrders = orders;
-    };
     // Deleting an entity invalidates animations that target it, so deletions
     // wait for a separate batch while animations may still retarget away
     // from those entities to newly acknowledged ones.
@@ -1507,30 +654,20 @@ export class ReactWorldCommits {
       deletions.length > 0 && description.animations.length > 0;
     const batch = separateDeletions ? plan : [...plan, ...deletions];
     let retry = false;
-    if (batch.length)
-      retry = await this.commit(batch, placed, (applied) => {
-        for (const command of applied)
-          if (command.kind === "placeEntity")
-            for (const parent of placedGroups) this.forgetOrder(parent);
-      });
+    if (batch.length) retry = await this.commit(batch, placed, interrupted);
     else placed(undefined);
     if (retry) return this.applyAttempt(description);
     await this.resolveBoundEntities();
     await this.animations.apply(
       description.animations,
       this.assets,
-      (identity) => this.entities.get(identity)?.entity,
+      (identity) => this.records.entities.get(identity)?.entity,
     );
     if (separateDeletions && (await this.commit(deletions)))
       return this.applyAttempt(description);
     await this.assets.releaseUnused();
     await this.dataSources.releaseUnused(description.dataSources ?? []);
     await this.publishControls();
-  }
-
-  /** Forget a sibling order whose placement a rejected batch interrupted. */
-  private forgetOrder(parent: bigint | null): void {
-    if (parent === null || parent >= 0n) this.linkOrders.delete(parent);
   }
 
   /**
@@ -1543,7 +680,7 @@ export class ReactWorldCommits {
     pending: ReadonlySet<string> = new Set(),
   ): Promise<void> {
     const unresolved = new Map<string, EntityRecord[]>();
-    for (const record of this.entities.values())
+    for (const record of this.records.entities.values())
       if (
         record.entity === undefined &&
         !pending.has(record.description.symbolicId)
@@ -1576,10 +713,10 @@ export class ReactWorldCommits {
   }
 
   private async publishControls(): Promise<void> {
-    const reacknowledged = [...this.reacknowledged];
-    this.reacknowledged.clear();
+    const reacknowledged = [...this.records.reacknowledged];
+    this.records.reacknowledged.clear();
     await this.controls.publish((identity) => {
-      const record = this.components.get(identity);
+      const record = this.records.components.get(identity);
       const entity = record?.entity;
       const handle = entity?.entity;
       if (!record || !entity || handle === undefined) return;
@@ -1587,9 +724,9 @@ export class ReactWorldCommits {
         entity: handle,
         component: record.description.component,
         valid: () =>
-          this.components.get(identity) === record &&
+          this.records.components.get(identity) === record &&
           entity.entity === handle &&
-          !this.orphans.has(entity),
+          !this.records.orphans.has(entity),
       };
     }, reacknowledged);
     await this.callbacks.prepare();
@@ -1602,39 +739,11 @@ export class ReactWorldCommits {
    * Removals that find their target already gone count as done.
    */
   private async deleteRecords(boundComponents = true): Promise<void> {
-    const operations: Command[] = [];
-    const bound = (record: EntityRecord) => record.description.kind === "bound";
-    for (const component of this.components.values())
-      if (boundComponents && bound(component.entity))
-        operations.push({
-          kind: "removeComponent",
-          entity: {
-            kind: "symbol",
-            symbol: component.entity.description.symbolicId,
-          },
-          component: component.description.component,
-        });
-    const deleted = new Set<bigint>();
-    const symbols = new Set<string>();
-    for (const record of [...this.entities.values(), ...this.orphans])
-      if (
-        !bound(record) &&
-        record.entity !== undefined &&
-        !deleted.has(record.entity)
-      ) {
-        deleted.add(record.entity);
-        symbols.add(record.description.symbolicId);
-        operations.push({
-          kind: "delete",
-          entity: { kind: "handle", id: record.entity },
-        });
-      }
-    for (const symbol of this.uncertain)
-      if (!symbols.has(symbol))
-        operations.push({ kind: "delete", entity: { kind: "symbol", symbol } });
+    const operations = planCleanup(this.records, boundComponents);
     if (operations.length) await this.submitCleanup(operations);
-    this.uncertain.clear();
-    this.forgetRecords();
+    this.records.clear();
+    this.unapplied = undefined;
+    this.publishEntities();
   }
 
   /** Cleanup must remain possible after an unrelated fatal commit error. The
@@ -1653,14 +762,7 @@ export class ReactWorldCommits {
     }
   }
 
-  /**
-   * Submit planned commands and acknowledge exactly the commands the outcome
-   * reports applied, so a corrected render continues from actual state. A
-   * fully applied batch also runs `completed`; a partially applied one tells
-   * `interrupted` which commands applied. Returns true when the batch stopped
-   * at a removal whose target was already gone: that removal counts as done
-   * and the caller plans again.
-   */
+  /** Submit a batch and publish the resulting records even after a partial rejection. */
   private async commit(
     plan: readonly PlannedCommand[],
     completed?: (batch: AppliedBatch) => void,
@@ -1669,38 +771,18 @@ export class ReactWorldCommits {
     try {
       const commands = plan.map((planned) => planned.command);
       const outcome = await this.send(commands);
-      const batch = new AppliedBatch(outcome);
-      this.learnSymbols(batch);
-      const count = appliedCommands(outcome, commands.length);
-      const rejected = outcome.ok
-        ? undefined
-        : new ReactWorldBatchRejectedError(outcome);
-      if (count === undefined) {
-        this.resetUncertain(commands);
-        throw rejected;
-      }
-      try {
-        for (let index = 0; index < count; index++)
-          plan[index]!.applied?.(batch, index);
-      } catch (error) {
-        if (rejected) {
-          this.resetUncertain(commands);
-          throw rejected;
-        }
-        this.fatal = error instanceof Error ? error : new Error(String(error));
-        throw this.fatal;
-      }
-      if (count === commands.length) completed?.(batch);
-      else interrupted?.(commands.slice(0, count));
-      if (rejected && removedAlready(commands[count]!, outcome)) {
-        plan[count]!.applied?.(batch, count);
-        return true;
-      }
-      if (rejected) throw rejected;
-      return false;
+
+      return acknowledgeBatch(this.records, outcome, commands, plan, {
+        completed,
+        interrupted,
+        uncertain: () => this.resetUncertain(commands),
+        fatal: (error) => {
+          this.fatal = error;
+        },
+      });
     } finally {
-      this.pruneOrphans();
-      if (this.entityRecordsChanged) this.publishEntities();
+      this.records.pruneOrphans();
+      if (this.records.entityRecordsChanged) this.publishEntities();
     }
   }
 
@@ -1712,31 +794,8 @@ export class ReactWorldCommits {
   private resetUncertain(commands: readonly Command[]): void {
     for (const command of commands)
       if (command.kind === "create" && command.metadata.symbolicId !== null)
-        this.uncertain.add(command.metadata.symbolicId);
+        this.records.uncertain.add(command.metadata.symbolicId);
     this.needsReset = true;
     this.controls.reset();
-  }
-
-  /** Record the handles an outcome reports for bound entities' symbols. */
-  private learnSymbols(batch: AppliedBatch): void {
-    // Bound records took each known handle when it was learned, and only a
-    // full commit adds bound records.
-    let unknown = false;
-    for (const [symbol, entity] of batch.symbols)
-      if (this.learned.get(symbol) !== entity) unknown = true;
-    if (!unknown) return;
-    for (const record of [...this.entities.values(), ...this.orphans]) {
-      if (record.description.kind !== "bound") continue;
-      const entity = batch.symbols.get(record.description.symbolicId);
-      if (entity === undefined || entity === record.entity) continue;
-      // Controls acknowledged on the previous handle are rechecked.
-      if (record.entity !== undefined)
-        for (const [identity, component] of this.components)
-          if (component.entity === record) this.reacknowledged.add(identity);
-      record.entity = entity;
-      this.entityRecordsChanged = true;
-    }
-    for (const [symbol, entity] of batch.symbols)
-      this.learned.set(symbol, entity);
   }
 }

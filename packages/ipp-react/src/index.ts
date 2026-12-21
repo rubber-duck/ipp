@@ -19,8 +19,8 @@ export type {
   CanvasWorldProps,
 } from "./canvas/world.js";
 
-export { ReactWorldBatchRejectedError } from "./reconciler/commits.js";
-export { ReactWorldDuplicateEntityError } from "./reconciler/tree.js";
+export { ReactWorldBatchRejectedError } from "./reconciler/acknowledgement.js";
+export { ReactWorldDuplicateEntityError } from "./reconciler/description.js";
 export type { ReactWorldRootOptions } from "./reconciler/commits.js";
 export type { ReactWorldClient } from "./reconciler/world-client.js";
 export type {

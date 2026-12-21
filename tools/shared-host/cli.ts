@@ -9,6 +9,7 @@ import {
   openClient,
   type OpenClient,
 } from "./context.js";
+import { galleryAssetProducts, galleryReadSources } from "./gallery-assets.js";
 import {
   alive,
   connect,
@@ -158,14 +159,18 @@ async function hostCommand(
         .join("\n") || "no shared Hosts found",
     );
   } else if (action === "start") {
+    const gallery = common.gallery === true;
     const host = await startHost(workspace, directory, {
       eglDirectory:
         text(common["egl-dir"]) ?? process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64",
       build: common["no-build"] !== true,
-      gallery: common.gallery === true,
+      ...(gallery ? { assetProducts: galleryAssetProducts } : {}),
       window: common.window === true,
       cef: common.cef === true,
-      ...(common.ioRead ? { ioRead: common.ioRead } : {}),
+      ioRead: [
+        ...(common.ioRead ?? []),
+        ...(gallery ? galleryReadSources(join(workspace, "target")) : []),
+      ],
     });
     print(
       json,

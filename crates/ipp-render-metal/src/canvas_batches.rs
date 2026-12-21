@@ -13,10 +13,10 @@ use ipp_core::{
 };
 
 use crate::{
+    MetalFrameSummary,
     analytic_surface::AnalyticMapping,
     canvas::CanvasProjection,
     device::{Frame, Object},
-    service::MetalFrameSummary,
 };
 
 const MAX_RETAINED_BYTES: usize = 24 * 1024 * 1024;

@@ -13,10 +13,10 @@ import {
 } from "@ipp/client";
 import type { Ref } from "react";
 import { registerWorldScope, validateWorldServices } from "../scope/world.js";
+import { ReactWorldBatchRejectedError } from "../reconciler/acknowledgement.js";
 import type { ReactWorldClient } from "../reconciler/world-client.js";
 import {
   ReactWorldCommits,
-  ReactWorldBatchRejectedError,
   type ReactWorldRootOptions,
 } from "../reconciler/commits.js";
 import { ReactWorldContainer, reconciler } from "../reconciler/host-config.js";

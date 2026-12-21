@@ -1,3 +1,8 @@
+import {
+  overlayVisible,
+  readControl,
+  symbols,
+} from "../../support/control-inspection.js";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 import { createElement as h, useState } from "react";
 import {
@@ -20,12 +25,7 @@ import {
   useContextMenu,
   type MenuItem,
 } from "../../../../packages/ipp-react/src/gui-kit.js";
-import {
-  overlayVisible,
-  readControl,
-  symbols,
-  type PanelSpec,
-} from "./composites.js";
+import { type PanelSpec } from "./composites.js";
 
 /**
  * The GUI kit's overlays: a panel World whose React root declares, at half

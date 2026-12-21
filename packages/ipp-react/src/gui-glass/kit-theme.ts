@@ -1,8 +1,13 @@
-import { glassNativeParts } from "./native-parts.js";
+import { nativeControlLooks } from "../gui-kit/native-parts.js";
+import { glassAlpha } from "./palette.js";
 import { glassBaseTokens } from "./tokens.js";
 import { glassControlMetrics } from "./metrics.js";
 import type { GuiKitRecipeInputs } from "../gui-kit/themes.js";
-import type { GuiKitContract, GuiKitTokens } from "../gui-kit/kit.js";
+import type {
+  GuiKitContract,
+  GuiKitLook,
+  GuiKitTokens,
+} from "../gui-kit/kit.js";
 import type { KitTheme } from "../gui-kit/themes.js";
 import { extendGlassLook, glassFocusRows, glassTextRows } from "./rows.js";
 import type {
@@ -108,60 +113,43 @@ export function glassKitTokens(p: GlassPalette): GuiKitTokens {
   };
 }
 
-/** Recolour the explicit Glass base rows by semantic role before deriving composite recipes. */
+/** Optical recipes own the rim and glow. Native rows use opaque palette colours
+ * except where the part itself specifies an alpha, such as a slider rail. */
 export function glassKitContract<T extends GlassContract>(
   contract: T,
   p: GlassPalette,
   overrides: Partial<GuiKitTokens> = {},
 ): T & GlassRecipeInputs & Pick<GuiKitRecipeInputs, "tokens" | "looks"> {
   const tokens = { ...glassKitTokens(p), ...overrides };
-  const roles = [
-    "page",
-    "surface",
-    "accent",
-    "text",
-    "neutral",
-    "line",
-    "amber",
-    "error",
-    "rowTint",
-  ] as const;
-  const recolor = (row: GlassRow): GlassRow =>
-    Object.fromEntries(
-      Object.entries(row).map(([name, value]) => {
-        if (
-          (name === "color" || name.includes("color")) &&
-          Array.isArray(value) &&
-          value.length === 4
-        ) {
-          const role = roles.find((role) =>
-            glassBaseTokens[role].slice(0, 3).every((v, i) => v === value[i]),
-          );
-          if (role) return [name, [...tokens[role].slice(0, 3), value[3]]];
-        }
-        if (name === "corner_cut") return [name, [0, 0, 0, 0]];
-        if (
-          name === "glow_intensity" ||
-          name === "glow_radius" ||
-          name === "glow_inner_radius" ||
-          name === "corner_accent_width"
-        )
-          return [name, 0];
-        return [name, value];
-      }),
-    ) as GlassRow;
+  const looks = nativeControlLooks(
+    contract,
+    {
+      ...glassBaseTokens,
+      accent: glassAlpha(tokens.accent, 1),
+      text: glassAlpha(tokens.text, 1),
+      surface: glassAlpha(tokens.surface, 1),
+      line: glassAlpha(tokens.line, 1),
+      neutral: glassAlpha(tokens.neutral, 1),
+      amber: glassAlpha(tokens.amber, 1),
+      railFill: glassAlpha(tokens.line, glassBaseTokens.railFill[3]),
+    },
+    {
+      switchLabels: false,
+      trackCut: 0,
+      thumbCut: 0,
+      thumbScale: 1.5,
+      markerGlow: 0,
+      markerRadius: 0,
+    },
+  );
   return {
     ...contract,
     tokens,
-    looks: Object.fromEntries(
-      Object.entries(glassNativeParts(contract)).map(([name, look]) => [
+    looks: Object.fromEntries<GuiKitLook>(
+      Object.entries(looks).map(([name, look]) => [
         name,
-        {
-          ...look,
-          parts: look.parts.map(recolor),
-          metrics: glassControlMetrics(name),
-        },
+        { ...look, metrics: glassControlMetrics(name) },
       ]),
-    ) as unknown as GlassKitRecipes["looks"],
+    ) as GlassKitRecipes["looks"],
   };
 }

@@ -10,9 +10,8 @@ use ipp_core::{
 };
 
 use crate::{
-    assets::MetalTexture,
+    assets::{MetalTexture, asset},
     device::{Blend, Device, Material, MeshParameters, Object},
-    service::asset,
     shaders::{BACKEND, MetalShader},
 };
 

@@ -23,6 +23,9 @@ import {
 } from "../src/gui-kit.js";
 import type { GuiControlHandle } from "../src/gui/control-ref.js";
 import { cartoonSkin } from "../src/gui-cartoon/skin.js";
+import { cybertronLooks } from "../src/gui-cybertron/looks.js";
+import { glassKitContract } from "../src/gui-glass/kit-theme.js";
+import { resolveGlassPalette } from "../src/gui-glass/palette.js";
 import { cybertronSkin } from "../src/gui-cybertron/skin.js";
 import { glassSkin } from "../src/gui-glass/kit.js";
 import { compactSizing } from "../src/gui-kit/sizing.js";
@@ -53,6 +56,78 @@ test("Switch defaults keep a wide low track at body scale and explicit sizes rem
   } finally {
     await root.unmount();
   }
+});
+
+test("compact recipes retain part identities, motion and each skin's explicit contours", () => {
+  const keys = new Map<string, number>();
+  const inputs = {
+    ...contract(),
+    guiPaintPartIndex({
+      part,
+      state,
+      variant,
+    }: {
+      part: string;
+      state?: string;
+      variant?: string;
+    }) {
+      const key = [part, state, variant].join("/");
+      if (!keys.has(key)) keys.set(key, keys.size);
+      return keys.get(key)!;
+    },
+  };
+  const cyber = cybertronLooks(inputs);
+  const glass = glassKitContract(inputs, resolveGlassPalette(), {
+    accent: [0.12, 0.34, 0.56, 0.1],
+    rowTint: [0.7, 0.8, 0.9, 0.11],
+    line: [0.23, 0.45, 0.67, 1],
+  }).looks;
+  const key = (part: string) => inputs.guiPaintPartIndex({ part });
+  for (const [name, look] of Object.entries(cyber)) {
+    const peer = glass[name]!;
+    assert.deepEqual(peer.motion, look.motion, name);
+    assert.deepEqual(
+      peer.parts.map((row) => row.part),
+      look.parts
+        .filter(
+          (row) =>
+            name !== "switch" ||
+            ![
+              key("label"),
+              inputs.guiPaintPartIndex({ part: "label", state: "disabled" }),
+            ].includes(row.part),
+        )
+        .map((row) => row.part),
+      name,
+    );
+  }
+  const part = (
+    rows: readonly { part: number; [key: string]: unknown }[],
+    name: string,
+  ) => rows.find((row) => row.part === key(name))!;
+  assert.deepEqual(part(cyber.switch.parts, "icon").scale, [1, 1]);
+  assert.deepEqual(part(glass.switch!.parts, "icon").scale, [1.5, 1.5]);
+  assert.deepEqual(
+    part(cyber.button.parts, "focusRing").corner_cut,
+    [8, 0, 8, 0],
+  );
+  assert.deepEqual(
+    part(glass.button.parts, "focusRing").corner_cut,
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual(
+    part(glass.button.parts, "label").color,
+    [0.12, 0.34, 0.56, 1],
+  );
+  assert.deepEqual(
+    part(glass.slider!.parts, "background").color,
+    [0.23, 0.45, 0.67, 0.15],
+  );
+  assert.deepEqual(
+    part(glass.textInput.parts, "increment").color,
+    [0.12, 0.34, 0.56, 0],
+  );
+  assert.deepEqual(part(cyber.switch.motion, "icon").duration, 0.12);
 });
 
 test("peer skins preserve compact control targets, choice marks and form layout", async () => {

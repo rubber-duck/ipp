@@ -1,4 +1,5 @@
 use super::*;
+use crate::ComponentValue;
 use crate::services::asset_management::AssetEncoder;
 
 fn track(target: AnimationTrackTarget, value: AnimationValue) -> AnimationTrack {

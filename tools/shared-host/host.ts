@@ -171,7 +171,7 @@ export async function startHost(
   options: {
     eglDirectory: string;
     build: boolean;
-    gallery?: boolean;
+    assetProducts?: readonly string[];
     window?: boolean;
     cef?: boolean;
     ioRead?: readonly { readonly prefix: string; readonly directory: string }[];
@@ -190,16 +190,8 @@ export async function startHost(
         "tools/ipp.py",
         "build",
         "gles-host",
-        "font-assets",
+        ...(options.assetProducts ?? ["font-assets"]),
         ...(options.cef ? ["cef-engine", "cef-demo-pages"] : []),
-        ...(options.gallery
-          ? [
-              "gallery-assets",
-              "gallery-platformer-native-assets",
-              "demos-cockpit-native-assets",
-              "demos-drawings",
-            ]
-          : []),
       ],
       { cwd: workspace, stdio: ["ignore", process.stderr, process.stderr] },
     );
@@ -280,6 +272,10 @@ export async function startHost(
   }
   const contract = await loadContract(client);
   const log = join(directory, "host.log");
+  const ioRead = (options.ioRead ?? []).map(({ prefix, directory }) => ({
+    prefix,
+    directory: resolve(workspace, directory),
+  }));
   const output = openSync(log, "w");
   const child = spawn(
     join(client, "gles_host"),
@@ -294,34 +290,10 @@ export async function startHost(
         : []),
       "--egl-dir",
       options.eglDirectory,
-      ...[
-        ...(options.ioRead ?? []),
-        ...(options.gallery
-          ? [
-              {
-                prefix: "ipp-gallery://assets/",
-                directory: join(workspace, "target"),
-              },
-              {
-                prefix: "https://platformer.ipp.invalid/",
-                directory: join(
-                  workspace,
-                  "target/gallery-platformer-native-assets",
-                ),
-              },
-              {
-                prefix: "https://cockpit.ipp.invalid/",
-                directory: join(
-                  workspace,
-                  "target/demos-cockpit-native-assets",
-                ),
-              },
-            ]
-          : []),
-      ].flatMap(({ prefix, directory }) => [
+      ...ioRead.flatMap(({ prefix, directory }) => [
         "--io-read",
         prefix,
-        resolve(workspace, directory),
+        directory,
       ]),
     ],
     { cwd: workspace, detached: true, stdio: ["ignore", output, output] },
@@ -351,34 +323,7 @@ export async function startHost(
         eglDirectory: options.eglDirectory,
         log,
         startedAt: new Date().toISOString(),
-        ioRead: [
-          ...(options.ioRead ?? []),
-          ...(options.gallery
-            ? [
-                {
-                  prefix: "ipp-gallery://assets/",
-                  directory: join(workspace, "target"),
-                },
-                {
-                  prefix: "https://platformer.ipp.invalid/",
-                  directory: join(
-                    workspace,
-                    "target/gallery-platformer-native-assets",
-                  ),
-                },
-                {
-                  prefix: "https://cockpit.ipp.invalid/",
-                  directory: join(
-                    workspace,
-                    "target/demos-cockpit-native-assets",
-                  ),
-                },
-              ]
-            : []),
-        ].map(({ prefix, directory }) => ({
-          prefix,
-          directory: resolve(workspace, directory),
-        })),
+        ioRead,
       };
       await writeFile(
         join(directory, "host.json"),

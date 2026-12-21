@@ -1,5 +1,5 @@
 //! Native Metal rendering of completed IPP World publications.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use ipp_render_scene::analytic_surface;
 mod assets;

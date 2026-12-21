@@ -1,6 +1,7 @@
 """Leaf operations invoked by the supervised executor, without a second task graph."""
 
 import json
+from pathlib import Path
 import sys
 
 from . import contracts
@@ -15,6 +16,14 @@ def main(args: list[str]) -> None:
     operation, *remaining = args
     if operation == "build":
         build(remaining[0])
+    elif operation == "gallery-device-client":
+        from .artifacts import source_identity, write_json
+        from .builds import compile_client
+        from .model import ROOT
+
+        directory = Path(remaining[0])
+        compile_client(directory / "client", directory / "contract.bin")
+        write_json(directory / "source.json", source_identity(ROOT))
     elif operation == "benchmark-build":
         from .benchmark import build_browser, build_gui_native, build_native
 

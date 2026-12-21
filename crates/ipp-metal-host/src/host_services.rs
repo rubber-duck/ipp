@@ -11,11 +11,14 @@ use ipp_protocol::{
 use ipp_render_metal::{MetalPresentation, MetalRenderError, MetalRenderService};
 use ipp_server::services::{NativeHostServices, io::FileSystemIoSource};
 
+#[cfg(target_os = "macos")]
 use crate::cef::{CefProvider, CefSetup};
 
+#[cfg(target_os = "macos")]
 static CEF: OnceLock<CefSetup> = OnceLock::new();
 static READ_SOURCES: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
 
+#[cfg(target_os = "macos")]
 pub(super) fn set_cef(setup: CefSetup) -> Result<(), &'static str> {
     CEF.set(setup)
         .map_err(|_| "Metal Host CEF already configured")
@@ -28,6 +31,7 @@ pub(super) fn set_read_sources(sources: Vec<(String, PathBuf)>) -> Result<(), &'
 }
 
 pub(super) struct MetalHostServices {
+    #[cfg(target_os = "macos")]
     cef: Option<CefProvider>,
     native: NativeHostServices,
     renderer: MetalRenderService,
@@ -37,7 +41,7 @@ pub(super) struct MetalHostServices {
     profile: Option<crate::profiling::MetalProfileCapture>,
     #[cfg(feature = "instrumentation")]
     frame: u64,
-    #[cfg(feature = "instrumentation")]
+    #[cfg(all(target_os = "macos", feature = "instrumentation"))]
     test_recovery_frame: Option<u64>,
 }
 
@@ -54,12 +58,16 @@ impl HostServices for MetalHostServices {
             host.io_mut().register(prefix, source)?;
         }
         let renderer = MetalRenderService::install(host)?;
+        #[cfg(target_os = "macos")]
         let cef = CEF
             .get()
             .map(|setup| CefProvider::new(host, setup))
             .transpose()?;
+        #[cfg(target_os = "ios")]
+        crate::ios::attach_layer(&renderer)?;
         ipp_core::diagnostic!(Info, "[IPP Metal] device={}", renderer.device_name());
         Ok(Self {
+            #[cfg(target_os = "macos")]
             cef,
             native,
             renderer,
@@ -69,7 +77,7 @@ impl HostServices for MetalHostServices {
             profile: None,
             #[cfg(feature = "instrumentation")]
             frame: 0,
-            #[cfg(feature = "instrumentation")]
+            #[cfg(all(target_os = "macos", feature = "instrumentation"))]
             test_recovery_frame: crate::presentation_testing::recovery_frame(),
         })
     }
@@ -82,6 +90,7 @@ impl HostServices for MetalHostServices {
 
     fn service_resources(&mut self, host: &mut HostRuntime) -> Result<(), String> {
         self.native.service_resources(host)?;
+        #[cfg(target_os = "macos")]
         if let Some(cef) = &mut self.cef {
             cef.tick(host, &mut self.renderer)?;
         }
@@ -214,6 +223,7 @@ impl HostServices for MetalHostServices {
         #[cfg(feature = "instrumentation")]
         {
             self.frame = self.frame.saturating_add(1);
+            #[cfg(target_os = "macos")]
             if self.test_recovery_frame == Some(self.frame) {
                 self.test_recovery_frame = None;
                 self.recovery_pending = true;

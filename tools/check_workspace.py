@@ -276,25 +276,29 @@ def main():
             "Browser WebGPU instrumentation forwarding",
         )
         count += 4
-        metal = graph(METAL_HOST, "aarch64-apple-darwin", features)
-        require(
-            set(metal) & EDGES.keys()
-            == {
-                CORE,
-                MACROS,
-                HOST_SESSION,
-                "ipp-protocol",
-                "ipp-server",
-                METAL_RENDER,
-                SCENE,
-                METAL_HOST,
-            },
-            "Mac Metal Host must resolve the native server and only the Metal renderer",
-        )
-        require(
-            metal[CORE] == metal[HOST_SESSION] == metal[METAL_RENDER] == set(features),
-            "Mac Metal Host must forward instrumentation to runtime, session and renderer",
-        )
+        for target in ("aarch64-apple-darwin", "aarch64-apple-ios"):
+            metal = graph(METAL_HOST, target, features)
+            require(
+                set(metal) & EDGES.keys()
+                == {
+                    CORE,
+                    MACROS,
+                    HOST_SESSION,
+                    "ipp-protocol",
+                    "ipp-server",
+                    METAL_RENDER,
+                    SCENE,
+                    METAL_HOST,
+                },
+                f"{target} Metal Host must resolve the native server and only the Metal renderer",
+            )
+            require(
+                metal[CORE]
+                == metal[HOST_SESSION]
+                == metal[METAL_RENDER]
+                == set(features),
+                f"{target} Metal Host must forward instrumentation to runtime, session and renderer",
+            )
         webgpu = graph(WEBGPU_HOST, "aarch64-apple-darwin", features)
         require(
             set(webgpu) & EDGES.keys()
@@ -318,7 +322,7 @@ def main():
             "metal" in webgpu["wgpu"] and not {"angle", "gles"} & webgpu["wgpu"],
             "Native comparison must use the wgpu Metal adapter",
         )
-        count += 2
+        count += 3
     print(
         f"Checked {len(EDGES)} crate boundaries and {count} resolved native/WASM feature graphs."
     )

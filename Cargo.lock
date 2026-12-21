@@ -483,6 +483,8 @@ dependencies = [
  "ipp-protocol",
  "ipp-render-metal",
  "ipp-server",
+ "objc2",
+ "objc2-quartz-core",
 ]
 
 [[package]]

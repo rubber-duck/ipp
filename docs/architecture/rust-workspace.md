@@ -16,7 +16,7 @@ Crates enforce ownership/platform isolation. Related systems stay modules; share
 | `ipp-render-scene` | Shared native renderer preparation from immutable publications |
 | `ipp-render-webgpu` | WebGPU rendering and GPU resources |
 | `ipp-webgpu-host` | Native WebGPU comparison distribution |
-| `ipp-metal-host` | The macOS Metal distribution of the native server |
+| `ipp-metal-host` | The macOS and iOS Metal distributions of the native server |
 | `ipp-wasm`, `ipp-server` | Platform clocks, transport, I/O, contexts and presentation |
 | `ipp-schema-derive`, `ipp-schema-gen` | Compile-time access and verified-target generation |
 

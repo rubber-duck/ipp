@@ -22,6 +22,8 @@ python tools/ipp.py benchmark native --scene metal-gallery --cases shapes,platfo
 
 The release report measures presentation sequence changes per second and intervals between completed-frame responses. Those intervals include Host scheduling and transport, and presentation sequences count Host submissions. GPU diagnostic windows use command-buffer elapsed time on Metal and frame queries on GLES. Inspect each backend's available samples and clock scope separately. The reports retain source and executable identity, per-case samples, asset hashes and frame captures. Animated gallery captures document the rendered workloads. The paired correctness suite supplies deterministic pixel assertions.
 
+The [native iPhone gallery](../../examples/ios-gallery/README.md) runs these scenes on a UIKit Metal surface with a USB-connected authoring client.
+
 ## Native WebGPU comparison
 
 The offscreen WebGPU Host uses wgpu's native Metal adapter. The direct Metal, GLES and WebGPU Hosts use independently generated native clients, the same fixtures and physical viewport. The Camera benchmark includes textured and posed meshes, skinning, lighting and particles. The gallery exercises complete applications, including a streaming chart variant. The [GUI board](gui-rendering.md) animates a small mark over 74 specimens across three skins and four projections. The runners rotate backend order and keep pixel readback outside release timing. Each report records binary identities, raw intervals and completed captures.

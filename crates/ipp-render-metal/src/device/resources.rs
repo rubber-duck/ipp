@@ -354,7 +354,7 @@ impl Device {
 
     #[cfg(feature = "instrumentation")]
     pub(crate) fn gpu_timing_available() -> bool {
-        objc2::available!(macos = 10.15)
+        objc2::available!(macos = 10.15, ios = 10.3)
     }
 
     pub(crate) fn resize(&self, w: u32, h: u32) -> bool {

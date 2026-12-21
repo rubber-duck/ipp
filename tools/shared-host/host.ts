@@ -33,6 +33,8 @@ export interface HostState {
   readonly presentationUrl: string;
   /** Checkout and commit at startup; a commit alone does not identify dirty builds. */
   readonly worktree: string;
+  /** Target-matched gallery assets when the Host executes on another platform. */
+  readonly assetRoot?: string;
   readonly commit: string;
   /** Compatibility hash of the Host's contract. */
   readonly contract: string;

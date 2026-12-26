@@ -20,6 +20,7 @@ pub struct AnimationController {
     pub(super) directional_start_pending: bool,
     pub(super) duration: f64,
     pub(super) ready: bool,
+    /// Reusable invalidation batch for the current sample or withdrawal.
     pub(super) numeric_targets: Vec<(EntityId, u16)>,
     pub(super) discrete_drivers: Vec<usize>,
     pub(super) numeric_outputs: Vec<((EntityId, u16), super::targets::AnimationNumericOutput)>,
@@ -146,15 +147,32 @@ impl AnimationController {
                 super::targets::AnimationNumericOutput::bind(storage, key, &offsets)
             {
                 self.numeric_outputs.push((key, output));
-                self.numeric_targets.push(key);
             }
         }
+        self.numeric_targets.reserve(self.numeric_outputs.len());
         for (index, driver) in self.drivers.iter().enumerate() {
             if driver.discrete() {
                 self.discrete_drivers.push(index);
             }
         }
         self.contributions.prepare(&self.drivers);
+    }
+
+    /// Intersect two ordered sets before publication. A held contribution can
+    /// share a controller with a moving field without dirtying its own target.
+    pub(super) fn staged_numeric_targets(
+        &mut self,
+        values: &super::targets::AnimationComponentValues,
+    ) -> &[(EntityId, u16)] {
+        self.numeric_targets.clear();
+        let mut bound = self.numeric_outputs.iter().map(|(key, _)| *key).peekable();
+        for key in values.keys() {
+            while bound.next_if(|target| *target < key).is_some() {}
+            if bound.next_if_eq(&key).is_some() {
+                self.numeric_targets.push(key);
+            }
+        }
+        &self.numeric_targets
     }
 
     pub(super) fn numeric_output(

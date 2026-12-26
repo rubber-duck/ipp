@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FieldKind, encodeShaderDefinition } from "@ipp/client";
 import type { ReactWorldClient } from "../src/reconciler/world-client.js";
+import {
+  equalField,
+  type DeclarationFieldValue,
+} from "../src/reconciler/field-values.js";
 import { componentNames } from "../src/components.js";
 import { LayerTransition } from "../src/gui/components.js";
 import {
@@ -178,6 +182,32 @@ test("A Color declares its HSVA channels and takes its colour callback, not a sc
       }),
     /Unsupported GuiColor callback: onScalarCommit/,
   );
+});
+
+test("field comparisons preserve wire kinds, signed zero, nested values and byte content", () => {
+  const fields: DeclarationFieldValue[] = [
+    { kind: "unset" },
+    { kind: "bool", value: false },
+    { kind: "string", value: "0" },
+    { kind: "f32", value: 0 },
+    { kind: "f32", value: -0 },
+    { kind: "f32", value: Number.NaN },
+    { kind: "u32", value: 0 },
+    { kind: "u64", value: 0n },
+    { kind: "entity", value: { kind: "handle", id: 1n } },
+    { kind: "entity", value: { kind: "handle", id: 2n } },
+    { kind: "dynamic", value: { kind: "vec2", value: [1, 0] } },
+    { kind: "dynamic", value: { kind: "vec2", value: [1, -0] } },
+    { kind: "bytes", value: new Uint8Array([0, 1]) },
+    { kind: "rows", value: new Uint8Array([0, 1]) },
+    { kind: "rows", value: new Uint8Array([0, 2]) },
+    { kind: "rows", value: new Uint8Array([0]) },
+  ];
+  for (const [i, field] of fields.entries()) {
+    assert.equal(equalField(undefined, field), false);
+    for (const [j, other] of fields.entries())
+      assert.equal(equalField(field, structuredClone(other)), i === j);
+  }
 });
 
 test("Rows and generated sparse writes snapshot their values and retain declaration identity", () => {

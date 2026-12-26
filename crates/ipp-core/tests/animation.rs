@@ -2615,14 +2615,20 @@ fn compiled_numeric_frames_notify_once_per_batch_without_commit_hooks() {
     let target = create(&mut world, 99.0);
     let clip = curve(AnimationInterpolation::Linear);
     let controller = player(&mut world, target, &clip, 801);
-    seek(&mut world, controller, 1.0);
     *trace.lock().unwrap() = Trace::default();
-    world.update_for_test(0.0).unwrap();
+    seek(&mut world, controller, 1.0);
     assert_eq!(scalar(&world, target), 104.0);
     let observed = trace.lock().unwrap();
     assert_eq!(observed.commits, 0);
-    assert_eq!(observed.batches, [vec![104.0]]);
+    assert_eq!(observed.batches, [vec![99.0]]);
     drop(observed);
+
+    // Holding the sample stages no writes, so there is no batch to announce.
+    *trace.lock().unwrap() = Trace::default();
+    world.update_for_test(0.0).unwrap();
+    assert_eq!(scalar(&world, target), 104.0);
+    assert!(trace.lock().unwrap().batches.is_empty());
+
     // Same-incarnation writes keep the binding and the contribution on top of
     // the written value. Explicit replacement drops the driver before the slot
     // is reused.
@@ -2644,12 +2650,13 @@ fn compiled_numeric_frames_notify_once_per_batch_without_commit_hooks() {
     assert_eq!(scalar(&world, target), 42.0);
     *trace.lock().unwrap() = Trace::default();
     world.update_for_test(0.0).unwrap();
-    assert_eq!(trace.lock().unwrap().batches, [vec![42.0]]);
+    assert!(trace.lock().unwrap().batches.is_empty());
     world
         .enqueue_playback(controller, AnimationPlaybackControl::Stop)
         .unwrap();
     world.update_for_test(0.0).unwrap();
     assert_eq!(scalar(&world, target), 37.0);
+    assert_eq!(trace.lock().unwrap().batches, [vec![42.0]]);
     seek(&mut world, controller, 1.0);
     assert!(
         submit(
@@ -3477,6 +3484,143 @@ fn a_discrete_driver_leaves_its_last_value_when_it_stops() {
         .unwrap();
     assert_eq!(driver.source, second);
     assert_eq!(scalar(&world, target), 2.0);
+}
+
+#[test]
+fn a_held_disclosure_height_reflows_only_when_the_contribution_moves() {
+    use ipp_core::components::GuiLayout;
+    use ipp_core::systems::canvas::CanvasStyle;
+    use support::gui_panel::GuiPanel;
+
+    let mut panel = GuiPanel::new(GuiLayout {
+        kind: 2,
+        ..Default::default()
+    });
+    let region = panel.create(
+        Some(panel.root_entity),
+        vec![
+            ComponentValue::GuiLayout(GuiLayout {
+                kind: 2,
+                fit_height: true,
+                height_fraction: 0.0,
+                ..Default::default()
+            }),
+            ComponentValue::CanvasStyle(CanvasStyle::default()),
+        ],
+    );
+    panel.button(
+        region,
+        GuiLayout {
+            width: 90.0,
+            height: 40.0,
+            ..Default::default()
+        },
+    );
+
+    // The height settles halfway through this clip. The visual translation
+    // continues on the same controller without affecting the measured height.
+    let track = |component, offset: usize, end| AnimationTrack {
+        target: AnimationTrackTarget::AnimationProperty(AnimationProperty {
+            component,
+            offsets: vec![offset as u32],
+        }),
+        keys: vec![
+            key(0.0, 0.0, AnimationInterpolation::Linear),
+            key(0.5, 0.5, AnimationInterpolation::Linear),
+            key(1.0, end, AnimationInterpolation::Step),
+        ],
+    };
+    let height = offset_of!(GuiLayout, height_fraction);
+    let clip = AnimationClip::new(
+        1.0,
+        vec![
+            track(ComponentValue::GUI_LAYOUT, height, 0.5),
+            track(
+                ComponentValue::CANVAS_STYLE,
+                offset_of!(CanvasStyle, x),
+                1.0,
+            ),
+        ],
+    )
+    .unwrap();
+    let controller = player(
+        &mut panel.host.world_mut(panel.world).unwrap(),
+        region,
+        &clip,
+        1,
+    );
+    let control = |panel: &mut GuiPanel, action| {
+        panel
+            .host
+            .world_mut(panel.world)
+            .unwrap()
+            .control_animation_controller(controller, action)
+            .unwrap();
+    };
+    let work = |panel: &mut GuiPanel| {
+        panel
+            .host
+            .world_mut(panel.world)
+            .unwrap()
+            .canvas_work()
+            .unwrap()
+    };
+    let motion = |mode, position| {
+        AnimationPlaybackControl::Motion(AnimationMotionControl {
+            mode,
+            min: 0.0,
+            max: 1.0,
+            position,
+            velocity: Some(0.0),
+        })
+    };
+
+    control(&mut panel, motion(AnimationMotionMode::Hold, Some(0.5)));
+    panel.frame();
+    assert_eq!(panel.layout(region).size[1], 20.0);
+    assert_eq!(panel.work().reflows, 1);
+    panel.frame();
+    assert_eq!(panel.work().reflows, 0);
+    assert_eq!(work(&mut panel).entities, 0);
+
+    control(&mut panel, motion(AnimationMotionMode::Hold, Some(0.75)));
+    panel.frame();
+    assert_eq!(panel.work().reflows, 0);
+    assert!(work(&mut panel).patched);
+
+    let spring = AnimationMotionMode::Spring {
+        target: 0.25,
+        frequency: 4.0,
+        damping: 1.0,
+    };
+    control(&mut panel, motion(spring, None));
+    panel.frame_for(0.1);
+    assert!((10.0..20.0).contains(&panel.layout(region).size[1]));
+    assert_eq!(panel.work().reflows, 1);
+    panel.frame_for(1.0);
+    assert_eq!(panel.layout(region).size[1], 10.0);
+    panel.frame();
+    assert_eq!(panel.work().reflows, 0);
+    assert_eq!(work(&mut panel).entities, 0);
+
+    // A client write includes the held contribution. Stopping must still
+    // subtract the controller's quarter and invalidate the affected layout.
+    panel
+        .set(
+            region,
+            ComponentValue::GUI_LAYOUT,
+            height,
+            FieldValue::F32(0.75),
+        )
+        .result
+        .unwrap();
+    panel.frame();
+    assert_eq!(panel.layout(region).size[1], 30.0);
+    assert_eq!(panel.work().reflows, 0);
+    control(&mut panel, AnimationPlaybackControl::Stop);
+    panel.frame();
+    assert_eq!(panel.layout(region).size[1], 20.0);
+    assert_eq!(panel.work().reflows, 1);
 }
 
 #[test]

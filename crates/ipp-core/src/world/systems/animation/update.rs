@@ -595,6 +595,9 @@ impl AnimationAccess<'_, '_> {
             let (mut values, sampled) = self.sample_controller(&mut controller);
             result = result.and(sampled);
 
+            self.context
+                .before_numeric_update(controller.staged_numeric_targets(&values));
+
             // Sampling only writes numeric joint data or temporary public values.
             // Reinstall the current controller before those values can release
             // storage, so lifecycle callbacks see all affected bindings.
@@ -666,8 +669,6 @@ impl AnimationAccess<'_, '_> {
             std::mem::take(&mut self.system.state.component_scratch),
             std::mem::take(&mut self.system.state.property_scratch),
         );
-        self.context
-            .before_numeric_update(&controller.numeric_targets);
         let time = controller.snapshot.time;
         let result = (|| {
             controller.contributions.begin();

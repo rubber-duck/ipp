@@ -242,8 +242,13 @@ export class ReactWorldTree {
     const touchedAssets = new Set<ReactWorldInstance>();
     let revised = false;
     for (const instance of this.touched) {
+      // Font fallback depends on native ancestry. An unchanged font cannot
+      // change coverage, even when its own fallback was filtered out.
+      if (instance.type === "ipp-gui-font") {
+        if (!this.declarations.validation.unchanged(instance)) return undefined;
+        continue;
+      }
       if (
-        instance.type === "ipp-gui-font" ||
         instance.type === "ipp-presentation-gate" ||
         this.builder.isHidden(instance)
       )

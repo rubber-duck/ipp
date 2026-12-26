@@ -72,16 +72,13 @@ export class DeclarationRecords {
     this.learned.clear();
   }
 
-  /** Forget a record and every component and link declared on it. */
-  forgetEntity(record: EntityRecord): void {
+  /**
+   * Planning already removed this declaration from entities, components and
+   * links. Only the orphan survives until its delete command is acknowledged.
+   */
+  acknowledgeDeletion(record: EntityRecord): void {
     this.entityRecordsChanged = true;
     this.orphans.delete(record);
-    for (const [identity, entity] of this.entities)
-      if (entity === record) this.entities.delete(identity);
-    for (const [identity, component] of this.components)
-      if (component.entity === record) this.forgetComponent(identity);
-    for (const [identity, link] of this.links)
-      if (link.entity === record) this.links.delete(identity);
   }
 
   /** Forget one component record; its control is acknowledged anew. */
@@ -92,14 +89,18 @@ export class DeclarationRecords {
 
   /** Forget bound records whose declared components are all removed. */
   pruneOrphans(): void {
-    for (const record of this.orphans)
-      if (
-        record.description.kind === "bound" &&
-        ![...this.components.values()].some(
-          (component) => component.entity === record,
-        )
-      )
-        this.orphans.delete(record);
+    let candidates: Set<EntityRecord> | undefined;
+    for (const record of this.orphans) {
+      if (record.description.kind !== "bound") continue;
+      candidates ??= new Set();
+      candidates.add(record);
+    }
+    if (!candidates) return;
+    for (const component of this.components.values()) {
+      candidates.delete(component.entity);
+      if (!candidates.size) return;
+    }
+    for (const record of candidates) this.orphans.delete(record);
   }
 
   /** Forget every record after its World state was deleted. */

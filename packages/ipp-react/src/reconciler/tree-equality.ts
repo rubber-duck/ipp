@@ -3,9 +3,10 @@ import { animationSignature } from "../animation/description.js";
 import type { AssetDescription } from "../assets/declarations.js";
 import { attachmentIdentity } from "../composition/attachment-identity.js";
 import type { DataSourceDescription } from "../data/declarations.js";
+import { samePlainData } from "../plain-data.js";
 import type { GuiControlListeners } from "../gui/callbacks.js";
 import type { ReactEntityReference } from "./entity-references.js";
-import { fieldIdentity, type DeclarationFieldValue } from "./field-values.js";
+import { equalField, type DeclarationFieldValue } from "./field-values.js";
 import type {
   ReactComponentDescription,
   ReactEntityDescription,
@@ -105,45 +106,8 @@ export function sameDeclarationProps(
       continue;
     }
     if (typeof before === "function" && typeof after === "function") continue;
-    if (!samePlainData(before, after, 0)) return false;
+    if (!samePlainData(before, after)) return false;
   }
-  return true;
-}
-
-/** Whether two plain arrays or objects hold equal primitive values. */
-function samePlainData(left: unknown, right: unknown, depth: number): boolean {
-  if (Object.is(left, right)) return !(right instanceof Uint8Array);
-  if (
-    depth > 4 ||
-    typeof left !== "object" ||
-    typeof right !== "object" ||
-    left === null ||
-    right === null
-  )
-    return false;
-  if (Array.isArray(left)) {
-    if (!Array.isArray(right) || left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index++)
-      if (!samePlainData(left[index], right[index], depth + 1)) return false;
-    return true;
-  }
-  if (
-    Object.getPrototypeOf(left) !== Object.prototype ||
-    Object.getPrototypeOf(right) !== Object.prototype
-  )
-    return false;
-  const keys = Object.keys(right);
-  if (keys.length !== Object.keys(left).length) return false;
-  for (const key of keys)
-    if (
-      !Object.hasOwn(left, key) ||
-      !samePlainData(
-        (left as Record<string, unknown>)[key],
-        (right as Record<string, unknown>)[key],
-        depth + 1,
-      )
-    )
-      return false;
   return true;
 }
 
@@ -160,30 +124,18 @@ export function sameListeners(
   );
 }
 
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index++)
-    if (left[index] !== right[index]) return false;
-  return true;
-}
-
 function sameFieldValue(
   left: ReactWorldFieldValue,
   right: ReactWorldFieldValue,
 ): boolean {
   if (left.kind !== right.kind) return false;
   if (
-    (left.kind === "bytes" || left.kind === "rows") &&
-    (right.kind === "bytes" || right.kind === "rows")
-  )
-    return sameBytes(left.value, right.value);
-  if (
     left.kind === "asset" ||
     left.kind === "row-asset" ||
     left.kind === "entity-reference"
   )
     return Object.is(left.value, (right as typeof left).value);
-  return fieldIdentity(left) === fieldIdentity(right as DeclarationFieldValue);
+  return equalField(left, right as DeclarationFieldValue);
 }
 
 export function sameShape(

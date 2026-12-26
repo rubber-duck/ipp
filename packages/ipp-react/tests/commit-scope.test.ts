@@ -10,6 +10,11 @@ import { createElement, Fragment, memo, useState } from "react";
 import type { BatchOutcome, Command } from "@ipp/client";
 import { Entity, Scalar, Transform, createRoot } from "../src/index.js";
 import type { ReactWorldClient } from "../src/index.js";
+import { ReactAssetRegistry } from "../src/assets/registry.js";
+import { AppliedBatch } from "../src/reconciler/acknowledgement.js";
+import { planBatch, planEntities } from "../src/reconciler/batch-plan.js";
+import { ComponentWrites } from "../src/reconciler/component-writes.js";
+import { DeclarationRecords } from "../src/reconciler/records.js";
 import { commitCounters } from "../src/reconciler/statistics.js";
 import type { ReactWorldDescription } from "../src/reconciler/tree.js";
 import { ReactWorldCommits } from "../src/reconciler/commits.js";
@@ -352,6 +357,90 @@ test("adding and removing a declaration after changes-only commits creates and d
   } finally {
     await root.unmount();
   }
+});
+
+test("deletion acknowledgements retire only applied orphans without scanning live declarations", async (t) => {
+  const world = new CommitWorld();
+  const records = new DeclarationRecords();
+  const assets = new ReactAssetRegistry(
+    world,
+    () => {},
+    () => assert.fail(),
+  );
+  t.after(() => assets.close());
+  const writes = new ComponentWrites(world, assets, records);
+  const plan = (ids: number[]) => {
+    const scene: ReactWorldDescription = {
+      signature: ids.join(","),
+      assets: [],
+      animations: [],
+      entities: ids.map((identity) => ({
+        identity,
+        symbolicId: `row-${identity}`,
+        parent: undefined,
+        kind: identity <= 3 ? "declared" : "bound",
+      })),
+      components: ids.map((entity) => ({
+        identity: entity + 10,
+        entity,
+        component: SCALAR,
+        fields: new Map(),
+      })),
+      links: ids
+        .filter((id) => id <= 3)
+        .map((entity) => ({
+          identity: entity + 20,
+          entity,
+          parent: null,
+          before: entity < 3 ? { entity: entity + 1 } : null,
+        })),
+    };
+    return planBatch(records, writes, scene, planEntities(records, scene));
+  };
+  const mount = plan([1, 2, 3, 4, 5]);
+  const batch = new AppliedBatch(
+    await world.batch(mount.plan.map((p) => p.command)),
+  );
+  mount.plan.forEach((p, index) => p.applied?.(batch, index));
+  mount.placed(batch);
+
+  const { plan: removals, deletions } = plan([3]);
+  assert.deepEqual(
+    removals.map((p) => p.command.kind),
+    ["removeComponent", "removeComponent"],
+  );
+  assert.equal(deletions.length, 2);
+  const pending = () =>
+    [...records.orphans]
+      .map((r) => r.description.identity)
+      .sort((a, b) => a - b);
+  const scans = t.mock.method(records.components, "values");
+  removals[0]!.applied!(batch, 0);
+  records.pruneOrphans();
+  assert.equal(scans.mock.callCount(), 1);
+  assert.deepEqual(pending(), [1, 2, 5]);
+  removals[1]!.applied!(batch, 1);
+  records.pruneOrphans();
+  assert.deepEqual([...records.entities.keys()], [3]);
+  assert.deepEqual([...records.components.keys()], [13]);
+  assert.deepEqual([...records.links.keys()], [23]);
+
+  // The planner has already detached rows 1 and 2. A rejected second
+  // deletion leaves just that row to retry, without visiting row 3.
+  const iterators = [
+    t.mock.method(records.entities, Symbol.iterator),
+    t.mock.method(records.components, Symbol.iterator),
+    t.mock.method(records.links, Symbol.iterator),
+  ];
+  deletions[0]!.applied!(batch, 2);
+  assert.deepEqual(pending(), [2]);
+  for (const iterator of iterators) assert.equal(iterator.mock.callCount(), 0);
+  const retry = plan([3]);
+  assert.deepEqual(retry.plan, []);
+  assert.deepEqual(
+    retry.deletions.map((p) => p.command),
+    [deletions[1]!.command],
+  );
 });
 
 test("structural sibling insertion preserves global validation without diffing unchanged plain fields", async () => {

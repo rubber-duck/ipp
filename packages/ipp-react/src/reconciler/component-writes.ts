@@ -1,5 +1,5 @@
 import { isAssetReference } from "../assets/declarations.js";
-import { fieldIdentity, type DeclarationFieldValue } from "./field-values.js";
+import { equalField, type DeclarationFieldValue } from "./field-values.js";
 import type { ReactAssetRegistry } from "../assets/registry.js";
 import type {
   ComponentDescriptor,
@@ -19,13 +19,6 @@ import {
   type AppliedBatch,
   type PlannedCommand,
 } from "./acknowledgement.js";
-
-function equalField(
-  left: DeclarationFieldValue | undefined,
-  right: DeclarationFieldValue,
-): boolean {
-  return left !== undefined && fieldIdentity(left) === fieldIdentity(right);
-}
 
 function writes(
   fields: ReadonlyMap<number, DeclarationFieldValue>,

@@ -183,8 +183,10 @@ compositeTests<typeof prepare>(
     await scenario(
       "Pane handles, retained regions and slides react to physical controls",
       async () => {
-        await step("fullMotion");
         await step("draw", "layout");
+        await step("itemBounds", "more/region");
+        await step("settledLayout");
+        await step("fullMotion");
         const old = await step("itemBounds", "split/pane/left");
         await click("split/handle/left");
         await step("native", "split/handle/left");
@@ -194,6 +196,7 @@ compositeTests<typeof prepare>(
         await click("more/header");
         await step("event", "more/false");
         await step("field", "more/region", "CanvasBounds", "height", 0);
+        await step("settledLayout");
         await click("more/header");
         await step("event", "more/true");
         await step("itemBounds", "more/region");

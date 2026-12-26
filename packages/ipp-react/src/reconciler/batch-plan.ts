@@ -226,7 +226,7 @@ export function planBatch(
     if (record.description.kind === "declared")
       deletions.push({
         command: { kind: "delete", entity: recordRef(record) },
-        applied: () => records.forgetEntity(record),
+        applied: () => records.acknowledgeDeletion(record),
       });
 
   return { plan, deletions, ...placement };

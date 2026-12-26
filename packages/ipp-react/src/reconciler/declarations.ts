@@ -170,8 +170,11 @@ export class WorldDeclarations {
     if (cached?.props === props && cached.description.entity === parent)
       return cached;
     let structure = cached?.structure;
-    this.validation.validateOnce(instance);
-    if (!cached || !sameDeclarationProps(cached.props, props)) {
+    if (cached && sameDeclarationProps(cached.props, props)) {
+      // Reuse the validated shape, but still refresh callbacks and refs below.
+      this.validation.remember(instance);
+    } else {
+      this.validation.validateOnce(instance);
       const next = this.componentShape(instance.type, props);
       if (!structure || !sameShape(structure, next)) structure = next;
     }

@@ -1,20 +1,38 @@
 import type { FieldValue, FieldWrite } from "@ipp/client";
 import {
-  byteSignature,
   isAssetReference,
   type AssetFieldWrite,
 } from "../assets/declarations.js";
-import { attachmentIdentity } from "../composition/attachment-identity.js";
+import { samePlainData } from "../plain-data.js";
 
 export type DeclarationFieldValue = Exclude<
   FieldValue,
   { kind: "world" | "output" }
 >;
 
-export function fieldIdentity(value: DeclarationFieldValue): string {
-  return value.kind === "bytes" || value.kind === "rows"
-    ? `${value.kind}:${byteSignature(value.value)}`
-    : attachmentIdentity(value);
+/** Compare declared values without serializing them. Keep signed zero distinct. */
+export function equalField(
+  left: DeclarationFieldValue | undefined,
+  right: DeclarationFieldValue,
+): boolean {
+  if (!left) return false;
+  if (left === right) return true;
+  if (left.kind === "unset" || right.kind === "unset")
+    return left.kind === right.kind;
+  if (left.kind !== right.kind) return false;
+  if (
+    (left.kind === "bytes" || left.kind === "rows") &&
+    (right.kind === "bytes" || right.kind === "rows")
+  ) {
+    const a = left.value;
+    const b = right.value;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+  if (left.kind === "entity" || left.kind === "dynamic")
+    return samePlainData(left.value, right.value);
+  return Object.is(left.value, right.value);
 }
 
 export function declarationFields(

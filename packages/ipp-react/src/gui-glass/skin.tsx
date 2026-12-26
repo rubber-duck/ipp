@@ -1,5 +1,5 @@
 import { glassKitContract } from "./kit-theme.js";
-import { Metrics } from "../gui/theme.js";
+import { themeParts } from "../gui/theme-parts.js";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { Animation } from "../animation/declarations.js";
 import { Entity } from "../components.js";
@@ -12,7 +12,7 @@ import { PaintShader } from "../shaders.js";
 import { LIQUID_GLASS_SHADER } from "./liquid-skin-material.js";
 import { AttachmentContext } from "../composition/attached-world.js";
 import { Paint } from "../gui/components.js";
-import { Theme, ThemeMotion } from "../gui/theme.js";
+import { Metrics, Theme, ThemeMotion } from "../gui/theme.js";
 import { useOptionalWorld } from "../scope/world.js";
 import {
   useWorldReducedMotion,
@@ -115,33 +115,25 @@ export function GlassSkin({
   const material = glassMaterial(materialInput);
   const backing = glassPanelBacking(palette.background, panelOpacity);
   const reflections = glassReflectionStrength(reflectionStrength);
-  const themes = useMemo<Record<GlassThemeName, GlassTheme>>(() => {
+  const encoded = useMemo(() => {
+    // When GlassGuiKit owns the declarations this provider supplies only scope.
+    if (!declarations) return [];
     const inputs = glassKitContract(contract, palette, tokens);
-    return {
+    const themes: Record<GlassThemeName, GlassTheme> = {
       ...actionThemes(inputs, palette),
       ...valueThemes(inputs, palette),
       ...surfaceThemes(inputs, palette),
     };
-  }, [contract, palette, tokens]);
-  const encoded = useMemo(
-    () =>
-      Object.entries(themes).map(([name, theme]) => ({
-        name,
-        em: theme.em,
-        metrics: theme.metrics,
-        motion: theme.motion
-          ? contract.GuiThemeMotion.encodeParts({
-              nextSlot: theme.motion!.length,
-              rows: new Map(theme.motion!.map((row, index) => [index, row])),
-            })
-          : undefined,
-        parts: contract.GuiTheme.encodeParts({
-          nextSlot: theme.rows.length,
-          rows: new Map(theme.rows.map((row, index) => [index, row])),
-        }),
-      })),
-    [contract, themes],
-  );
+    return Object.entries(themes).map(([name, theme]) => ({
+      name,
+      em: theme.em,
+      metrics: theme.metrics,
+      motion: theme.motion
+        ? themeParts(contract.GuiThemeMotion, theme.motion)
+        : undefined,
+      parts: themeParts(contract.GuiTheme, theme.rows),
+    }));
+  }, [declarations, contract, palette, tokens]);
   const scope = useMemo(
     () => ({
       contract,

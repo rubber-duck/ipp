@@ -989,6 +989,19 @@ test("font fallback uses declared native ancestry and explicit fonts regardless 
     tree.describe().components.map((component) => component.identity),
     [explicit.identity],
   );
+  // Both the active font and the covered fallback receive new JSX props.
+  const before = tree.describeCommit();
+  for (const font of [explicit, fallback]) {
+    font.props = { ...font.props };
+    tree.touch(font);
+  }
+  assert.equal(tree.describeCommit(), before);
+  explicit.props = { ...explicit.props, font_size: 24 };
+  tree.touch(explicit);
+  assert.deepEqual(tree.describeCommit().components[0]!.fields.get(0), {
+    kind: "f32",
+    value: 24,
+  });
   parent.children.pop();
   tree.restructure();
   assert.deepEqual(
@@ -1003,6 +1016,29 @@ test("font fallback uses declared native ancestry and explicit fonts regardless 
     2,
     "JSX nesting must not imply native font ancestry",
   );
+});
+
+test("unchanged fonts keep neighboring value edits incremental", () => {
+  const client = new LinkBoundary();
+  client.components = {
+    ...client.components,
+    GuiFont: { id: 19, fields: { font_size: { offset: 0, kind: 1 } } },
+  };
+  const tree = new ReactWorldTree(client);
+  const entity = tree.instance("ipp-entity", { id: "label" });
+  const font = tree.instance("ipp-gui-font", { font_size: 12 });
+  const scalar = tree.instance("ipp-scalar", { value: 1 });
+  entity.children.push(font, scalar);
+  tree.children.push(entity);
+  const before = tree.describeCommit();
+  font.props = { ...font.props };
+  tree.touch(font);
+  scalar.props = { value: 2 };
+  tree.touch(scalar);
+  const after = tree.describeCommit();
+  assert.equal(after.changes?.base, before.serial);
+  assert.deepEqual([...after.changes!.components.keys()], [1]);
+  assert.equal(after.components[0], before.components[0]);
 });
 
 test("commit status retains declaration failure until corrected and fence is terminal", async () => {

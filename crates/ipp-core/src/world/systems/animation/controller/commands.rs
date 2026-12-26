@@ -599,8 +599,6 @@ impl AnimationAccess<'_, '_> {
             std::mem::take(&mut self.system.state.component_scratch),
             std::mem::take(&mut self.system.state.property_scratch),
         );
-        self.context
-            .before_numeric_update(&controller.numeric_targets);
         for (identity, applied) in &contributions {
             if applied.is_empty()
                 || !self
@@ -616,6 +614,9 @@ impl AnimationAccess<'_, '_> {
                 applied,
             );
         }
+        self.context
+            .before_numeric_update(controller.staged_numeric_targets(&values));
+
         // Every bound driver must be visible to synchronous lifecycle callbacks
         // before the writes can replace another component's internal storage.
         #[cfg(feature = "instrumentation")]

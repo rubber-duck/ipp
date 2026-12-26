@@ -9,6 +9,8 @@ import {
   ScrollView,
   VirtualList,
 } from "../src/gui.js";
+import { themeParts } from "../src/gui/theme-parts.js";
+import { GlassSkin } from "../src/gui-glass/skin.js";
 import { AttachmentContext } from "../src/composition/attached-world.js";
 /**
  * Declarations of the GUI kit's root (the `GuiKit` declaration with its themes
@@ -355,6 +357,96 @@ test("appearance changes keep native entities and propagate through nested kit s
   assert.equal(scope!.theme("secondary"), "other/secondary");
   assert.deepEqual(scope!.color("accent"), TOKENS.accent);
   await root.unmount();
+});
+
+test("SkinProvider reuses unchanged paint and motion rows when a skin returns", async (t) => {
+  const world = new KitWorld();
+  const root = createRoot(world);
+  const inputs = contract();
+  const parts = t.mock.method(inputs.GuiTheme, "encodeParts");
+  const motion = t.mock.method(inputs.GuiThemeMotion, "encodeParts");
+  const color = [0, 0.3, 0.5, 1];
+  const timing = { part: PART.background, duration: 0.25 };
+  const theme = {
+    em: 16,
+    rows: [{ part: PART.background, color }],
+    motion: [timing],
+  };
+  const skin = { ...skinFixture(inputs), themes: { secondary: theme } };
+  const other = { ...skin, themes: structuredClone(skin.themes) };
+  other.themes.secondary.rows[0]!.color[0] = 0.75;
+  const draw = (selected: typeof skin) =>
+    root.render(
+      h(SkinProvider, {
+        id: "ipp-kit",
+        skin: selected,
+        contract: inputs,
+        font: FONT,
+        fontSize: 16,
+      }),
+    );
+  const counts = () => [parts.mock.callCount(), motion.mock.callCount()];
+
+  try {
+    await draw(skin);
+    await draw(other);
+    await draw(skin);
+    assert.deepEqual(counts(), [2, 2]);
+    assert.deepEqual(themeRows(world, "secondary").rows[0]![1].color, color);
+
+    await draw(other);
+    color[1] = 0.7;
+    await draw(skin);
+    assert.deepEqual(counts(), [3, 2]);
+    assert.deepEqual(themeRows(world, "secondary").rows[0]![1].color, color);
+
+    await draw(other);
+    timing.duration = 0;
+    await draw(skin);
+    assert.deepEqual(counts(), [3, 3]);
+    const written = world.fields("ipp-kit/theme/secondary", "GuiThemeMotion");
+    assert.deepEqual(written.get("parts"), motion.mock.calls.at(-1)!.result);
+  } finally {
+    await root.unmount();
+  }
+});
+
+test("theme tables isolate codec lifetimes, editable asset fields and byte buffers", () => {
+  const asset = { kind: 2, source: "first" };
+  const rows = [{ part: PART.background, asset }];
+  const first = contract().GuiTheme;
+  const original = themeParts(first, rows);
+  const expected = original.slice();
+  original.fill(0);
+  const reused = themeParts(first, rows);
+  assert.deepEqual(reused, expected);
+  reused.fill(0);
+  assert.deepEqual(themeParts(first, rows), expected);
+  asset.source = "second";
+  const changed = themeParts(first, rows);
+  assert.notDeepEqual(changed, expected);
+  assert.deepEqual(themeParts(first, new Proxy(rows, {})), changed);
+
+  const other = { encodeParts: () => Uint8Array.of(42) };
+  assert.deepEqual(themeParts(other, rows), Uint8Array.of(42));
+  other.encodeParts = () => Uint8Array.of(43);
+  assert.deepEqual(themeParts(other, rows), Uint8Array.of(43));
+});
+
+test("a Glass scope leaves theme encoding to the declaring provider", async (t) => {
+  const root = createRoot(new KitWorld());
+  const inputs = contract();
+  const parts = t.mock.method(inputs.GuiTheme, "encodeParts");
+  const motion = t.mock.method(inputs.GuiThemeMotion, "encodeParts");
+  try {
+    await root.render(
+      h(GlassSkin, { declarations: false, contract: inputs, font: FONT }),
+    );
+    assert.equal(parts.mock.callCount(), 0);
+    assert.equal(motion.mock.callCount(), 0);
+  } finally {
+    await root.unmount();
+  }
 });
 
 test("SkinProvider resolves native roles, explicit overrides and opt-out without replacing controls", async () => {

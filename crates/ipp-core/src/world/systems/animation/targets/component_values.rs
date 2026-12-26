@@ -48,6 +48,11 @@ impl AnimationComponentValues {
         Ok(self.values[index].1.as_mut().unwrap())
     }
 
+    /// One key per staged component, in publication order.
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.values.iter().map(|(key, _)| *key)
+    }
+
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut ComponentValue> {
         self.values
             .iter_mut()

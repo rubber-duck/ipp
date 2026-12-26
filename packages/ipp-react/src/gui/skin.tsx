@@ -3,6 +3,7 @@ import { createElement, useMemo } from "react";
 import { Entity } from "../components.js";
 import { Paint } from "./components.js";
 import { Metrics, Theme, ThemeMotion } from "./theme.js";
+import { themeParts } from "./theme-parts.js";
 import type { GuiKitAppearance, GuiKitContract } from "../gui-kit/kit.js";
 import type { GuiSkinDefinition } from "./skin-types.js";
 
@@ -54,20 +55,14 @@ export function SkinThemes({
 }) {
   const encoded = useMemo(
     () =>
-      Object.entries(skin.themes).map(([name, theme]) => {
-        const table = (rows: typeof theme.rows) => ({
-          nextSlot: rows.length,
-          rows: new Map(rows.map((row, i) => [i, row])),
-        });
-        return {
-          name,
-          theme,
-          parts: contract.GuiTheme.encodeParts(table(theme.rows)),
-          motion: theme.motion
-            ? contract.GuiThemeMotion.encodeParts(table(theme.motion))
-            : undefined,
-        };
-      }),
+      Object.entries(skin.themes).map(([name, theme]) => ({
+        name,
+        theme,
+        parts: themeParts(contract.GuiTheme, theme.rows),
+        motion: theme.motion
+          ? themeParts(contract.GuiThemeMotion, theme.motion)
+          : undefined,
+      })),
     [skin, contract],
   );
   return (

@@ -1,5 +1,6 @@
 import { componentFields, symbols } from "../../support/control-inspection.js";
 import { createGuiAgent } from "@ipp/client";
+import { renderDiagnostics } from "@ipp/client/diagnostics";
 import {
   createRoot,
   type ReactWorldClient,
@@ -96,6 +97,23 @@ export async function prepare(setup: CompositeSetup) {
   return {
     ...page.steps,
     draw: kit.draw,
+    async settledLayout() {
+      const diagnostics = renderDiagnostics(page.host);
+      let previous: number | undefined;
+      let stableFrames = 0;
+      await page.until(
+        async () => {
+          const count = (await diagnostics?.statistics())?.gui
+            ?.totalGuiLayoutReflows;
+          if (count === undefined)
+            throw new Error("Missing GUI layout counters");
+          stableFrames = count === previous ? stableFrames + 1 : 0;
+          previous = count;
+          return stableFrames >= 3;
+        },
+        () => `Disclosure layout kept reflowing (${previous} reflows)`,
+      );
+    },
     fullMotion: () =>
       kit.settings.set({ skin: "glass", reducedMotion: "full" }),
     followPlatform: () =>

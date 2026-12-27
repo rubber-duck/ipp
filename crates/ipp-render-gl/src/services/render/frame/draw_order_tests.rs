@@ -167,6 +167,48 @@ fn same_entity_material_candidates_keep_geometry_and_component_lifetimes_separat
 }
 
 #[test]
+fn only_fallback_draws_take_their_blend_mode_from_baked_plot_alpha() {
+    use ipp_core::systems::plot::{
+        PlotMesh, PlotMeshVariant, PlotPreparedGeometry, PlotPublishedMesh,
+    };
+
+    let plot = PlotPublishedMesh {
+        render: ipp_core::systems::render::PublishedRenderItem {
+            item: item(1, 0.),
+            incarnation: 1,
+            custom: None,
+            palette: None,
+        },
+        geometry: std::sync::Arc::new(PlotPreparedGeometry {
+            meshes: vec![PlotMesh {
+                color: [1., 1., 1., 0.5],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        mesh_index: 0,
+        variant: PlotMeshVariant::Data,
+    };
+    let target = ipp_core::systems::canvas::CanvasTarget {
+        entity: plot.render.item.entity,
+        component: ipp_core::ComponentValue::PLOT_POINTS3D,
+        incarnation: 1,
+    };
+    let item = crate::services::render::outputs::scene::SceneItem {
+        source_order: 0,
+        entity: crate::services::render::test_support::test_entity(target.entity.to_bits()),
+        value: plot.render.item,
+        published: &plot.render,
+        derived: Some((target, &plot)),
+    };
+
+    assert!(blended(&item, None));
+    assert!(!blended(&item, Some(&custom(1, 0))));
+    assert!(!blended(&item, Some(&custom(1, 1))));
+    assert!(blended(&item, Some(&custom(1, 2))));
+}
+
+#[test]
 fn opaque_material_groups_precede_depth_with_deterministic_ties() {
     let items = [
         item(0, 1.0),
@@ -241,4 +283,54 @@ fn opaque_particle_group_depth_preserves_instanced_submission() {
     let order = ordered(&items, &BTreeMap::new());
     let particles: Vec<_> = order.into_iter().filter(|id| *id != 2).collect();
     assert_eq!(particles, [0, 0, 1, 1]);
+}
+
+#[test]
+fn raised_panels_keep_their_order_across_separate_stacks() {
+    // At an oblique angle each raised rear centre appears nearer than its front.
+    let centres = [
+        [0., 0., 0.],
+        [0.25, 1., -0.25],
+        [12., 0., 0.],
+        [12.25, 1., -0.25],
+        [0., 9., 0.],
+    ];
+    let mut draws: Vec<_> = [2., 1.9, 8., 7.9, 0.5]
+        .into_iter()
+        .enumerate()
+        .map(|(index, depth)| RenderDraw {
+            index: RenderDrawIndex::Surface(index),
+            key: (
+                crate::services::render::test_support::test_entity(index as u64 + 1),
+                2,
+            ),
+            depth,
+            material: RenderMaterialKey::default(),
+            phase: 2,
+        })
+        .collect();
+
+    order_overlapping(
+        &mut draws,
+        [8., 6.],
+        |draw| {
+            let RenderDrawIndex::Surface(i) = draw.index else {
+                unreachable!()
+            };
+            centres[i]
+        },
+        -1.,
+    );
+    draws.sort_unstable_by(RenderDraw::compare);
+    let order: Vec<_> = draws
+        .iter()
+        .map(|draw| {
+            let RenderDrawIndex::Surface(i) = draw.index else {
+                unreachable!()
+            };
+            i
+        })
+        .collect();
+    assert_eq!(order, [3, 2, 1, 0, 4]);
+    assert_eq!(draws[4].depth, 0.5);
 }

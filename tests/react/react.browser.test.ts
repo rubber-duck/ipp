@@ -22,6 +22,11 @@ function build(name: "headless"): BrowserBuildConfiguration {
 for (const variant of ["development", "production"] as const) {
   for (const [name, fixtureExport, assertReport] of [
     [
+      "React physics simulates rigid and soft bodies",
+      "physicsScene",
+      (report: string[]) => assert.equal(report.length, 4),
+    ],
+    [
       "Animation declarations own ready bindings and imperative playback",
       "animationComponents",
       (report: string[]) => assert.equal(report.length, 12),

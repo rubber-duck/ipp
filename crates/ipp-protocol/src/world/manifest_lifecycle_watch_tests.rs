@@ -13,84 +13,6 @@ fn world(id: u64, incarnation: u64) -> ManifestValue {
 }
 
 pub(super) fn requests(covered: &mut BTreeSet<&'static str>) {
-    for (bits, kind) in [
-        (1, "LIFECYCLE_WATCH_ENTITY_CREATED"),
-        (2, "LIFECYCLE_WATCH_ENTITY_METADATA_CHANGED"),
-        (4, "LIFECYCLE_WATCH_ENTITY_DELETED"),
-        (8, "LIFECYCLE_WATCH_COMPONENT_INSERTED"),
-        (16, "LIFECYCLE_WATCH_COMPONENT_UPDATED"),
-        (32, "LIFECYCLE_WATCH_COMPONENT_REPLACED"),
-        (64, "LIFECYCLE_WATCH_COMPONENT_REMOVED"),
-    ] {
-        let (target, layout, tag) = if bits < 8 {
-            (
-                LifecycleWatchTarget::Entity(EntityId::from_bits(99)),
-                "lifecycle-watch-entity",
-                "LIFECYCLE_WATCH_ENTITY",
-            )
-        } else {
-            (
-                LifecycleWatchTarget::Component(EntityId::from_bits(99), 1),
-                "lifecycle-watch-component",
-                "LIFECYCLE_WATCH_COMPONENT",
-            )
-        };
-        let mut fields = vec![
-            ("tag", ManifestValue::Tag(tag)),
-            ("entity", ManifestValue::U64(99)),
-        ];
-        if matches!(target, LifecycleWatchTarget::Component(..)) {
-            fields.push(("component", ManifestValue::U16(1)));
-        }
-        let fixture = ManifestFixture::new(
-            "request-lifecycle-watch",
-            [
-                ("session", ManifestValue::U64(7)),
-                ("request_id", ManifestValue::U64(2)),
-                ("tag", ManifestValue::Tag("REQUEST_LIFECYCLE_WATCH")),
-                ("world", world(3, 5)),
-                (
-                    "change",
-                    manifest_layout(
-                        "lifecycle-watch-add",
-                        [
-                            ("tag", ManifestValue::Tag("LIFECYCLE_WATCH_ADD")),
-                            (
-                                "members",
-                                ManifestValue::List(vec![manifest_layout(
-                                    "lifecycle-watch-selection",
-                                    [
-                                        ("target", manifest_layout(layout, fields)),
-                                        ("kinds", ManifestValue::Tag(kind)),
-                                    ],
-                                )]),
-                            ),
-                        ],
-                    ),
-                ),
-            ],
-        );
-        let mut bytes = encode_manifest_fixture(&fixture, covered);
-        let decoded = decode_request(&bytes, 7).unwrap();
-        assert_eq!(
-            decoded.body,
-            RequestBody::LifecycleWatch(LifecycleWatchRequest {
-                world: crate::references::WorldReference {
-                    id: 3,
-                    incarnation: 5
-                },
-                change: LifecycleWatchChange::Add(vec![(
-                    target,
-                    LifecycleWatchKinds::from_bits(bits).unwrap()
-                )]),
-            })
-        );
-        for length in 0..bytes.len() {
-            assert!(decode_request(&bytes[..length], 7).is_err());
-        }
-        bytes.push(0);
-        assert!(decode_request(&bytes, 7).is_err());
-    }
     value_request(covered);
     let fixture = ManifestFixture::new(
         "request-lifecycle-watch",
@@ -136,7 +58,7 @@ pub(super) fn requests(covered: &mut BTreeSet<&'static str>) {
 
 /// A value target names ascending schema field offsets and selects only value changes.
 fn value_request(covered: &mut BTreeSet<&'static str>) {
-    let add = |fields: &[u32], kinds: &'static str| {
+    let add = |fields: &[u32], lifetime: bool| {
         ManifestFixture::new(
             "request-lifecycle-watch",
             [
@@ -152,37 +74,7 @@ fn value_request(covered: &mut BTreeSet<&'static str>) {
                             ("tag", ManifestValue::Tag("LIFECYCLE_WATCH_ADD")),
                             (
                                 "members",
-                                ManifestValue::List(vec![manifest_layout(
-                                    "lifecycle-watch-selection",
-                                    [
-                                        (
-                                            "target",
-                                            manifest_layout(
-                                                "lifecycle-watch-value",
-                                                [
-                                                    (
-                                                        "tag",
-                                                        ManifestValue::Tag("LIFECYCLE_WATCH_VALUE"),
-                                                    ),
-                                                    ("entity", ManifestValue::U64(99)),
-                                                    ("component", ManifestValue::U16(1)),
-                                                    (
-                                                        "fields",
-                                                        ManifestValue::List(
-                                                            fields
-                                                                .iter()
-                                                                .map(|offset| {
-                                                                    ManifestValue::U32(*offset)
-                                                                })
-                                                                .collect(),
-                                                        ),
-                                                    ),
-                                                ],
-                                            ),
-                                        ),
-                                        ("kinds", ManifestValue::Tag(kinds)),
-                                    ],
-                                )]),
+                                ManifestValue::List(vec![target_layout(lifetime, fields)]),
                             ),
                         ],
                     ),
@@ -190,34 +82,48 @@ fn value_request(covered: &mut BTreeSet<&'static str>) {
             ],
         )
     };
-    let bytes = encode_manifest_fixture(&add(&[0, 12], "LIFECYCLE_WATCH_VALUE_CHANGED"), covered);
-    assert_eq!(
-        decode_request(&bytes, 7).unwrap().body,
-        RequestBody::LifecycleWatch(LifecycleWatchRequest {
-            world: crate::references::WorldReference {
-                id: 3,
-                incarnation: 5
-            },
-            change: LifecycleWatchChange::Add(vec![(
-                LifecycleWatchTarget::Value(EntityId::from_bits(99), 1, vec![0, 12].into()),
-                LifecycleWatchKinds::VALUE_CHANGED,
-            )]),
-        })
-    );
-    for length in 0..bytes.len() {
-        assert!(decode_request(&bytes[..length], 7).is_err());
+    for (fields, lifetime) in [(&[0, 12][..], false), (&[0, 12][..], true), (&[], true)] {
+        let mut bytes = encode_manifest_fixture(&add(fields, lifetime), covered);
+        assert_eq!(
+            decode_request(&bytes, 7).unwrap().body,
+            RequestBody::LifecycleWatch(LifecycleWatchRequest {
+                world: crate::references::WorldReference {
+                    id: 3,
+                    incarnation: 5
+                },
+                change: LifecycleWatchChange::Add(vec![LifecycleWatchTarget {
+                    entity: EntityId::from_bits(99),
+                    component: 1,
+                    lifetime,
+                    fields: fields.into()
+                }]),
+            })
+        );
+        for length in 0..bytes.len() {
+            assert!(decode_request(&bytes[..length], 7).is_err());
+        }
+        bytes.push(0);
+        assert!(decode_request(&bytes, 7).is_err());
     }
-    // Other kinds, empty, repeated and descending offsets are malformed.
-    let mut rejected = BTreeSet::new();
-    for (fields, kinds) in [
-        (&[0, 12][..], "LIFECYCLE_WATCH_COMPONENT_UPDATED"),
-        (&[], "LIFECYCLE_WATCH_VALUE_CHANGED"),
-        (&[12, 12], "LIFECYCLE_WATCH_VALUE_CHANGED"),
-        (&[12, 0], "LIFECYCLE_WATCH_VALUE_CHANGED"),
-    ] {
-        let bytes = encode_manifest_fixture(&add(fields, kinds), &mut rejected);
-        assert!(decode_request(&bytes, 7).is_err(), "{fields:?} {kinds}");
+    for fields in [&[][..], &[12, 12], &[12, 0]] {
+        let bytes = encode_manifest_fixture(&add(fields, false), covered);
+        assert!(decode_request(&bytes, 7).is_err());
     }
+}
+
+fn target_layout(lifetime: bool, fields: &[u32]) -> ManifestValue {
+    manifest_layout(
+        "lifecycle-watch-target",
+        [
+            ("entity", ManifestValue::U64(99)),
+            ("component", ManifestValue::U16(1)),
+            ("lifetime", ManifestValue::Bool(lifetime)),
+            (
+                "fields",
+                ManifestValue::List(fields.iter().copied().map(ManifestValue::U32).collect()),
+            ),
+        ],
+    )
 }
 
 fn record(body: LifecycleWatchRecordBody) -> LifecycleWatchRecord {
@@ -287,54 +193,102 @@ pub(super) fn responses(covered: &mut BTreeSet<&'static str>) {
         2,
         covered,
     );
-    assert_record(
-        record(LifecycleWatchRecordBody::Event {
-            member: LifecycleWatchId {
-                output: 9,
-                generation: 4,
-            },
-            sequence: 6,
-            tick: 8,
-            observation: LifecycleObservation::Component {
-                entity: EntityId::from_bits(99),
-                component: 1,
-                kind: ComponentLifecycleKind::Replaced,
-                previous_incarnation: Some(11),
-                incarnation: Some(12),
-            },
-        }),
+    for (observation, layout) in std::iter::once((
+        LifecycleObservation::Entity {
+            entity: EntityId::from_bits(99),
+            kind: EntityLifecycleKind::Deleted,
+        },
         manifest_layout(
-            "lifecycle-watch-event",
+            "lifecycle-entity",
             [
-                ("tag", ManifestValue::Tag("LIFECYCLE_WATCH_EVENT")),
-                ("generation", ManifestValue::U64(4)),
-                ("sequence", ManifestValue::U64(6)),
-                ("tick", ManifestValue::U64(8)),
-                (
-                    "observation",
-                    manifest_layout(
-                        "lifecycle-component",
-                        [
-                            ("tag", ManifestValue::Tag("LIFECYCLE_COMPONENT_REPLACED")),
-                            ("entity", ManifestValue::U64(99)),
-                            ("component", ManifestValue::U16(1)),
-                            ("previous_incarnation", ManifestValue::U64(11)),
-                            ("incarnation", ManifestValue::U64(12)),
-                        ],
-                    ),
-                ),
+                ("tag", ManifestValue::Tag("LIFECYCLE_ENTITY_DELETED")),
+                ("entity", ManifestValue::U64(99)),
             ],
         ),
-        0,
-        covered,
-    );
+    ))
+    .chain(
+        [
+            (
+                ComponentLifecycleKind::Inserted,
+                "LIFECYCLE_COMPONENT_INSERTED",
+                None,
+                Some(12),
+            ),
+            (
+                ComponentLifecycleKind::Replaced,
+                "LIFECYCLE_COMPONENT_REPLACED",
+                Some(11),
+                Some(12),
+            ),
+            (
+                ComponentLifecycleKind::Removed,
+                "LIFECYCLE_COMPONENT_REMOVED",
+                Some(12),
+                None,
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, tag, previous_incarnation, incarnation)| {
+            (
+                LifecycleObservation::Component {
+                    entity: EntityId::from_bits(99),
+                    component: 1,
+                    kind,
+                    previous_incarnation,
+                    incarnation,
+                },
+                manifest_layout(
+                    "lifecycle-component",
+                    [
+                        ("tag", ManifestValue::Tag(tag)),
+                        ("entity", ManifestValue::U64(99)),
+                        ("component", ManifestValue::U16(1)),
+                        (
+                            "previous_incarnation",
+                            ManifestValue::U64(previous_incarnation.unwrap_or(0)),
+                        ),
+                        ("incarnation", ManifestValue::U64(incarnation.unwrap_or(0))),
+                    ],
+                ),
+            )
+        }),
+    ) {
+        assert_record(
+            record(LifecycleWatchRecordBody::Event {
+                member: LifecycleWatchId {
+                    output: 9,
+                    generation: 4,
+                },
+                sequence: 6,
+                tick: 8,
+                observation,
+            }),
+            manifest_layout(
+                "lifecycle-watch-event",
+                [
+                    ("tag", ManifestValue::Tag("LIFECYCLE_WATCH_EVENT")),
+                    ("generation", ManifestValue::U64(4)),
+                    ("sequence", ManifestValue::U64(6)),
+                    ("tick", ManifestValue::U64(8)),
+                    ("observation", layout),
+                ],
+            ),
+            0,
+            covered,
+        );
+    }
 }
 
 /// A value baseline echoes its whole target; value records carry snapshot fields or absence.
 fn value_responses(covered: &mut BTreeSet<&'static str>) {
     use ipp_core::components::schema::FieldValue;
 
-    let target = LifecycleWatchTarget::Value(EntityId::from_bits(99), 1, vec![0, 12].into());
+    let target = LifecycleWatchTarget {
+        entity: EntityId::from_bits(99),
+        component: 1,
+        lifetime: false,
+        fields: vec![0, 12].into(),
+    };
     let applied = record(LifecycleWatchRecordBody::Acknowledgement {
         request: 4,
         action: LifecycleMembershipAction::Add,
@@ -381,27 +335,7 @@ fn value_responses(covered: &mut BTreeSet<&'static str>) {
                                     "lifecycle-watch-baseline",
                                     [
                                         ("generation", ManifestValue::U64(5)),
-                                        (
-                                            "target",
-                                            manifest_layout(
-                                                "lifecycle-watch-value",
-                                                [
-                                                    (
-                                                        "tag",
-                                                        ManifestValue::Tag("LIFECYCLE_WATCH_VALUE"),
-                                                    ),
-                                                    ("entity", ManifestValue::U64(99)),
-                                                    ("component", ManifestValue::U16(1)),
-                                                    (
-                                                        "fields",
-                                                        ManifestValue::List(vec![
-                                                            ManifestValue::U32(0),
-                                                            ManifestValue::U32(12),
-                                                        ]),
-                                                    ),
-                                                ],
-                                            ),
-                                        ),
+                                        ("target", target_layout(false, &[0, 12])),
                                         (
                                             "lifetime",
                                             manifest_layout(

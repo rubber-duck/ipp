@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use super::{DrawResources, MetalRenderError, MetalRenderService, OutputSource, mesh::mesh_draw};
 use crate::{
-    assets::{MetalMesh, asset},
     custom_mesh::CustomDraw,
     device::{Blend, MeshStreams, Object},
     lighting::{LightCatalog, Lighting, SHADOW_TILE},
@@ -78,34 +77,23 @@ impl MetalRenderService {
                     if item.item.particle.is_some_and(|particle| particle.sprite) {
                         continue;
                     }
-                    let custom = item.custom.as_ref().and_then(|material| {
-                        let mesh =
-                            asset::<MetalMesh>(host, visit.publication.id, item.item.mesh.asset)?;
-                        CustomDraw::resolve(
-                            host,
-                            visit.publication.id,
-                            material,
-                            mesh.metadata.attributes(),
-                        )
-                    });
-                    let casts = custom.as_ref().map_or_else(
-                        || item.item.pbr.is_some_and(|pbr| pbr.cast_shadows),
-                        |custom| custom.casts_shadows,
-                    );
-                    if !casts {
+                    let pbr_casts = item.item.pbr.is_some_and(|pbr| pbr.cast_shadows);
+                    if !pbr_casts && item.custom.is_none() {
                         continue;
                     }
-                    let Some((bindings, mut material)) = mesh_draw(
-                        host,
-                        visit.publication.id,
-                        view,
-                        placement,
-                        &item.item,
-                        item.palette.as_deref(),
-                    ) else {
+                    let Some((bindings, mut material, _)) =
+                        mesh_draw(host, visit.publication.id, view, placement, item)
+                    else {
                         continue;
                     };
-                    if let Some(custom) = &custom {
+                    if !bindings
+                        .custom
+                        .as_ref()
+                        .map_or(pbr_casts, |custom| custom.casts_shadows)
+                    {
+                        continue;
+                    }
+                    if let Some(custom) = &bindings.custom {
                         custom.configure(&mut material);
                         if !has_custom_inputs {
                             draw.frame.lighting(&Lighting::default());
@@ -121,7 +109,7 @@ impl MetalRenderService {
                         None,
                         &[material],
                         Blend::Opaque,
-                        custom.as_ref().map(CustomDraw::parameters),
+                        bindings.custom.as_ref().map(CustomDraw::parameters),
                     ) {
                         draw.summary.fail();
                     }

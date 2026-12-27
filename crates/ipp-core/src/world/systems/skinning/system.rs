@@ -2,8 +2,7 @@
 
 use super::SkinningSystemState;
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemId, SystemTeardownContext, SystemUpdateContext,
 };
 
 /// Fresh runtime state owned by one World.
@@ -17,36 +16,25 @@ impl SkinningSystem {
     pub const ID: SystemId = SystemId("ipp.skinning");
 }
 
-crate::system_parameter!(SkinningSystem);
-
 /// Reusable factory; it retains no mutable world state.
 #[derive(Default)]
 pub struct SkinningSystemFactory;
 
-impl SystemFactory for SkinningSystemFactory {
-    fn id(&self) -> SystemId {
-        SkinningSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    SkinningSystemFactory for SkinningSystem {
+        capabilities {
+            components [SKIN];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new([crate::ComponentValue::SKIN], [])
-    }
+        dependencies: &[
+            SystemDependency::Required(crate::systems::skeleton::SkeletonSystem::ID),
+            SystemDependency::Required(crate::systems::hierarchy::FinalPropagationSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::Required(SystemId("ipp.skeleton")),
-            SystemDependency::Required(SystemId("ipp.final-propagation")),
-        ]
-    }
-
-    fn create(
-        &self,
-        _context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(SkinningSystem {
+        create(self, _context) => SkinningSystem {
             state: Default::default(),
             refresh: false,
-        }))
+        }
     }
 }
 

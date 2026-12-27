@@ -197,14 +197,14 @@ pub(in crate::world::systems::gui) fn keep_exclusive_selection(
     let mut written: Vec<EntityId> = staged
         .operation_components
         .iter()
-        .filter(|&&(entity, component)| {
-            component == ComponentValue::GUI_BUTTON
+        .filter_map(|(&(entity, component), &previous)| {
+            (component == ComponentValue::GUI_BUTTON
                 && (staged
                     .explicit_fields
                     .contains(&(entity, component, SELECTED))
-                    || staged.operation_untracked.contains(&(entity, component)))
+                    || previous != staged.component_incarnation(entity, component)))
+            .then_some(entity)
         })
-        .map(|&(entity, _)| entity)
         .collect();
     written.extend(
         staged

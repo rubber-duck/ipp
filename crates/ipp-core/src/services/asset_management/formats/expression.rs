@@ -19,15 +19,18 @@ pub struct ExpressionAsset {
 impl ExpressionAsset {
     /// Decode the existing bounded IPPE format and prepare through the shared evaluator.
     pub fn decode(bytes: &[u8]) -> Result<Self, ExpressionCodecError> {
-        let declaration = ExpressionDeclaration::decode(bytes)?;
-        let prepared = PreparedExpression::prepare(&declaration)?;
+        let (declaration, prepared) = ExpressionDeclaration::decode_prepared(bytes)?;
+        Ok(Self::new(declaration, prepared))
+    }
+
+    fn new(declaration: ExpressionDeclaration, prepared: PreparedExpression) -> Self {
         let resident_bytes = crate::expressions::resident_bytes(&declaration, &prepared);
 
-        Ok(Self {
+        Self {
             declaration,
             prepared,
             resident_bytes,
-        })
+        }
     }
 
     /// Immutable authored graph, without source handles or consumer bindings.
@@ -63,16 +66,9 @@ impl Asset for ExpressionAsset {
 /// Decode and prepare directly from borrowed windows into private CPU storage.
 pub fn expression_asset_loader() -> impl AssetLoader<Data = ExpressionAsset> {
     AsyncAssetLoader::decode(|mut reader| async move {
-        let declaration = ExpressionDeclaration::decode_reader(&mut *reader).await?;
-        let prepared = PreparedExpression::prepare_async(&declaration)
-            .await
-            .map_err(|error| format!("Invalid expression declaration: {error:?}"))?;
-        let resident_bytes = crate::expressions::resident_bytes(&declaration, &prepared);
-        Ok(ExpressionAsset {
-            declaration,
-            prepared,
-            resident_bytes,
-        })
+        let (declaration, prepared) =
+            ExpressionDeclaration::decode_prepared_reader(&mut *reader).await?;
+        Ok(ExpressionAsset::new(declaration, prepared))
     })
 }
 

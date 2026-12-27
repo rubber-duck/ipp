@@ -92,11 +92,13 @@ export async function guiSliderDrags(
   let release = () => {};
   let gate = Promise.resolve();
   let updates: Promise<void>[] = [];
+  const delivered: number[] = [];
   const change = (value: number) => {
     const pending = gate.then(async () => {
       if (accept) intent = value;
       await render();
     });
+    delivered.push(value);
     updates.push(pending);
     return pending;
   };
@@ -225,15 +227,10 @@ export async function guiSliderDrags(
               const watch = await client.watchLifecycle(
                 [
                   {
-                    target: {
-                      kind: "value",
-                      entity: entity.id,
-                      component: client.components.GuiSlider!.id,
-                      fields: [
-                        client.components.GuiSlider!.fields.value!.offset,
-                      ],
-                    },
-                    kinds: 128,
+                    kind: "value",
+                    entity: entity.id,
+                    component: client.components.GuiSlider!.id,
+                    fields: [client.components.GuiSlider!.fields.value!.offset],
                   },
                 ],
                 (event) => {
@@ -245,6 +242,7 @@ export async function guiSliderDrags(
                 release = resolve;
               });
               updates = [];
+              delivered.length = 0;
               const label = `${shape}-${kind}-${accept ? "accepted" : "refused"}`;
               try {
                 const initial = await host.presentation.capture(view);
@@ -288,8 +286,8 @@ export async function guiSliderDrags(
                 await root.flush();
                 const heldValues = values.slice();
                 check(
-                  updates.length >= 8,
-                  `${label}: sustained native reports kept flowing while acceptance waited`,
+                  updates.length === 1,
+                  `${label}: only one application callback may wait for acceptance`,
                 );
                 check(
                   values.length >= 8 && values.at(-1)! > 0.4,
@@ -303,7 +301,14 @@ export async function guiSliderDrags(
                   `${label}: native drag reversed: ${values.join(",")}`,
                 );
                 release();
-                await Promise.all(updates);
+                // Completing the first callback dispatches the latest pending
+                // sample. Include the promise appended during this iteration.
+                for (const update of updates) await update;
+                check(
+                  delivered.length === 2 &&
+                    Math.abs(delivered[1]! - heldValues.at(-1)!) < 1e-5,
+                  `${label}: expected the final native sample ${heldValues.at(-1)} after acceptance, got ${delivered.join(",")}`,
+                );
                 for (let count = 0; count < 30; count++) {
                   await root.flush();
                   await host.presentation.frame(view);

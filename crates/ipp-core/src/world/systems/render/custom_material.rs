@@ -4,11 +4,12 @@ use crate::{
     DynamicProperties, ErrorReason,
     components::schema::{ComponentLifecycle, SchemaComponent},
 };
+use ipp_schema_derive::SchemaDefault;
 use std::sync::Arc;
 
 /// Instance properties and render policy for an immutable shader-definition asset.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CustomMaterial {
     /// Immutable shader-definition asset source.
     pub source: Arc<str>,
@@ -17,6 +18,7 @@ pub struct CustomMaterial {
     /// 0 = opaque, 1 = cutout, 2 = straight alpha blend.
     pub alpha_mode: u32,
     /// Discard threshold for cutout mode, defaulting to 0.5.
+    #[default_value(0.5)]
     pub alpha_cutoff: f32,
     /// Expose standard camera, ambient and punctual lighting inputs.
     pub receives_light: bool,
@@ -26,25 +28,13 @@ pub struct CustomMaterial {
     pub casts_shadows: bool,
     /// Assert that authored bounds contain all custom vertex deformation.
     pub conservative_bounds: bool,
+    /// Include blended geometry in the horizontal planar reflection pass.
+    pub reflect_planar: bool,
+    /// Local Y coordinate of the reflecting plane, transformed into the camera World.
+    pub reflection_y: f32,
     /// Independently editable numeric and asset properties.
     #[schema(ignore)]
     pub properties: DynamicProperties,
-}
-
-impl Default for CustomMaterial {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            alpha_mode: 0,
-            alpha_cutoff: 0.5,
-            receives_light: false,
-            receives_shadows: false,
-            casts_shadows: false,
-            conservative_bounds: false,
-            properties: DynamicProperties::default(),
-        }
-    }
 }
 
 impl ComponentLifecycle for CustomMaterial {
@@ -58,6 +48,8 @@ impl ComponentLifecycle for CustomMaterial {
                 std::mem::offset_of!(Self, receives_shadows) as u32,
                 std::mem::offset_of!(Self, casts_shadows) as u32,
                 std::mem::offset_of!(Self, conservative_bounds) as u32,
+                std::mem::offset_of!(Self, reflect_planar) as u32,
+                std::mem::offset_of!(Self, reflection_y) as u32,
             ]
             .contains(&offset)
     }
@@ -79,6 +71,8 @@ impl ComponentLifecycle for CustomMaterial {
             receives_shadows: self.receives_shadows,
             casts_shadows: self.casts_shadows,
             conservative_bounds: self.conservative_bounds,
+            reflect_planar: self.reflect_planar,
+            reflection_y: self.reflection_y,
         };
         for (offset, field) in fields {
             if !Self::supports_numeric_property(*offset) {
@@ -120,6 +114,7 @@ impl ComponentLifecycle for CustomMaterial {
     fn validate(&self) -> Result<(), ErrorReason> {
         crate::services::asset_management::validate_source(&self.source)?;
         if self.alpha_mode > 2
+            || !self.reflection_y.is_finite()
             || !self.alpha_cutoff.is_finite()
             || !(0.0..=1.0).contains(&self.alpha_cutoff)
         {
@@ -138,30 +133,8 @@ impl ComponentLifecycle for CustomMaterial {
         self.validate()
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: crate::services::asset_management::formats::shader::SHADER_TYPE.0,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn resource_demand(
-        &self,
-        demand: &mut std::collections::BTreeSet<
-            crate::services::asset_management::AssetDemandSelection,
-        >,
-    ) {
-        if !self.source.is_empty() {
-            demand.insert(
-                crate::services::asset_management::AssetDemandSelection::new(
-                    crate::services::asset_management::formats::shader::SHADER_TYPE,
-                    &self.source,
-                    self.variant,
-                ),
-            );
-        }
-        self.properties.resource_demand(demand);
+    crate::components::lifecycle::asset_fields! {
+        crate::services::asset_management::formats::shader::SHADER_TYPE => source, variant;
     }
 }
 

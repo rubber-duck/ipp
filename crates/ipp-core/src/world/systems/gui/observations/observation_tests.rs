@@ -414,7 +414,7 @@ fn queued_subscribe_and_unsubscribe_cancel_once_on_session_release_without_a_fra
 }
 
 #[test]
-fn misdispatched_observer_group_cancels_unexecuted_tail_in_the_same_frame() {
+fn misdispatched_observer_commands_cancel_in_the_same_frame() {
     use crate::systems::lifecycle_publisher::LifecyclePublisherSystem;
 
     let (mut host, _) = fixture();
@@ -438,10 +438,12 @@ fn misdispatched_observer_group_cancels_unexecuted_tail_in_the_same_frame() {
         prepare_cut(reference, &output, &pending, 10, true),
         prepare_cut(reference, &output, &active, 11, false),
     ];
-    host.world_mut(world)
-        .unwrap()
-        .enqueue_system_command_batch_with_reply(LifecyclePublisherSystem::ID, 44, 0, commands)
-        .unwrap();
+    for command in commands {
+        host.world_mut(world)
+            .unwrap()
+            .enqueue_system_command(LifecyclePublisherSystem::ID, 44, command)
+            .unwrap();
+    }
     assert!(output.pop_front().is_none());
     let report = host.frame(0.125).unwrap();
     assert!(

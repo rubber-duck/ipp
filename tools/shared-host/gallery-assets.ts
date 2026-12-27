@@ -1,34 +1,17 @@
-import { join } from "node:path";
 import assets from "../../examples/demos/shared/native-assets.json" with {
   type: "json",
 };
 
-/** The gallery owns the products, mount points and browser-to-native names. */
+/** Both desktop and iOS mount the same gallery products under one prefix. */
 export const GALLERY_ASSET_PREFIX = assets.prefix;
-
-export const galleryAssetProducts = [
-  ...assets.common,
-  ...assets.scenes.map(({ directory }) => directory),
-];
+export const galleryAssetProducts = assets.products;
 
 export function galleryReadSources(root: string) {
-  return [
-    { prefix: assets.prefix, directory: root },
-    ...assets.scenes.map(({ prefix, directory }) => ({
-      prefix,
-      directory: join(root, directory),
-    })),
-  ];
+  return [{ prefix: GALLERY_ASSET_PREFIX, directory: root }];
 }
 
 export function nativeGalleryPath(path: string) {
-  const relative = path.startsWith(assets.prefix)
-    ? path.slice(assets.prefix.length)
+  return path.startsWith(GALLERY_ASSET_PREFIX)
+    ? path.slice(GALLERY_ASSET_PREFIX.length)
     : path.replace(/^\/?target\//, "");
-  for (const { browserDirectory, directory } of assets.scenes) {
-    if (relative.startsWith(browserDirectory + "/")) {
-      return directory + relative.slice(browserDirectory.length);
-    }
-  }
-  return relative;
 }

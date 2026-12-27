@@ -25,7 +25,7 @@ import {
   type GuiEffectSubscription,
   type GuiObservedEffect,
   type GuiSubscriptionCut,
-  type LifecycleTargetSelection,
+  type LifecycleTarget,
   type LifecycleTargetWatch,
   type LifecycleWatchEvent,
   type SystemCommand,
@@ -690,19 +690,19 @@ export class KitWorld
 
   /** Lifecycle tracking of callback targets: every target stays live. */
   async watchLifecycle(
-    targets: readonly LifecycleTargetSelection[],
+    targets: readonly LifecycleTarget[],
     listener?: (event: LifecycleWatchEvent) => void,
   ): Promise<LifecycleTargetWatch> {
     const generation = this.next++;
     targets.forEach((selection, index) => {
-      if (listener && selection.target.kind === "value") {
+      if (listener && selection.fields) {
         this.watchedValues.push({
           listener,
           member: { output: 5n, generation: generation * 100n + BigInt(index) },
-          entity: selection.target.entity,
-          component: selection.target.component,
+          entity: selection.entity,
+          component: selection.component,
         });
-        const target = selection.target;
+        const target = selection;
         const symbol = this.ids.get(target.entity)!;
         const [component, descriptor] = Object.entries(DESCRIPTORS).find(
           ([, descriptor]) => descriptor.id === target.component,
@@ -735,7 +735,7 @@ export class KitWorld
           output: 5n,
           member: { output: 5n, generation: generation * 100n + BigInt(index) },
           tick: 0n,
-          values: target.fields.map((offset) => {
+          values: selection.fields!.map((offset) => {
             const [name, field] = Object.entries(descriptor.fields).find(
               ([, field]) => field.offset === offset,
             )!;
@@ -763,11 +763,8 @@ export class KitWorld
           output: 5n,
           generation: generation * 100n + BigInt(index),
         },
-        target: selection.target,
-        lifetime:
-          selection.target.kind === "entity"
-            ? { kind: "entity", live: true }
-            : { kind: "component", entityLive: true, incarnation: 3n },
+        target: selection,
+        lifetime: { kind: "component", entityLive: true, incarnation: 3n },
       })),
       cuts: [],
       closed: new Promise(() => {}),

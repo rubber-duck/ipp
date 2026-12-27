@@ -56,6 +56,7 @@ fn font(host: &mut HostRuntime, world: WorldId, asset: u32) -> String {
 
 fn text(source: &str, text: &str) -> ComponentValue {
     ComponentValue::CanvasText(CanvasText {
+        sensitive: false,
         text: text.into(),
         source: source.into(),
         variant: 0,

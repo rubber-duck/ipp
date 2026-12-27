@@ -38,6 +38,8 @@ export type {
   UnlitTextureProps,
   MeshInstanceProps,
   MeshPoseProps,
+  SkeletonProps,
+  SkinBindingProps,
   CameraProps,
   PickingGeometryProps,
   BoundingGeometryProps,
@@ -61,6 +63,8 @@ export {
   Light,
   MeshInstance,
   MeshPose,
+  Skeleton,
+  SkinBinding,
   UnlitTexture,
   Camera,
   PickingGeometry,
@@ -254,3 +258,80 @@ export type { OwnedReactWorldRoot, WorldPresetOptions } from "./scope/setup.js";
 export { PlotSkinProvider } from "./plots/skin-provider.js";
 export { usePlotSkin } from "./plots/declarations.js";
 export type { PlotSkinAppearance } from "./plots/skin-types.js";
+
+export {
+  PhysicsCharacterController,
+  PhysicsVehicleController,
+  PhysicsSoftSkin,
+  PhysicsSoftSurface,
+  PhysicsPoseController,
+  PhysicsRigidBody,
+  PhysicsCollider,
+  PhysicsJoint,
+  PhysicsSoftBody,
+  PhysicsParticlePoint,
+} from "./physics/declarations.js";
+export type {
+  PhysicsCharacterControllerProps,
+  PhysicsVehicleControllerProps,
+  PhysicsSoftSkinProps,
+  PhysicsPoseControllerProps,
+  PhysicsRigidBodyProps,
+  PhysicsColliderProps,
+  PhysicsJointProps,
+  PhysicsSoftBodyProps,
+  PhysicsParticlePointProps,
+} from "./physics/declarations.js";
+export type {
+  PhysicsShape,
+  PhysicsRotation,
+  PhysicsVector,
+  PhysicsAxis,
+  PhysicsJointDefinition,
+  PhysicsLattice,
+  PhysicsBodySettings,
+  PhysicsColliderSettings,
+  PhysicsCharacterSettings,
+  PhysicsControllerQuery,
+  PhysicsVehicleSettings,
+  PhysicsPoseSettings,
+  PhysicsWheelTuning,
+  PhysicsInertia,
+  PhysicsElasticMaterial,
+} from "./physics/types.js";
+
+export {
+  usePhysicsQuery,
+  usePhysicsCollisions,
+  usePhysicsContactForces,
+  usePhysicsCallbacks,
+  usePhysicsTopology,
+  usePhysicsTears,
+  usePhysicsWorldSettings,
+  usePhysicsAction,
+  usePhysicsRead,
+  usePhysicsSoftEdit,
+} from "./physics/hooks.js";
+export type {
+  PhysicsSceneQuery,
+  PhysicsQueryResult,
+  PhysicsQueryHit,
+  PhysicsCollision,
+  PhysicsCollisionBatch,
+  PhysicsContactForce,
+  PhysicsContactForceBatch,
+  PhysicsPlasticityMaterial,
+  PhysicsParameter,
+  PhysicsBinding,
+  PhysicsCallbackSample,
+  PhysicsCallbackBatch,
+  PhysicsTopologyEvent,
+  PhysicsTopologyBatch,
+  PhysicsEdit,
+  PhysicsRead,
+  PhysicsReadBatch,
+  PhysicsWorldSettings,
+  PhysicsSoftEdit,
+} from "@ipp/client";
+
+export { taperedPrism, contactRules } from "./physics/extensions.js";

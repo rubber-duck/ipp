@@ -27,10 +27,17 @@ export type ValueChangeHandler<Value> =
   | ((value: Value) => void)
   | ((value: Value) => Promise<void>);
 
+/** An async slider may check whether its sample is still wanted before publishing prepared work. */
+export type SliderChangeHandler<Value> =
+  | ((value: Value, isLatest?: () => boolean) => void)
+  | ((value: Value, isLatest?: () => boolean) => Promise<void>);
+
 export interface ValueSynchronizationOptions<Value> {
   readonly value: Value | undefined;
   readonly defaultValue: Value;
-  readonly onChange: ValueChangeHandler<Value> | undefined;
+  readonly onChange: SliderChangeHandler<Value> | undefined;
+  /** Continuous controls retain the latest sample while application acceptance is pending. */
+  readonly latestChange?: boolean;
   readonly same: (left: Value, right: Value) => boolean;
   readonly write: (
     from: Value,
@@ -74,6 +81,7 @@ export class ValueSynchronization<Value> {
   private writing: object | undefined;
   private attempted: { from: Value; to: Value; identity: unknown } | undefined;
   private change: object | undefined;
+  private queuedChange: { value: Value } | undefined;
   private readonly changes = new Map<object, Value>();
   private settledCandidate: { value: Value } | undefined;
 
@@ -95,11 +103,13 @@ export class ValueSynchronization<Value> {
         !options.same(options.value, this.options.value)) &&
       ![
         ...this.changes.values(),
+        ...(this.queuedChange ? [this.queuedChange.value] : []),
         ...(this.settledCandidate ? [this.settledCandidate.value] : []),
       ].some((value) => options.same(value, options.value!));
     this.options = options;
     if (replaced) {
       this.change = undefined;
+      this.queuedChange = undefined;
       this.changes.clear();
       this.settledCandidate = undefined;
       this.publish();
@@ -140,6 +150,7 @@ export class ValueSynchronization<Value> {
     this.writing = undefined;
     this.attempted = undefined;
     this.change = undefined;
+    this.queuedChange = undefined;
     this.changes.clear();
     this.settledCandidate = undefined;
   }
@@ -157,6 +168,7 @@ export class ValueSynchronization<Value> {
     this.writing = undefined;
     this.attempted = undefined;
     this.change = undefined;
+    this.queuedChange = undefined;
     this.changes.clear();
     this.settledCandidate = undefined;
     if (!firstBaseline) this.tick = -1n;
@@ -185,6 +197,10 @@ export class ValueSynchronization<Value> {
   }
 
   private changed(value: Value): void {
+    if (this.options.latestChange && this.change) {
+      this.queuedChange = { value };
+      return;
+    }
     const change = {};
     const lease = this.lease;
     this.change = change;
@@ -196,6 +212,17 @@ export class ValueSynchronization<Value> {
       // that last settled candidate alongside genuinely outstanding callbacks.
       this.settledCandidate = { value };
       if (this.change === change) {
+        const queued = this.queuedChange;
+        if (queued) {
+          this.queuedChange = undefined;
+          this.change = undefined;
+          try {
+            this.changed(queued.value);
+          } catch (error) {
+            this.options.onError?.(error);
+          }
+          return;
+        }
         this.change = undefined;
         this.changes.clear();
         this.settledCandidate = undefined;
@@ -204,7 +231,13 @@ export class ValueSynchronization<Value> {
     };
     let completion: void | Promise<void>;
     try {
-      completion = this.options.onChange?.(value);
+      const isLatest = () =>
+        this.active &&
+        this.lease === lease &&
+        this.change === change &&
+        (!this.queuedChange ||
+          this.options.same(this.queuedChange.value, value));
+      completion = this.options.onChange?.(value, isLatest);
     } catch (error) {
       finish();
       throw error;

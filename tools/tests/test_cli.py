@@ -35,6 +35,11 @@ class PlanningTests(unittest.TestCase):
         requirements = {name for task in selected.tasks for name in task.requirements}
         self.assertFalse({"browser", "blender", "wasm"} & requirements)
 
+    def test_gallery_site_builds_without_external_applications(self):
+        release = [task.id for task in plan("build", "gallery-site").tasks]
+        self.assertIn("build:gallery", release)
+        self.assertNotIn("build:sandcastle", release)
+
     def test_gallery_generates_assets_before_bundling(self):
         for command, target in (
             ("build", "gallery"),
@@ -45,23 +50,19 @@ class PlanningTests(unittest.TestCase):
             with self.subTest(command=command, target=target):
                 selected = plan(command, target)
                 ids = [task.id for task in selected.tasks]
-                for asset in (
-                    "gallery-platformer-assets",
-                    "demos-cockpit-assets",
-                    "demos-drawings",
-                ):
+                self.assertFalse(
+                    any("cockpit" in task for task in ids if task.startswith("build:"))
+                )
+                for asset in ("gallery-assets", "font-assets"):
                     self.assertEqual(ids.count(f"build:{asset}"), 1)
                     self.assertLess(
                         ids.index(f"build:{asset}"), ids.index("build:gallery")
                     )
-                self.assertLess(
-                    ids.index("build:browser:render"),
-                    ids.index("build:gallery-platformer-assets"),
-                )
                 requirements = {
                     name for task in selected.tasks for name in task.requirements
                 }
-                self.assertTrue({"blender", "browser"}.issubset(requirements))
+                self.assertNotIn("blender", requirements)
+                self.assertEqual("browser" in requirements, command == "test")
 
     def test_gallery_and_surface_ci_prepare_shared_fonts(self):
         for command, target in (

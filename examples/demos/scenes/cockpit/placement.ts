@@ -1,8 +1,9 @@
 import { carouselStep } from "./carousel.js";
 import { COCKPIT_PANE_COUNT } from "./options.js";
-import type { CockpitRuntime } from "./runtime.js";
 
-/** Placement derived from the authored bridge mounts. */
+export const PANEL_WIDTH = 4.8;
+export const PANEL_HEIGHT = 4;
+
 export const TRANSFORM_FIELDS = [
   "x",
   "y",
@@ -52,22 +53,20 @@ function rotate(point: readonly number[], pose: Pose, inverse = false) {
   ] as const;
 }
 
-/** Every panel center and tangent lies on one cylinder in the bridge mount frame. */
+/** Every panel center and tangent lies on one cylinder centred on the camera. */
 export function carouselScreenMounts(
-  bridge: CockpitRuntime["bridge"],
   radius: number,
   count = COCKPIT_PANE_COUNT,
 ): readonly CurvedScreenMount[] {
-  const [width, height] = bridge.paneExtent;
-  const step = carouselStep(width, radius);
+  const step = carouselStep(PANEL_WIDTH, radius);
   return Array.from({ length: count }, (_, index) => {
     const angle = index * step;
     return {
-      extent: [width, height] as const,
+      extent: [PANEL_WIDTH, PANEL_HEIGHT] as const,
       curvature: -1 / radius,
       pose: {
         x: radius * Math.sin(angle),
-        y: bridge.paneElevation,
+        y: 0,
         z: -radius * Math.cos(angle),
         qx: 0,
         qy: Math.sin(-angle / 2),

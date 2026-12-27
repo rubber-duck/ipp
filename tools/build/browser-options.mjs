@@ -46,6 +46,7 @@ export function browserLaunchOptions(
   rendering = true,
   {
     htmlInCanvas = true,
+    webgpu = false,
     experimentalWebPlatformFeatures = true,
     framePacing = process.env.IPP_BROWSER_FRAME_PACING ?? "display",
   } = {},
@@ -73,7 +74,16 @@ export function browserLaunchOptions(
         ...args,
         ...(rendering ? ["--enable-unsafe-swiftshader"] : []),
         ...(rendering && process.env.IPP_BROWSER_SOFTWARE === "1"
-          ? ["--use-angle=swiftshader"]
+          ? webgpu && process.platform === "linux"
+            ? [
+                "--enable-unsafe-webgpu",
+                "--use-vulkan=swiftshader",
+                "--use-gl=angle",
+                "--use-angle=vulkan",
+                "--enable-features=Vulkan",
+                "--use-webgpu-adapter=swiftshader",
+              ]
+            : ["--use-angle=swiftshader"]
           : []),
       ],
     };
@@ -89,9 +99,11 @@ export function browserLaunchOptions(
       ...(angle === "vulkan"
         ? [
             "--enable-features=Vulkan",
-            ...(process.env.IPP_BROWSER_GPU_COMPOSITING === "1"
-              ? []
-              : ["--disable-vulkan-surface"]),
+            // WebGPU presents its worker canvas through the Vulkan compositor.
+            // Explicitly disabling it is useful for offscreen-only benchmarks.
+            ...(process.env.IPP_BROWSER_GPU_COMPOSITING === "0"
+              ? ["--disable-vulkan-surface"]
+              : []),
           ]
         : []),
     ],

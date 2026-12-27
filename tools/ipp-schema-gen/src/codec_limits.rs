@@ -9,7 +9,7 @@ const FIELD_LIMITS: &[(&str, &str, &str, bool)] = &[
     ("LIFECYCLE_MEMBERS", "lifecycle-watch-add", "members", false),
     (
         "LIFECYCLE_VALUE_FIELDS",
-        "lifecycle-watch-value",
+        "lifecycle-watch-target",
         "fields",
         false,
     ),
@@ -19,17 +19,24 @@ const FIELD_LIMITS: &[(&str, &str, &str, bool)] = &[
     ("METADATA_CLASSES", "metadata", "classes", false),
     ("INSERT_FIELDS", "command-insert", "fields", false),
     (
-        "LIFECYCLE_PUBLICATIONS",
-        "response-lifecycle-events",
-        "events",
-        false,
-    ),
-    (
         "RESOURCE_EVENT_RECORDS",
         "response-resources",
         "resources",
         false,
     ),
+    (
+        "PHYSICS_COLLISIONS",
+        "response-physics-collisions",
+        "events",
+        false,
+    ),
+    (
+        "PHYSICS_QUERIES",
+        "response-physics-query",
+        "results",
+        false,
+    ),
+    ("PHYSICS_QUERY_HITS", "physics-query-result", "hits", false),
     ("PLAYBACK_EVENTS", "response-playback", "events", false),
     (
         "FAILURE_MESSAGE_BYTES",
@@ -96,8 +103,9 @@ const CONTRACT_LIMITS: &[(&str, &str, bool)] = &[
     ("DATASET_STAGING_BYTES", "dataset-staging-bytes", true),
     ("DATASET_PRODUCERS", "dataset-producers", true),
     ("ENTITY_TREE_DEPTH", "entity-tree-depth", false),
+    ("PHYSICS_SUBSTEPS", "physics-substeps", false),
     ("MAX_MESH_VERTICES", "mesh-vertices", true),
-    ("MAX_JOINTS", "skeleton-joints", true),
+    ("MAX_SKIN_JOINTS", "skin-palette-joints", true),
 ];
 
 /// Physical input bounds the maintained Host client reads by name, present exactly when
@@ -163,8 +171,11 @@ pub(super) const CODEC_LIMIT_NAMES: &[&str] = &[
     "FIELD_BYTES",
     "METADATA_CLASSES",
     "INSERT_FIELDS",
-    "LIFECYCLE_PUBLICATIONS",
     "RESOURCE_EVENT_RECORDS",
+    "PHYSICS_COLLISIONS",
+    "PHYSICS_SUBSTEPS",
+    "PHYSICS_QUERIES",
+    "PHYSICS_QUERY_HITS",
     "PLAYBACK_EVENTS",
     "FAILURE_MESSAGE_BYTES",
     "INSPECTION_PAGE",
@@ -174,7 +185,7 @@ pub(super) const CODEC_LIMIT_NAMES: &[&str] = &[
     "ANIMATION_TARGET_INDICES",
     "ENTITY_TREE_DEPTH",
     "MAX_MESH_VERTICES",
-    "MAX_JOINTS",
+    "MAX_SKIN_JOINTS",
     "ROW_REGION_SPAN",
     "ROW_PROPERTIES",
     "HOST_LIMITS",

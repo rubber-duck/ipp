@@ -92,10 +92,13 @@ fn fixture(host: &mut ipp_core::HostRuntime) -> (ipp_core::WorldContext<'_>, Ent
             insert(
                 alias,
                 ComponentValue::SKELETON,
-                vec![field(
-                    std::mem::offset_of!(Skeleton, source),
-                    FieldValue::String("asset://3/1".into()),
-                )],
+                vec![
+                    field(
+                        std::mem::offset_of!(Skeleton, source),
+                        FieldValue::String("asset://3/1".into()),
+                    ),
+                    override_rows(&[0, 1, 5]),
+                ],
             ),
             insert(
                 alias,
@@ -425,11 +428,15 @@ fn mapped_geometry() -> Vec<u8> {
 fn joint_overrides(values: &[(u32, Transform)]) -> FieldValue {
     let mut rows = Skeleton::default().joints;
     for &(joint, t) in values {
-        *rows.get_mut(joint).unwrap() = JointOverrideRow {
-            translation: Some([t.x, t.y, t.z]),
-            rotation: Some([t.qx, t.qy, t.qz, t.qw]),
-            scale: Some([t.sx, t.sy, t.sz]),
-        };
+        rows.insert(
+            joint,
+            JointOverrideRow {
+                translation: Some([t.x, t.y, t.z]),
+                rotation: Some([t.qx, t.qy, t.qz, t.qw]),
+                scale: Some([t.sx, t.sy, t.sz]),
+            },
+        )
+        .unwrap();
     }
     FieldValue::Rows(rows.encode())
 }
@@ -824,12 +831,12 @@ fn rotation_only_override_keeps_pose_translation_and_scale_until_cleared() {
     assert!(report.outcomes[0].result.is_ok());
     assert_eq!(world.skeleton_pose(a).unwrap(), bent.as_slice());
 
-    // Invalid values reject their write; slots past MAX_JOINTS are never rows.
+    // Invalid values reject their write; unallocated slots reject patches.
     for (joint, property, value) in [
         (1, ROTATION, DynamicValue::Vec4([0.0; 4])),
         (1, 2, DynamicValue::Vec3([1.0, 0.0, 1.0])),
         (1, 0, DynamicValue::Vec4(quarter)),
-        (MAX_JOINTS as u32, 0, DynamicValue::Vec3([0.0; 3])),
+        (MAX_SKIN_JOINTS as u32, 0, DynamicValue::Vec3([0.0; 3])),
     ] {
         let report = apply(
             &mut world,
@@ -890,7 +897,7 @@ fn partial_joint_overrides_survive_world_persistence() {
     );
     assert!(report.outcomes[0].result.is_ok());
     let expected = skeleton_value(&world, a);
-    assert_eq!(expected.joints.len(), MAX_JOINTS);
+    assert_eq!(expected.joints.len(), 3);
     assert_eq!(
         expected.joints.get(0),
         Some(&JointOverrideRow {
@@ -930,4 +937,325 @@ fn partial_joint_overrides_survive_world_persistence() {
         .unwrap();
     assert_eq!(restored, expected);
     assert!(restored.joints.get(1).unwrap().translation.is_none());
+}
+
+fn override_rows(slots: &[u32]) -> FieldWrite {
+    use ipp_core::components::rows::Rows;
+    let mut rows = Rows::<JointOverrideRow>::new();
+    for &slot in slots {
+        rows.insert(slot, JointOverrideRow::default()).unwrap();
+    }
+    field(
+        std::mem::offset_of!(Skeleton, joints),
+        FieldValue::Rows(rows.encode()),
+    )
+}
+
+#[test]
+fn large_skeletons_use_independent_high_ordinal_palettes_and_sparse_overrides() {
+    let mut host = crate::support::task_scheduler::host();
+    let (mut world, a, b) = fixture(&mut host);
+    let original = builtin::rig(SKELETON_TYPE, "ipp://skeleton/rig-strip").unwrap();
+    let mut rig = original[..12].to_vec();
+    rig[8..12].copy_from_slice(&300u32.to_le_bytes());
+    for _ in 0..299 {
+        rig.extend_from_slice(&original[12..56]);
+    }
+    let mut child = original[56..100].to_vec();
+    child[..4].copy_from_slice(&257u32.to_le_bytes());
+    rig.extend_from_slice(&child);
+    upload(&mut world, SKELETON_TYPE, 20, rig.clone());
+    let mut skin = builtin::rig(SKIN_TYPE, "ipp://skin/rig-strip").unwrap();
+    skin[12..16].copy_from_slice(&299u32.to_le_bytes());
+    skin[80..84].copy_from_slice(&257u32.to_le_bytes());
+    upload(&mut world, SKIN_TYPE, 21, skin.clone());
+    // A separate mesh binding maps the same compact indices to other rig joints.
+    skin[12..16].copy_from_slice(&281u32.to_le_bytes());
+    skin[80..84].copy_from_slice(&2u32.to_le_bytes());
+    upload(&mut world, SKIN_TYPE, 22, skin);
+    let rows = override_rows(&[299]);
+    let report = apply(
+        &mut world,
+        vec![
+            set(
+                a,
+                ComponentValue::SKELETON,
+                std::mem::offset_of!(Skeleton, source),
+                FieldValue::String("asset://3/20".into()),
+            ),
+            set(
+                a,
+                ComponentValue::SKELETON,
+                std::mem::offset_of!(Skeleton, joints),
+                rows.value,
+            ),
+            set(
+                a,
+                ComponentValue::SKIN,
+                std::mem::offset_of!(Skin, source),
+                FieldValue::String("asset://5/21".into()),
+            ),
+            set(
+                b,
+                ComponentValue::SKIN,
+                std::mem::offset_of!(Skin, skeleton),
+                FieldValue::Entity(EntityRef::Handle(a)),
+            ),
+            set(
+                b,
+                ComponentValue::SKIN,
+                std::mem::offset_of!(Skin, source),
+                FieldValue::String("asset://5/22".into()),
+            ),
+            joint_property(
+                a,
+                299,
+                0,
+                FieldValue::Dynamic(DynamicValue::Vec3([0.5, 1.0, 0.0])),
+            ),
+        ],
+    );
+    assert!(report.outcomes[0].result.is_ok());
+    assert_eq!(world.skeleton_pose(a).unwrap().len(), 300);
+    assert_eq!(world.skin_palette(a).unwrap().len(), 2);
+    assert_eq!(world.skin_palette(b).unwrap().len(), 2);
+    assert_eq!(world.skin_palette(a).unwrap()[0][12], 0.5);
+    assert_eq!(world.skin_palette(b).unwrap()[0][12], 0.0);
+    assert_eq!(skeleton_value(&world, a).joints.len(), 1);
+    let attached = apply(
+        &mut world,
+        vec![
+            create(5),
+            insert(5, ComponentValue::TRANSFORM, vec![]),
+            Command::insert_value(
+                EntityRef::Alias(5),
+                ComponentValue::ParentJoint(components::ParentJoint {
+                    ordinal: 299,
+                }),
+            ),
+            Command::PlaceEntity {
+                entity: EntityRef::Alias(5),
+                placement: EntityPlacementRef {
+                    parent: Some(EntityRef::Handle(a)),
+                    before: None,
+                },
+            },
+        ],
+    )
+    .outcomes[0]
+        .result
+        .as_ref()
+        .unwrap()[0]
+        .1;
+    assert_eq!(world.world_matrix(attached).unwrap()[12], 0.5);
+    assert_eq!(world.world_matrix(attached).unwrap()[13], 1.0);
+    // Replacing the rig with a smaller source suppresses both mappings before reuse.
+    apply(
+        &mut world,
+        vec![set(
+            a,
+            ComponentValue::SKELETON,
+            std::mem::offset_of!(Skeleton, source),
+            FieldValue::String("asset://3/1".into()),
+        )],
+    );
+    assert!(world.skin_palette(a).is_none());
+    assert!(world.skin_palette(b).is_none());
+    apply(
+        &mut world,
+        vec![set(
+            a,
+            ComponentValue::SKELETON,
+            std::mem::offset_of!(Skeleton, source),
+            FieldValue::String("asset://3/20".into()),
+        )],
+    );
+    assert_eq!(world.skin_palette(a).unwrap()[0][12], 0.5);
+    assert!(world.skin_palette(b).is_some());
+    use ipp_core::services::world_serialization::{WorldLoadOptions, WorldPersistenceLimits};
+    let expected = skeleton_value(&world, a);
+    let id = world.id();
+    drop(world);
+    let saved = host
+        .save_world(id, 9, WorldPersistenceLimits::default())
+        .unwrap();
+    let restored = host
+        .load_world(
+            &saved,
+            9,
+            WorldLoadOptions {
+                symbolic_id: Some("large-rig-restored".into()),
+                ..Default::default()
+            },
+            WorldLimits::default(),
+            WorldPersistenceLimits::default(),
+        )
+        .unwrap()
+        .root
+        .id();
+    let mut restored = host.world_mut(restored).unwrap();
+    restored.update_for_test(0.0).unwrap();
+    let restored_rig = restored
+        .entities()
+        .iter()
+        .map(|entity| entity.id)
+        .find(|&entity| {
+            skeleton_value_optional(&restored, entity).is_some_and(|value| value == expected)
+        })
+        .unwrap();
+    // Persistence keeps references; clients resupply source bytes after restore.
+    upload(&mut restored, SKELETON_TYPE, 20, rig);
+    assert_eq!(restored.skeleton_pose(restored_rig).unwrap().len(), 300);
+    assert_eq!(
+        skeleton_value(&restored, restored_rig)
+            .joints
+            .get(299)
+            .unwrap()
+            .translation,
+        Some([0.5, 1.0, 0.0])
+    );
+}
+
+fn skeleton_value_optional(
+    world: &ipp_core::WorldContext<'_>,
+    entity: EntityId,
+) -> Option<Skeleton> {
+    world
+        .inspect(entity)
+        .unwrap()
+        .components
+        .into_iter()
+        .find_map(|value| match value {
+            ComponentValue::Skeleton(value) => Some(value),
+            _ => None,
+        })
+}
+
+#[test]
+fn skin_palette_bound_does_not_bound_source_ordinals() {
+    let source = builtin::rig(SKIN_TYPE, "ipp://skin/rig-strip").unwrap();
+    let mut large = source[..12].to_vec();
+    large[8..12].copy_from_slice(&33u32.to_le_bytes());
+    for _ in 0..33 {
+        large.extend_from_slice(&source[12..80]);
+    }
+    assert!(SkinAsset::decode(&large).is_err());
+    let mut high = source;
+    high[12..16].copy_from_slice(&1_000_000u32.to_le_bytes());
+    assert_eq!(
+        SkinAsset::decode(&high).unwrap().joints()[0].joint,
+        1_000_000
+    );
+    let mut overflow = b"IPPS".to_vec();
+    overflow.extend_from_slice(&1u32.to_le_bytes());
+    overflow.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert!(SkeletonAsset::decode(&overflow).is_err());
+}
+
+#[test]
+fn soft_skin_checks_all_joint_lanes_and_refreshes_without_time_advancing() {
+    use ipp_core::components::{PhysicsSoftBody, PhysicsSoftSkin};
+    use ipp_core::systems::physics::{PhysicsAction, PhysicsSystem};
+
+    let mut host = support::task_scheduler::host();
+    let id = host
+        .create_world(Default::default(), &select(&[RENDER, &[PhysicsSystem::ID]]))
+        .unwrap();
+    let mut world = host.world_mut(id).unwrap();
+    let mut strip = builtin::rig(MESH_TYPE, "ipp://mesh/rig-strip").unwrap();
+    upload(&mut world, MESH_TYPE, 1, strip.clone());
+
+    // IPPM strip has four descriptors, followed by 18 positions, colors and joint tuples.
+    let joints = 20 + 4 * 8 + 18 * (12 + 12);
+    assert_eq!(&strip[joints..joints + 4], &[1, 0, 0, 0]);
+    strip[joints + 3] = 31;
+    upload(&mut world, MESH_TYPE, 2, strip);
+
+    let mut commands = vec![
+        create(0),
+        Command::insert_value(
+            EntityRef::Alias(0),
+            ComponentValue::PhysicsSoftBody(PhysicsSoftBody {
+                lattice: r#"{"vertices":[[0,0,0],[0,1,0],[0,2,0]],"clusters":[[0,1]]}"#.into(),
+                ..Default::default()
+            }),
+        ),
+    ];
+    for alias in [1, 2] {
+        commands.extend([
+            create(alias),
+            insert(alias, ComponentValue::TRANSFORM, vec![]),
+            insert(
+                alias,
+                ComponentValue::MESH_INSTANCE,
+                vec![field(
+                    std::mem::offset_of!(MeshInstance, source),
+                    FieldValue::String(format!("asset://1/{alias}").into()),
+                )],
+            ),
+            insert(alias, ComponentValue::UNLIT_MATERIAL, vec![]),
+            insert(
+                alias,
+                ComponentValue::PHYSICS_SOFT_SKIN,
+                vec![field(
+                    std::mem::offset_of!(PhysicsSoftSkin, body),
+                    FieldValue::Entity(EntityRef::Alias(0)),
+                )],
+            ),
+        ]);
+    }
+
+    let report = apply(&mut world, commands);
+    let entities = report.outcomes[0].result.as_ref().unwrap();
+    let body = entities[0].1;
+    let valid = entities[1].1;
+    world.update_for_test(0.).unwrap();
+    let cluster_read = format!(
+        r#"[{{"kind":"soft","target":"{}","elements":"clusters"}}]"#,
+        body.to_bits()
+    );
+    let response = world
+        .system::<PhysicsSystem>(PhysicsSystem::ID)
+        .unwrap()
+        .read_batch(&cluster_read, 8192)
+        .unwrap();
+    let clusters: serde_json::Value = serde_json::from_str(&response).unwrap();
+    // Rapier creates the whole-body cluster first, then installs authored groups.
+    assert_eq!(clusters[0]["total"], 2);
+    assert_eq!(clusters[0]["items"][0]["particles"], 3);
+    assert_eq!(clusters[0]["items"][1]["particles"], 2);
+
+    assert_eq!(world.skin_palette(entities[2].1).unwrap().len(), 3);
+    assert_eq!(world.render_items().len(), 1);
+    assert_eq!(world.render_items()[0].entity, valid);
+
+    world
+        .enqueue_system_command_with_reply(
+            PhysicsSystem::ID,
+            1,
+            1,
+            PhysicsAction {
+                request_id: 1,
+                body,
+                description: r#"{"kind":"particleState","particle":1,"position":[2,1,0]}"#.into(),
+            },
+        )
+        .unwrap();
+    for _ in 0..2 {
+        world.update_for_test(0.).unwrap();
+        assert_eq!(world.skin_palette(valid).unwrap()[1][12], 2.);
+    }
+
+    let move_skin = |x| {
+        set(
+            valid,
+            ComponentValue::TRANSFORM,
+            std::mem::offset_of!(Transform, x),
+            FieldValue::F32(x),
+        )
+    };
+    apply(&mut world, vec![move_skin(1.)]);
+    assert!(world.skin_palette(valid).is_none());
+    apply(&mut world, vec![move_skin(0.)]);
+    assert_eq!(world.skin_palette(valid).unwrap()[1][12], 2.);
 }

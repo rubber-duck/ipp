@@ -3,19 +3,16 @@ use crate::{
     components::Transform,
     components::rows::{Rows, SchemaRow, row_address, row_region_relative},
     components::schema::{ComponentLifecycle, same_text},
-    services::asset_management::{AssetDemandSelection, validate_source},
+    services::asset_management::validate_source,
 };
 use ipp_schema_derive::SchemaComponent;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Per-instance skeleton source, optional reusable pose, and sparse local overrides.
 ///
-/// Every operation that changes a Skeleton validates the complete value: two
-/// source URIs and at most [`crate::MAX_JOINTS`] (32) override rows, a bounded
-/// check of well under a microsecond that needs no per-field replacement.
+/// Overrides use explicitly authored sparse rows, independent of the mesh palette.
 #[repr(C)]
-#[derive(Debug, SchemaComponent)]
+#[derive(Debug, SchemaComponent, Default)]
 pub struct Skeleton {
     /// Immutable hierarchy/rest-pose URI; empty leaves the instance inactive.
     pub source: Arc<str>,
@@ -27,9 +24,9 @@ pub struct Skeleton {
     pub pose_variant: u32,
     /// Joint-local overrides; the slot is the joint ordinal in the skeleton asset.
     ///
-    /// Every ordinal below [`crate::MAX_JOINTS`] starts as a live row with no
-    /// properties, so clients set and clear override properties by slot without
-    /// creating rows; a row may never occupy a higher slot. Clear an override with
+    /// The table starts empty. Author sparse rows at the desired joint ordinals
+    /// before patching properties; the generic row-address representation bounds
+    /// addressable override slots independently of skeleton size. Clear an override with
     /// `Unset` rather than removing its row: a removed ordinal cannot hold a row
     /// again within this component incarnation.
     ///
@@ -142,39 +139,11 @@ impl Skeleton {
     }
 
     fn validate_joint_overrides(&self) -> Result<(), ErrorReason> {
-        for (joint, row) in self.joints.iter() {
-            if joint as usize >= crate::MAX_JOINTS {
-                return Err(ErrorReason::InvalidValue);
-            }
-
+        for (_, row) in self.joints.iter() {
             row.validate()?;
         }
 
         Ok(())
-    }
-}
-
-/// An empty live override row at every addressable joint ordinal.
-fn joint_override_rows() -> Rows<JointOverrideRow> {
-    let mut rows = Rows::new();
-    for joint in 0..crate::MAX_JOINTS as u32 {
-        rows.insert(joint, JointOverrideRow::default())
-            .expect("joint ordinals lie within the rows region");
-    }
-
-    rows
-}
-
-impl Default for Skeleton {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            pose_source: Arc::default(),
-            pose_variant: 0,
-            joints: joint_override_rows(),
-            runtime: SkeletonRuntimeState::default(),
-        }
     }
 }
 
@@ -233,19 +202,9 @@ impl ComponentLifecycle for Skeleton {
         }
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[
-            crate::components::schema::ComponentAssetReference {
-                kind: 3,
-                source_offset: std::mem::offset_of!(Self, source) as u32,
-                variant_offset: std::mem::offset_of!(Self, variant) as u32,
-            },
-            crate::components::schema::ComponentAssetReference {
-                kind: 4,
-                source_offset: std::mem::offset_of!(Self, pose_source) as u32,
-                variant_offset: std::mem::offset_of!(Self, pose_variant) as u32,
-            },
-        ]
+    crate::components::lifecycle::asset_fields! {
+        crate::SKELETON_TYPE => source, variant;
+        crate::POSE_TYPE => pose_source, pose_variant;
     }
 
     fn validate_field(&self, offset: u32) -> Result<(), ErrorReason> {
@@ -260,10 +219,6 @@ impl ComponentLifecycle for Skeleton {
         } else if let Some(relative) = row_region_relative(offset, 0) {
             let address = row_address(relative, JointOverrideRow::LAYOUT.property_count())
                 .ok_or(ErrorReason::InvalidField)?;
-            if address.slot as usize >= crate::MAX_JOINTS {
-                return Err(ErrorReason::InvalidValue);
-            }
-
             if let Some(row) = self.joints.get(address.slot) {
                 row.validate()?;
             }
@@ -276,23 +231,6 @@ impl ComponentLifecycle for Skeleton {
         validate_source(&self.pose_source)?;
         self.validate_joint_overrides()?;
         Ok(())
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::SKELETON_TYPE,
-                &self.source,
-                self.variant,
-            ));
-        }
-        if !self.pose_source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::POSE_TYPE,
-                &self.pose_source,
-                self.pose_variant,
-            ));
-        }
     }
 }
 

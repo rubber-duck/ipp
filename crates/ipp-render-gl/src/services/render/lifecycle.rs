@@ -64,7 +64,9 @@ impl<D: RenderDevice> RenderService<D> {
             canvas_boxes: Vec::new(),
             projection_offsets: Default::default(),
             projected_scratch: Default::default(),
-            glyph_atlas: super::retained::glyph_atlas::GlyphAtlas::new(device.clone()),
+            glyph_atlas: super::retained::glyph_atlas::GlyphAtlas::new(
+                super::retained::glyph_atlas::GlGlyphPages(device.clone()),
+            ),
             glyph_batch_cache: BTreeMap::new(),
             font_curve_demand: BTreeMap::new(),
             glyph_frame: Default::default(),

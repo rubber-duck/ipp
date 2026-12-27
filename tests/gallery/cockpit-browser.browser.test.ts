@@ -21,13 +21,10 @@ test("cockpit HTML forms and history receive real Surface input at 2x display sc
     context.signal,
     async (env) => {
       env.page.setDefaultTimeout(90_000);
-      // Load the large cockpit textures with less software-rendering contention.
-      // All interaction and pixel assertions use the full viewport below.
-      await env.page.setViewportSize({ width: 320, height: 240 });
+      await env.page.setViewportSize({ width: 800, height: 600 });
       const app = await openApplication(env, {
         entryPath: "/target/gallery-site/index.html#cockpit",
       });
-      await env.page.setViewportSize({ width: 800, height: 600 });
       await env.page.waitForFunction(
         () =>
           window.ippDemoCanvas?.viewport?.width ===

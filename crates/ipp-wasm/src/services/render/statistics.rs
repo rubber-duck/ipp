@@ -18,6 +18,16 @@
 #[cfg(feature = "render")]
 use ipp_render_gl::RenderStatistics;
 
+pub(crate) const GLYPH_MISSES: usize = 10;
+pub(crate) const GLYPH_POPULATES: usize = 11;
+pub(crate) const GLYPH_POPULATION_FAILURES: usize = 12;
+pub(crate) const GLYPH_PAGE_RETIREMENTS: usize = 13;
+pub(crate) const GLYPH_PAGES: usize = 14;
+pub(crate) const GLYPH_RESIDENT_BYTES: usize = 15;
+pub(crate) const TOTAL_GLYPH_MISSES: usize = 18;
+pub(crate) const TOTAL_GLYPH_POPULATES: usize = 19;
+pub(crate) const TOTAL_GLYPH_POPULATION_FAILURES: usize = 20;
+pub(crate) const TOTAL_GLYPH_PAGE_RETIREMENTS: usize = 21;
 pub(crate) const FLAGS: usize = 0;
 pub(crate) const GUI_LAYOUT_REFLOWS: usize = 36;
 pub(crate) const GUI_TEXT_MEASUREMENTS: usize = 37;
@@ -38,18 +48,8 @@ mod gl_words {
     pub(super) const GUI_REBUILDS: usize = 7;
     pub(super) const GUI_ALLOCATIONS: usize = 8;
     pub(super) const GUI_RESIDENT_BYTES: usize = 9;
-    pub(super) const GLYPH_MISSES: usize = 10;
-    pub(super) const GLYPH_POPULATES: usize = 11;
-    pub(super) const GLYPH_POPULATION_FAILURES: usize = 12;
-    pub(super) const GLYPH_PAGE_RETIREMENTS: usize = 13;
-    pub(super) const GLYPH_PAGES: usize = 14;
-    pub(super) const GLYPH_RESIDENT_BYTES: usize = 15;
     pub(super) const TOTAL_GUI_REBUILDS: usize = 16;
     pub(super) const TOTAL_GUI_ALLOCATIONS: usize = 17;
-    pub(super) const TOTAL_GLYPH_MISSES: usize = 18;
-    pub(super) const TOTAL_GLYPH_POPULATES: usize = 19;
-    pub(super) const TOTAL_GLYPH_POPULATION_FAILURES: usize = 20;
-    pub(super) const TOTAL_GLYPH_PAGE_RETIREMENTS: usize = 21;
     pub(super) const ANALYTIC_GLYPH_RESIDENT_BYTES: usize = 22;
     pub(super) const SURFACE_CACHE_REPAINTS: usize = 23;
     pub(super) const SURFACE_CACHE_REUSES: usize = 24;
@@ -169,6 +169,30 @@ impl RenderStatisticsRecord {
         }
 
         self.with_layout()
+    }
+
+    #[cfg(feature = "webgpu")]
+    pub(super) fn record_glyphs(&mut self, frame: &ipp_render_webgpu::FrameSummary) {
+        let stats = frame.glyphs;
+        self.words[GLYPH_PAGES] = stats.pages;
+        self.words[GLYPH_RESIDENT_BYTES] = stats.bytes as u32;
+        for (field, total, count) in [
+            (GLYPH_MISSES, TOTAL_GLYPH_MISSES, stats.misses),
+            (GLYPH_POPULATES, TOTAL_GLYPH_POPULATES, stats.populates),
+            (
+                GLYPH_POPULATION_FAILURES,
+                TOTAL_GLYPH_POPULATION_FAILURES,
+                stats.failures,
+            ),
+            (
+                GLYPH_PAGE_RETIREMENTS,
+                TOTAL_GLYPH_PAGE_RETIREMENTS,
+                stats.retired,
+            ),
+        ] {
+            self.words[field] = count;
+            self.words[total] = self.words[total].saturating_add(count);
+        }
     }
 
     pub(super) fn with_layout(&mut self) -> &[u32; RECORD_WORDS] {

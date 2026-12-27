@@ -6,28 +6,38 @@ import type { RenderStatisticsSnapshot } from "@ipp/client/diagnostics";
 
 type Application = Awaited<ReturnType<typeof openApplication>>;
 
-function dashboardDifference(before: RgbaImage, after: RgbaImage) {
+/** The shell is composited independently from the projected scene. Check its
+ * detailed text and icon edges within the scene picker, outside the carousel. */
+function pickerDifference(
+  before: RgbaImage,
+  after: RgbaImage,
+  bounds: Record<string, number>,
+) {
   assert.equal(after.width, before.width);
   assert.equal(after.height, before.height);
   let change = 0,
     detail = 0,
     samples = 0;
-  // Lower console is behind the carousel and clear of the floating screens.
-  for (let y = Math.floor(before.height * 0.92); y < before.height - 1; y++)
-    for (let x = 1; x < before.width - 1; x++)
+  for (
+    let y = Math.ceil(bounds.y! * 2);
+    y < (bounds.y! + bounds.height!) * 2;
+    y++
+  )
+    for (
+      let x = Math.ceil(bounds.x! * 2);
+      x < (bounds.x! + bounds.width!) * 2;
+      x++
+    )
       for (let c = 0; c < 3; c++) {
         const i = (y * before.width + x) * 4 + c;
         change += Math.abs(before.pixels[i]! - after.pixels[i]!);
         detail += Math.abs(before.pixels[i]! - before.pixels[i - 4]!);
         samples++;
       }
-  assert.ok(
-    detail / samples > 0.1,
-    "dashboard reference contains visible detail",
-  );
+  assert.ok(detail / samples > 0.1, "Scene picker contains visible detail");
   assert.ok(
     change / samples < 2,
-    `scene detail changed by ${change / samples} while scrolling`,
+    `Picker changed by ${change / samples} while scrolling`,
   );
   return { difference: change / samples, detail: detail / samples };
 }
@@ -73,11 +83,6 @@ export async function exerciseSurfaceQuality(
 ) {
   await app.navigate("cockpit");
   assert.equal((await app.state()).options.surfaceCaching, "off");
-  await app.call("options", {
-    lightsPlaying: false,
-    atmospherePlaying: false,
-    scanning: false,
-  });
   const stopped = () =>
     app.waitFor(
       (state) =>
@@ -227,7 +232,7 @@ export async function exerciseSurfaceQuality(
       await stopped();
       await app.capture(`scene-quality-${surface}-${mode}-${cap}`);
       const after = await app.call<RgbaImage>("image");
-      const pixels = dashboardDifference(before, after);
+      const pixels = pickerDifference(before, after, picker.bounds);
       const statistics =
         await app.call<RenderStatisticsSnapshot>("renderStatistics");
       await record("scene-quality", {

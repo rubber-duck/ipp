@@ -176,39 +176,5 @@ export async function exerciseNativeGalleryScene(
     await driver.call("reload", [], signal);
     await verify();
     visible(await capture("reloaded"));
-  } else if (scene === "platformer") {
-    await action("setMode", "run");
-    await action("reverse");
-    await action("playback", false);
-    const verify = async () => {
-      const current = await inspect(driver, signal);
-      assert.equal(current.options.mode, "run");
-      assert.equal(current.options.direction, -1);
-      assert.equal(current.options.playing, false);
-      const controllers = current.state.controllers ?? [];
-      assert.equal(
-        controllers.length,
-        4,
-        "route, pose origin, gait and facing are real mounted controllers",
-      );
-      assert.ok(controllers.every(({ state }) => state === "paused"));
-      assert.ok(
-        controllers.some(({ description }) => (description.speed ?? 1) < 0),
-        "reverse changes acknowledged route playback",
-      );
-      assert.ok(
-        current.state.resources.some(
-          ({ source, status }) =>
-            source.startsWith("https://platformer.ipp.invalid/") &&
-            status === "loaded",
-        ),
-        "the saved scene loads its authored resources through the native adapter",
-      );
-    };
-    await verify();
-    visible(await capture("run-reversed-paused"));
-    await driver.call("reload", [], signal);
-    await verify();
-    visible(await capture("reloaded"));
   }
 }

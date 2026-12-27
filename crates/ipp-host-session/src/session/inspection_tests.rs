@@ -65,15 +65,18 @@ fn property(entity: EntityId, name: String) -> Command {
 }
 
 fn entities(host: &mut Host<Platform>) -> ResponseBody {
-    host.session_mut(1).unwrap().inspection_page(
-        InspectionQuery {
-            collection: 1,
-            ..Default::default()
-        },
-        1,
-        0,
-        0.0,
-    )
+    host.session_mut(1)
+        .unwrap()
+        .inspection_page(
+            InspectionQuery {
+                collection: 1,
+                ..Default::default()
+            },
+            1,
+            0,
+            0.0,
+        )
+        .0
 }
 
 #[test]
@@ -144,6 +147,96 @@ fn oversized_entity_record_is_an_explicit_error_not_a_truncation() {
 }
 
 #[test]
+fn measured_pages_fit_the_final_wire_size_and_resume_after_the_last_record() {
+    let mut host = Host::<Platform>::new().unwrap();
+    let world = host
+        .runtime
+        .create_world(Default::default(), crate::test_support::TEST_RENDER_SYSTEMS)
+        .unwrap();
+    host.sessions
+        .insert(1, WorldSession::new(1, world, true, false));
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let entity = apply(
+            &mut host,
+            world,
+            vec![
+                Command::Create {
+                    alias: 1,
+                    metadata: Default::default(),
+                    adopt: false,
+                },
+                Command::insert_value(
+                    EntityRef::Alias(1),
+                    ComponentValue::CustomMaterial(CustomMaterial::default()),
+                ),
+            ],
+        )[0]
+        .1;
+        ids.push(entity);
+        // Each record fits alone but both together exceed one message.
+        apply(
+            &mut host,
+            world,
+            (0..LARGE_PROPERTIES / 2)
+                .map(|i| property(entity, large(i)))
+                .collect(),
+        );
+    }
+
+    for (collection, limit) in [(1, 256), (5, 1)] {
+        let mut after = 0;
+        for &id in &ids {
+            let (body, size) = host.session_mut(1).unwrap().inspection_page(
+                InspectionQuery {
+                    collection,
+                    limit,
+                    after,
+                    ..Default::default()
+                },
+                1,
+                5,
+                0.0,
+            );
+            match &body {
+                ResponseBody::Inspect {
+                    entities,
+                    next,
+                    ..
+                } => {
+                    assert_eq!(entities.len(), 1);
+                    assert_eq!(entities[0].id, id);
+                    after = *next;
+                }
+                ResponseBody::EntityTree {
+                    nodes,
+                    next,
+                    ..
+                } => {
+                    assert_eq!(nodes.len(), 1);
+                    assert_eq!(nodes[0].id, id);
+                    after = *next;
+                }
+                _ => panic!("missing inspection page"),
+            }
+            let response = ipp_protocol::world::Response {
+                session: 1,
+                request_id: u64::MAX,
+                tick: 5,
+                body,
+            };
+            assert_eq!(
+                size.unwrap(),
+                ipp_protocol::world::encode_response(&response)
+                    .unwrap()
+                    .len()
+            );
+        }
+        assert_eq!(after, 0);
+    }
+}
+
+#[test]
 fn canvas_collection_reports_the_committed_state_and_the_last_evaluated_extent() {
     let mut host = Host::<Platform>::new().unwrap();
     let state = ipp_core::CanvasState {
@@ -166,15 +259,19 @@ fn canvas_collection_reports_the_committed_state_and_the_last_evaluated_extent()
         let ResponseBody::Inspect {
             canvas,
             ..
-        } = host.session_mut(1).unwrap().inspection_page(
-            InspectionQuery {
-                collection: 8,
-                ..Default::default()
-            },
-            1,
-            0,
-            0.0,
-        )
+        } = host
+            .session_mut(1)
+            .unwrap()
+            .inspection_page(
+                InspectionQuery {
+                    collection: 8,
+                    ..Default::default()
+                },
+                1,
+                0,
+                0.0,
+            )
+            .0
         else {
             panic!("Canvas inspection page");
         };

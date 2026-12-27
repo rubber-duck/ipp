@@ -1,7 +1,6 @@
 import { readBulkReference } from "./bulk-reads.js";
 import type { Client } from "./client.js";
 import { HostClientBase } from "./host-client.js";
-import type { WorldCapacityHintsPatch } from "./host-protocol.js";
 import type { WorldReference } from "./types.js";
 import { readWorldReference } from "./references.js";
 
@@ -13,7 +12,6 @@ export interface WorldTransferOptions {
 
 export interface WorldLoadOptions extends WorldTransferOptions {
   symbolicId?: string;
-  capacityHints?: WorldCapacityHintsPatch;
   /** Evaluated after inspecting this exact upload, before any World is created. */
   worldNames?:
     | ReadonlyMap<number, string>
@@ -192,7 +190,6 @@ export abstract class WorldPersistenceHostClient<
           writer.u8(options.symbolicId === undefined ? 0 : 1);
           if (options.symbolicId !== undefined)
             writer.string(options.symbolicId);
-          writer.hints(options.capacityHints);
         },
       );
       this.expect(result, this.hostTag("HOST_RESPONSE_WORLD_GRAPH_LOADED"));

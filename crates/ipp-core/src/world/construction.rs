@@ -1,14 +1,14 @@
 //! World construction from selected System factories, scoped context creation
 //! and teardown in reverse schedule order.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 use crate::components::registry;
 use crate::world::context::SystemInstanceAccess;
 use crate::world::ingress::WorldLimits;
 use crate::world::systems;
 use crate::world::{World, WorldContext, WorldEntityState, WorldSimulationState};
-use crate::{ErrorReason, WorldCapacityHints, WorldMetadata};
+use crate::{ErrorReason, WorldMetadata};
 
 pub(crate) struct WorldConstructionIdentity {
     pub(crate) id: crate::WorldId,
@@ -66,6 +66,7 @@ impl World {
         WorldContext {
             world: &mut self.data,
             instances: SystemInstanceAccess {
+                operations: &self.schedule.operations,
                 before: &mut self.schedule.instances,
                 current: None,
                 after: &mut [],
@@ -85,7 +86,6 @@ impl World {
     pub(crate) fn construct(
         identity: WorldConstructionIdentity,
         limits: WorldLimits,
-        hints: WorldCapacityHints,
         factories: &systems::SystemFactories,
         assets: &mut crate::services::asset_management::service::AssetManagementService,
         io: &mut crate::services::io::IoService,
@@ -97,34 +97,11 @@ impl World {
         data.id = id;
         data.manifest =
             systems::WorldManifest::resolve(factories).map_err(WorldConstructionError::Systems)?;
-        let defaults = WorldCapacityHints {
-            systems: factories
-                .ordered
-                .iter()
-                .map(|registration| {
-                    (
-                        registration.id.0.to_owned(),
-                        registration.factory.capacity_hints(),
-                    )
-                })
-                .collect(),
-            ..WorldCapacityHints::default()
-        };
-        data.capacity_hints = hints
-            .resolve(&defaults)
-            .map_err(WorldConstructionError::Limits)?;
-        data.state
-            .allocator
-            .reserve(data.capacity_hints.entities)
-            .map_err(WorldConstructionError::Limits)?;
         let mut instances = Vec::with_capacity(factories.ordered.len());
         for registration in &factories.ordered {
             let mut context = systems::SystemInitContext {
-                identity: data.identity,
-                dependent: instances.len(),
                 declared_dependencies: &registration.predecessors,
                 instances: &instances,
-                capacity_hints: &data.capacity_hints.systems[registration.id.0],
                 world: systems::SystemWorldView {
                     world: &data,
                     authored: &data.state,
@@ -133,15 +110,7 @@ impl World {
                 io,
                 data: data_service,
             };
-            let created = registration
-                .factory
-                .create(&mut context)
-                .and_then(|mut system| {
-                    system
-                        .reserve_capacity(context.capacity_hints)
-                        .map_err(|error| systems::SystemInitError::Message(error.to_string()))?;
-                    Ok(system)
-                });
+            let created = registration.factory.create(&mut context);
             match created {
                 Ok(system) => instances.push(systems::SystemInstance {
                     id: registration.id,
@@ -158,17 +127,7 @@ impl World {
                 }
             }
         }
-        if let Err(error) = systems::validate_authoring_instances(&instances) {
-            let system = match &error {
-                systems::SystemInitError::AuthoringSystemType(id) => *id,
-                _ => unreachable!(),
-            };
-            teardown_instances(&data, &mut instances, assets, io, data_service);
-            return Err(WorldConstructionError::Initialization {
-                system,
-                error,
-            });
-        }
+
         #[cfg(feature = "instrumentation")]
         {
             data.profile_context = crate::profiling::register_world(
@@ -187,9 +146,7 @@ impl World {
         }
         Ok(Self {
             data,
-            schedule: systems::SystemSchedule {
-                instances,
-            },
+            schedule: systems::SystemSchedule::new(instances),
         })
     }
 
@@ -224,16 +181,12 @@ impl World {
             profile_context: 0,
             updating: false,
             prepared_frame: false,
-            accepting_removals: false,
             restoring: false,
             fault: None,
-            deferred_removals: Vec::new(),
-            deferred_removal_members: BTreeSet::new(),
             identity: next_system_world_identity()?,
             id: crate::WorldId(0),
             metadata: WorldMetadata::default(),
             limits,
-            capacity_hints: WorldCapacityHints::default(),
             manifest: systems::WorldManifest::default(),
             state: WorldEntityState::default(),
             components: registry::ComponentStorage::default(),
@@ -272,8 +225,6 @@ fn teardown_instances(
                     world,
                     authored: &world.state,
                 },
-                identity: world.identity,
-                dependent: instances.len(),
                 instances,
                 assets,
                 io,

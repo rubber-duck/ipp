@@ -13,7 +13,7 @@ From the repository root, prepare the gallery assets and benchmark driver with t
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 rustup target add aarch64-apple-ios
-python3 tools/ipp.py build typescript font-assets gallery-assets demos-drawings gallery-platformer-native-assets demos-cockpit-native-assets
+python3 tools/ipp.py build typescript font-assets gallery-assets
 cmake -S examples/ios-gallery -B target/ios-gallery/device -G Xcode \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -29,13 +29,13 @@ For compile-only verification, configure with `-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN
 
 ## Measure
 
-Keep the app in the foreground. The Mac reads the contract exported by the running device and generates its client. Platformer and Cockpit are imported and serialized through that Host before sampling starts. Content-addressed meshes, textures, fonts and animation assets are bundled for local reads.
+Keep the app in the foreground. The Mac reads the contract exported by the running device and generates its client. The app reads the bundled gallery meshes, textures, fonts and animation assets locally.
 
 ```sh
 node tools/performance/ios-gallery.mjs --device "$DEVICE" --bundle-id "$BUNDLE_ID"
 ```
 
-The runner measures all six scenes plus streaming Charts, with three alternating-order repetitions. Use `--cases shapes,particles,cockpit`, `--frames N`, or `--repetitions N` to narrow a run. It records asset readiness, failed draws, an image check across the center of the completed frame and the raw captures. Ordinary timing counts submitted presentation sequences per elapsed second. Request intervals include USB and client scheduling. A presented screen frame may also be limited by drawable availability.
+The runner measures all seven scenes plus streaming Charts, with three alternating-order repetitions. Use `--cases shapes,particles,cockpit`, `--frames N`, or `--repetitions N` to narrow a run. It records asset readiness, failed draws, an image check across the center of the completed frame and the raw captures. Ordinary timing counts submitted presentation sequences per elapsed second. Request intervals include USB and client scheduling. A presented screen frame may also be limited by drawable availability.
 
 For separate Metal command-buffer timings configure a second build directory with `-DIPP_INSTRUMENTATION=ON`, then build, install, launch, and run the same driver again. The report records timing availability, valid sample count, dropped records, median and p95 in milliseconds. Profiling waits for GPU completion and changes throughput. Results and images are written under `target/performance/ios-gallery/`.
 

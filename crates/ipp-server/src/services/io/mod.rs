@@ -18,6 +18,7 @@ mod http;
 mod http_transport;
 #[cfg(target_os = "linux")]
 mod mapped_input;
+mod native_provider;
 mod stream_input;
 
 pub use file_output::NativeFileIoWriter;
@@ -25,3 +26,4 @@ pub use file_system::FileSystemIoSource;
 pub use http::HttpIoSource;
 #[cfg(target_os = "linux")]
 pub use mapped_input::SealedMappedIoSource;
+pub use native_provider::NativeResourceProvider;

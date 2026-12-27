@@ -9,11 +9,9 @@ import type { RgbaImage } from "../../../tools/shared-host/images.js";
 import {
   assertCylinder,
   assertFlat,
-  COCKPIT_ANCHORS,
   type CockpitViewport,
 } from "../cockpit-oracle.js";
 import { assertFrameRateData } from "./frame-rate.js";
-import { exerciseCockpitLights } from "./cockpit-lights.js";
 
 export interface CockpitState {
   readonly options: Readonly<Record<string, unknown>>;
@@ -48,12 +46,6 @@ export interface CockpitDriver {
   tracking(): Promise<CockpitTrackingEvidence>;
   history(): Promise<DatasetPage>;
   contentHeight(panel: number, height: number | null): Promise<void>;
-  text(
-    panel: number,
-    id: string,
-    value: string,
-    submit?: boolean,
-  ): Promise<void>;
   state(): Promise<CockpitState>;
   options(patch: Readonly<Record<string, unknown>>): Promise<void>;
   drag(
@@ -85,14 +77,6 @@ function fields(state: Inspection, id: string, component: number) {
   return result.fields;
 }
 
-function phase(state: CockpitState) {
-  const value = entity(state.scene, "cockpit-planet").components.find(
-    (component) => component.component === state.componentIds.CustomMaterial,
-  )?.properties?.phase;
-  assert.equal(value?.kind, "f32");
-  return value!.value;
-}
-
 function visible(frame: RgbaImage) {
   let blueInk = 0;
   let light = 0;
@@ -111,15 +95,9 @@ function visible(frame: RgbaImage) {
     fallbackRed < 256,
     "custom material programs render without solid-red fallback",
   );
-  assert.ok(
-    blueInk > 500,
-    "completed frame contains instrument and telemetry ink",
-  );
+  assert.ok(blueInk > 500, "completed frame contains panel controls");
   assert.ok(light > 500, "completed frame contains readable bright controls");
-  assert.ok(
-    dark > 500,
-    "completed frame retains the dark cockpit and space backdrop",
-  );
+  assert.ok(dark > 500, "completed frame retains dark panel contrast");
 }
 
 function difference(
@@ -146,98 +124,6 @@ function difference(
     changed > 150,
     `${label} changes visible completed pixels (${changed})`,
   );
-}
-
-function exteriorDifference(
-  first: RgbaImage,
-  second: RgbaImage,
-  category: string,
-) {
-  let windowChanges = 0;
-  let foregroundChanges = 0;
-  const starPixels = new Set<number>();
-  for (let y = 0; y < first.height; y++)
-    for (let x = 0; x < first.width; x++) {
-      const index = (y * first.width + x) * 4;
-      const delta = [0, 1, 2].reduce(
-        (sum, channel) =>
-          sum +
-          Math.abs(
-            first.pixels[index + channel]! - second.pixels[index + channel]!,
-          ),
-        0,
-      );
-      if (delta <= 24) continue;
-      if (
-        category === "stars" &&
-        Math.max(
-          first.pixels[index]!,
-          first.pixels[index + 1]!,
-          first.pixels[index + 2]!,
-        ) < 8
-      )
-        starPixels.add(y * first.width + x);
-      if (
-        y < first.height * 0.62 &&
-        x > first.width * 0.05 &&
-        x < first.width * 0.95
-      )
-        windowChanges++;
-      // The fixed-size console no longer covers the entire lower viewport.
-      // Its central dial deck is opaque; space beside its ends can show stars.
-      if (
-        y > first.height * 0.85 &&
-        y < first.height * 0.95 &&
-        x > first.width * 0.3 &&
-        x < first.width * 0.7
-      )
-        foregroundChanges++;
-    }
-  assert.ok(
-    windowChanges > (category === "stars" ? 40 : 150),
-    `${category} changes visible window pixels (${windowChanges})`,
-  );
-  assert.ok(
-    foregroundChanges < 100,
-    `${category} preserves cockpit pixels (${foregroundChanges})`,
-  );
-  if (category === "stars") {
-    // Isolate stars against empty space, excluding GUI text and the planet.
-    // Connected bright regions must remain compact at different output sizes.
-    const areas: number[] = [];
-    while (starPixels.size) {
-      const queue = [starPixels.values().next().value!];
-      starPixels.delete(queue[0]!);
-      let area = 0;
-      while (queue.length) {
-        const pixel = queue.pop()!;
-        area++;
-        const x = pixel % first.width;
-        const y = Math.floor(pixel / first.width);
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dx = -1; dx <= 1; dx++) {
-            const nextX = x + dx;
-            const nextY = y + dy;
-            if (
-              nextX < 0 ||
-              nextX >= first.width ||
-              nextY < 0 ||
-              nextY >= first.height
-            )
-              continue;
-            const next = nextY * first.width + nextX;
-            if (starPixels.delete(next)) queue.push(next);
-          }
-      }
-      areas.push(area);
-    }
-    assert.ok(areas.length >= 3, `visible distant stars (${areas.length})`);
-    const maximum = Math.max(...areas);
-    assert.ok(
-      maximum < Math.max(24, 32 * (first.width / 1600) ** 2),
-      `stars remain compact points rather than soft blobs (${maximum} pixels)`,
-    );
-  }
 }
 
 export async function exerciseCockpitTracking(driver: CockpitDriver) {
@@ -279,7 +165,7 @@ export async function exerciseCockpitTracking(driver: CockpitDriver) {
   return evidence;
 }
 
-export type CockpitPart = "carousel" | "presentation" | "exterior" | "forms";
+export type CockpitPart = "carousel" | "presentation" | "forms";
 
 /** Measure evaluated leaves; layout-only containers need no CanvasBounds. */
 function box(state: CockpitState, panel: number, id: string) {
@@ -298,39 +184,19 @@ function box(state: CockpitState, panel: number, id: string) {
   return bounds;
 }
 
-function assertForms(state: CockpitState, tab: "scene" | "gui") {
-  const pairs =
-    tab === "scene"
-      ? [
-          ["cockpit-illumination/label", "cockpit-illumination/slider"],
-          ["cockpit-atmosphere/label", "cockpit-atmosphere/slider"],
-          ["cockpit-gain/label", "cockpit-gain/slider"],
-          ["cockpit-route-range/label", "cockpit-route-range/field"],
-          ["cockpit-charge/label", "cockpit-charge/slider"],
-        ]
-      : [
-          ["cockpit-opacity/label", "cockpit-opacity/slider"],
-          ["cockpit-projection/label", "cockpit-projection/slider"],
-        ];
-  const ids =
-    tab === "scene"
-      ? [
-          "cockpit-illumination/slider",
-          "cockpit-lights-playing",
-          "cockpit-gain/slider",
-          "cockpit-route-range/field",
-          "cockpit-autopilot",
-          "cockpit-flight-mode/cruise/mark",
-          "cockpit-pulse",
-        ]
-      : [
-          "cockpit-skin",
-          "cockpit-font",
-          "cockpit-opacity/slider",
-          "cockpit-surface/flat",
-          "cockpit-projection/slider",
-          "cockpit-previous",
-        ];
+function assertForms(state: CockpitState) {
+  const pairs = [
+    ["cockpit-opacity/label", "cockpit-opacity/slider"],
+    ["cockpit-projection/label", "cockpit-projection/slider"],
+  ];
+  const ids = [
+    "cockpit-skin",
+    "cockpit-font",
+    "cockpit-opacity/slider",
+    "cockpit-surface/flat",
+    "cockpit-projection/slider",
+    "cockpit-previous",
+  ];
   const viewport = box(state, 0, "cockpit-content-0");
   for (const [caption, control] of pairs) {
     const label = box(state, 0, caption!);
@@ -355,24 +221,6 @@ function assertForms(state: CockpitState, tab: "scene" | "gui") {
       return [id, { width: measured.width, height: measured.height }];
     }),
   );
-  if (tab === "scene") {
-    const numeric = box(state, 0, "cockpit-route-range/field");
-    assert.ok(
-      numeric.width >= 3 * numeric.height &&
-        numeric.width <= 6 * numeric.height,
-      "numeric entry fits its digits and step buttons",
-    );
-    const mark = box(state, 0, "cockpit-flight-mode/cruise/mark");
-    assert.ok(
-      mark.width <= 30 && mark.height <= 30,
-      "radio target stays compact beside its label",
-    );
-    const autopilot = box(state, 0, "cockpit-autopilot");
-    assert.ok(
-      autopilot.width > autopilot.height * 3,
-      "checkbox caption and compact marker share one control",
-    );
-  }
   return dimensions;
 }
 
@@ -401,7 +249,6 @@ async function exerciseForms(driver: CockpitDriver) {
   };
   const evidence: {
     skin: string;
-    tab: string;
     dimensions: ReturnType<typeof assertForms>;
   }[] = [];
   const worlds = (await driver.state()).panelWorlds;
@@ -433,52 +280,13 @@ async function exerciseForms(driver: CockpitDriver) {
         );
     await driver.options({
       carousel: 0,
-      lightsPlaying: false,
-      atmospherePlaying: false,
     });
     await driver.advance(0.3);
-    await driver.press(0, "cockpit-control-tab/scene");
-    const scene = await driver.state();
-    evidence.push({
-      skin,
-      tab: "scene",
-      dimensions: assertForms(scene, "scene"),
-    });
-    const autopilot = Boolean(scene.options.autopilot);
-    await driver.press(0, "cockpit-autopilot");
-    await until(
-      (state) => state.options.autopilot === !autopilot,
-      "physical checkbox updates scene state",
-    );
-    await driver.press(0, "cockpit-gain/slider", 0.25);
-    await until(
-      (state) => Number(state.options.gain) < 0.5,
-      "physical signal slider updates the dashboard input",
-    );
-    await driver.text(0, "cockpit-route-range/field", "2.4", true);
-    await until(
-      (state) => Math.abs(Number(state.options.range) - 2.4) < 0.001,
-      "numeric entry commits through native editing",
-    );
-    visible(await driver.capture(`cockpit-forms-${skin}-scene`));
-    await driver.press(0, "cockpit-control-tab/gui");
-    const gui = await until(
-      (state) =>
-        state.panels[0]!.entities.some(
-          (entity) => entity.metadata.symbolicId === "cockpit-skin",
-        ),
-      "GUI tab mounts display controls",
-    );
-    assert.equal(
-      fields(
-        gui.panels[0]!,
-        "cockpit-control-tab/gui",
-        gui.componentIds.GuiButton!,
-      ).selected,
-      true,
-      "GUI tab owns native selection",
-    );
-    evidence.push({ skin, tab: "gui", dimensions: assertForms(gui, "gui") });
+    // The first inspection can see mounted controls before the scroll
+    // viewport settles. Observe a completed presentation before measuring.
+    await driver.advance(0);
+    const gui = await driver.state();
+    evidence.push({ skin, dimensions: assertForms(gui) });
     const selectedFont = "noto-sans";
     const originalFont = fields(
       gui.panels[0]!,
@@ -492,8 +300,8 @@ async function exerciseForms(driver: CockpitDriver) {
       "cockpit font dropdown updates application settings",
     );
     assert.equal(
-      entity(fontState.panels[0]!, "cockpit-control-tab/gui").id,
-      entity(gui.panels[0]!, "cockpit-control-tab/gui").id,
+      entity(fontState.panels[0]!, "cockpit-font").id,
+      entity(gui.panels[0]!, "cockpit-font").id,
       "font changes preserve mounted controls",
     );
     assert.notEqual(
@@ -572,24 +380,19 @@ async function exerciseForms(driver: CockpitDriver) {
     assert.deepEqual(
       (await driver.state()).panelWorlds,
       worlds,
-      "tabs and edits retain all six Canvas Worlds",
+      "display edits retain all four Canvas Worlds",
     );
     await driver.options({ carousel: 0 });
     await driver.advance(0.3);
-    await driver.press(0, "cockpit-control-tab/scene");
   }
-  for (const tab of ["scene", "gui"]) {
-    const first = evidence.find(
-      (value) => value.skin === "glass" && value.tab === tab,
-    )!;
-    const second = evidence.find(
-      (value) => value.skin === "cybertron" && value.tab === tab,
-    )!;
+  {
+    const [first, second] = evidence;
+    assert.ok(first && second);
     for (const [id, dimensions] of Object.entries(first.dimensions))
       for (const axis of ["width", "height"] as const)
         assert.ok(
           Math.abs(dimensions[axis] - second.dimensions[id]![axis]) < 0.1,
-          `${id} keeps evaluated ${axis} across skins`,
+          `${id} keeps evaluated ${axis} across skins (glass ${dimensions[axis]}, cybertron ${second.dimensions[id]![axis]})`,
         );
   }
   return { forms: evidence };
@@ -613,7 +416,7 @@ export async function exerciseCockpit(
   };
   const initial = await driver.state();
   assert.equal(initial.navigation, "yaw");
-  assert.equal(initial.panels.length, 6);
+  assert.equal(initial.panels.length, 4);
   assert.ok(
     initial.panels.every((panel) =>
       panel.resources.every((resource) => resource.status === "loaded"),
@@ -621,7 +424,7 @@ export async function exerciseCockpit(
   );
   const camera = fields(
     initial.scene,
-    "cockpit-camera",
+    "gallery-camera",
     initial.componentIds.Transform!,
   );
   assert.equal(
@@ -638,7 +441,7 @@ export async function exerciseCockpit(
   assert.deepEqual(
     fields(
       (await driver.state()).scene,
-      "cockpit-camera",
+      "gallery-camera",
       initial.componentIds.Transform!,
     ),
     camera,
@@ -649,7 +452,7 @@ export async function exerciseCockpit(
       .filter(
         (value) =>
           (index !== 0 ||
-            /cockpit-(grip|control-tab)/.test(
+            /cockpit-(grip|opacity|projection)/.test(
               value.metadata.symbolicId ?? "",
             )) &&
           value.components.some(
@@ -661,17 +464,6 @@ export async function exerciseCockpit(
   );
   const glass = await driver.capture("cockpit-glass");
   visible(glass);
-  for (let panel = 4; panel < 6; panel++) {
-    assert.ok(
-      !initial.panels[panel]!.entities.some((entry) =>
-        entry.components.some(
-          (component) =>
-            component.component === initial.componentIds.GuiBehavior,
-        ),
-      ),
-      "integrated dashboards contain only animated instrument paint",
-    );
-  }
   if (part === "carousel") {
     const tracking = await exerciseCockpitTracking(driver);
     await Promise.all(
@@ -704,7 +496,7 @@ export async function exerciseCockpit(
     assert.equal(
       near.options.projection,
       8.8,
-      "too-near requests clamp before the dashboard",
+      "too-near requests clamp at the minimum radius",
     );
     assertCylinder(near.scene, near.componentIds, 8.8);
     await driver.action("projection", Number(initial.options.projection) + 1);
@@ -739,7 +531,7 @@ export async function exerciseCockpit(
     await driver.options({ carousel: 0 });
     await driver.advance(0.3);
     const widgetPosition = Number((await driver.state()).options.carousel);
-    await driver.drag(0, "cockpit-gain/slider", 0.08);
+    await driver.drag(0, "cockpit-opacity/slider", 0.08);
     assert.equal(
       (await driver.state()).options.carousel,
       widgetPosition,
@@ -765,7 +557,7 @@ export async function exerciseCockpit(
       visible(await driver.capture(`cockpit-front-${skin}`));
     }
     const retained = await driver.state();
-    for (let index = 0; index < 5; index++)
+    for (let index = 0; index < identities.length; index++)
       for (const [name, id] of identities[index]!)
         assert.equal(entity(retained.panels[index]!, String(name)).id, id);
     return {
@@ -775,76 +567,11 @@ export async function exerciseCockpit(
       worlds: (await driver.state()).panelWorlds.length,
     };
   }
-  if (part === "exterior") {
-    const motion = await exerciseCockpitLights(driver);
-    await driver.action("scan", false);
-    await driver.action("atmospherePlayback", false);
-    await driver.action("skin", "glass");
-    await driver.options({ carousel: 0 });
-    await driver.advance(0.3);
-    await driver.press(0, "cockpit-lights-playing");
-    await option("lightsPlaying", false);
-    const lamps = await driver.capture("cockpit-light-controls");
-    await driver.press(0, "cockpit-illumination/slider", 0.2);
-    const dimmed = await driver.state();
-    assert.ok(Number(dimmed.options.illumination) < 0.6);
-    const darkLamps = await driver.capture("cockpit-lights-dimmed");
-    difference(lamps, darkLamps, "dashboard emission mask intensity", 0.7);
-    await driver.action("illumination", 1);
-    await driver.action("cities", 0);
-    await driver.action("stars", 0);
-    await driver.action("atmosphere", 0);
-    await driver.advance(0.3);
-    const exteriorOff = await driver.capture("cockpit-exterior-off");
-    for (const [name, property] of [
-      ["cities", "cityGain"],
-      ["atmosphere", "intensity"],
-      ["stars", "starGain"],
-    ] as const) {
-      await driver.action(name, 1);
-      const category = await driver.capture(`cockpit-exterior-${name}`);
-      const observed = await driver.state();
-      const value = entity(observed.scene, "cockpit-planet").components.find(
-        (component) =>
-          component.component === observed.componentIds.CustomMaterial,
-      )?.properties?.[property];
-      assert.deepEqual(value, { kind: "f32", value: 1 });
-      exteriorDifference(exteriorOff, category, name);
-      await driver.action(name, 0);
-    }
-    await driver.action("cities", 1);
-    await driver.action("stars", 1);
-    await driver.action("atmosphere", 1);
-    await driver.action("lightsPlayback", true);
-    await driver.action("atmospherePlayback", true);
-    const resumed = phase(await driver.state());
-    await driver.advance(0.12);
-    assert.notEqual(phase(await driver.state()), resumed);
-    visible(await driver.capture("cockpit-restored"));
-    return { worlds: (await driver.state()).panelWorlds.length, motion };
-  }
-  await driver.options({ carousel: 0, charge: 0.7 });
-  await driver.advance(0.3);
-  await driver.press(0, "cockpit-pulse");
-  await option("pulse", 1);
-  await driver.action("scan", false);
-  await option("scanning", false);
-  await driver.options({ carousel: 0 });
-  await driver.advance(0.3);
-  await driver.press(0, "cockpit-atmosphere-playing");
-  await option("atmospherePlaying", false);
-  const stopped = await driver.state();
-  const pausedPhase = phase(stopped);
-  await driver.advance(0.12);
-  assert.equal(
-    phase(await driver.state()),
-    pausedPhase,
-    "Host animation pauses at its current property value",
-  );
-  await driver.press(0, "cockpit-control-tab/gui");
   await driver.press(0, "cockpit-projection/slider", 0.5);
   const projected = await driver.state();
-  assert.ok(Number(projected.options.projection) > 0.1);
+  assert.ok(
+    Number(projected.options.projection) > Number(initial.options.projection),
+  );
   const projection = await driver.capture("cockpit-projected");
   visible(projection);
   difference(glass, projection, "projection controls");
@@ -874,7 +601,7 @@ export async function exerciseCockpit(
   visible(cybertron);
   difference(rotated, cybertron, "skin selection");
   const afterSkin = await driver.state();
-  for (let index = 0; index < 5; index++)
+  for (let index = 0; index < identities.length; index++)
     for (const [name, id] of identities[index]!)
       assert.equal(
         entity(afterSkin.panels[index]!, String(name)).id,
@@ -914,14 +641,10 @@ export async function exerciseCockpit(
       assert.deepEqual(
         flat.panelWorlds,
         initial.panelWorlds,
-        "Flat retains all six Canvas Worlds",
+        "Flat retains all four Canvas Worlds",
       );
-      await driver.options({ carousel: 0, charge: 0.7 });
+      await driver.options({ carousel: 0 });
       await driver.advance(0.3);
-      await driver.press(0, "cockpit-control-tab/scene");
-      await driver.press(0, "cockpit-pulse");
-      await option("pulse", Number(flat.options.pulse) + 1);
-      await driver.press(0, "cockpit-control-tab/gui");
       await driver.options({ carousel });
       await driver.advance(0.3);
       const flatFrame = await driver.capture(
@@ -942,20 +665,8 @@ export async function exerciseCockpit(
       assert.deepEqual(
         curved.panelWorlds,
         initial.panelWorlds,
-        "Curved retains all six Canvas Worlds",
+        "Curved retains all four Canvas Worlds",
       );
-      for (const name of COCKPIT_ANCHORS.slice(4)) {
-        assert.deepEqual(
-          fields(curved.scene, name, initial.componentIds.Transform!),
-          fields(initial.scene, name, initial.componentIds.Transform!),
-          "dashboard instruments retain their physical mounts",
-        );
-        assert.deepEqual(
-          fields(curved.scene, name, initial.componentIds.FlatSurface!),
-          fields(initial.scene, name, initial.componentIds.FlatSurface!),
-          "dashboard instrument surfaces stay flat",
-        );
-      }
       const curvedFrame = await driver.capture(
         `cockpit-${skin}-curved-${carousel}`,
       );
@@ -965,7 +676,7 @@ export async function exerciseCockpit(
         curvedFrame,
         "surface geometry changes completed pixels",
       );
-      for (let index = 0; index < 5; index++)
+      for (let index = 0; index < identities.length; index++)
         for (const [name, id] of identities[index]!)
           assert.equal(
             entity(curved.panels[index]!, String(name)).id,

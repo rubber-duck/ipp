@@ -1,20 +1,9 @@
 /** Host control wire primitives. World authoring keeps its target-generated codec. */
 import type { CanvasState, WorldReference } from "./types.js";
-export interface WorldCapacityHints {
-  entities: number;
-  systems: Record<string, Record<string, number>>;
-}
-
-export interface WorldCapacityHintsPatch {
-  entities?: number;
-  systems?: Record<string, Record<string, number>>;
-}
-
 export interface WorldDescriptor {
   id: bigint;
   symbolicId: string;
   persistentId: bigint;
-  capacityHints: WorldCapacityHints;
 }
 
 export type WorldSelector = bigint | string;
@@ -24,7 +13,6 @@ export interface CreatedWorld extends WorldDescriptor {
 
 export interface WorldCreateOptions {
   symbolicId?: string;
-  capacityHints?: WorldCapacityHintsPatch;
   /** Registered System names the World instantiates, exactly. Required:
    * there is no default selection. Empty selects no Systems. */
   selectedSystems: readonly string[];
@@ -62,6 +50,7 @@ export interface WorldManifest {
     | "camera"
     | "surface"
     | "gui"
+    | "physics"
     | "particles"
     | "canvas"
   )[];
@@ -152,28 +141,6 @@ export class HostWireWriter {
     this.u8(typeof value === "bigint" ? idTag : symbolTag);
     if (typeof value === "bigint") this.u64(value);
     else this.string(value);
-  }
-
-  hints(value: WorldCapacityHintsPatch = {}): void {
-    this.u8(value.entities === undefined ? 0 : 1);
-    if (value.entities !== undefined) this.u32(value.entities);
-    const systems = Object.entries(value.systems ?? {}).sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
-    if (systems.length > 1024) throw new RangeError("Too many systems");
-    this.u32(systems.length);
-    for (const [system, hints] of systems) {
-      this.string(system);
-      const values = Object.entries(hints).sort(([a], [b]) =>
-        a.localeCompare(b),
-      );
-      if (values.length > 1024) throw new RangeError("Too many capacity hints");
-      this.u32(values.length);
-      for (const [key, value] of values) {
-        this.string(key);
-        this.u32(value);
-      }
-    }
   }
 
   finish(): Uint8Array<ArrayBuffer> {
@@ -288,6 +255,7 @@ export class HostWireReader {
       "gui",
       "particles",
       "canvas",
+      "physics",
     ] as const;
     const operations = Array.from(
       { length: this.count(32) },
@@ -310,30 +278,12 @@ export class HostWireReader {
     const id = this.u64();
     const symbolicId = this.string();
     const persistentId = this.u64() | (this.u64() << 64n);
-    const entities = this.u32();
-    const systems: Record<string, Record<string, number>> = Object.create(null);
-    const count = this.count(1024);
-    for (let i = 0; i < count; i++) {
-      const name = this.string();
-      if (Object.hasOwn(systems, name))
-        throw new Error("Duplicate Host system");
-      const values: Record<string, number> = Object.create(null);
-      const count = this.count(1024);
-      for (let j = 0; j < count; j++) {
-        const key = this.string();
-        if (Object.hasOwn(values, key))
-          throw new Error("Duplicate capacity hint");
-        values[key] = this.u32();
-      }
-      systems[name] = values;
-    }
     if (id === 0n || persistentId === 0n)
       throw new Error("Invalid World identity");
     return {
       id,
       symbolicId,
       persistentId,
-      capacityHints: { entities, systems },
     };
   }
 

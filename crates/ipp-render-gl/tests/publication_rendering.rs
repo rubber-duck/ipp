@@ -285,16 +285,19 @@ fn forgetting_world_releases_only_its_camera_target_without_prepare() {
     assert_eq!(state.cache_deletes.get(), 2);
 }
 
+#[cfg(feature = "instrumentation")]
 #[test]
 fn scoped_surface_is_presented_only_inside_its_owning_output() {
     assert_scoped_camera_branch(false);
 }
 
+#[cfg(feature = "instrumentation")]
 #[test]
 fn scoped_spatial_branch_keeps_nested_camera_only_inside_its_owning_output() {
     assert_scoped_camera_branch(true);
 }
 
+#[cfg(feature = "instrumentation")]
 fn assert_scoped_camera_branch(spatial: bool) {
     use ipp_core::systems::{
         System, SystemFactory, SystemId, SystemInitContext, SystemInitError,

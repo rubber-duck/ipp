@@ -639,6 +639,11 @@ impl CanvasSystem {
             let metrics =
                 crate::systems::gui::presentation::GuiMetrics::resolve(world, entity, font_size);
             let control = self.state.gui.observation(GuiControlObservation {
+                sensitive: control.target.component == ComponentValue::GUI_TEXT_INPUT
+                    && world
+                        .components
+                        .gui_text_input(entity.index() as usize)
+                        .is_some_and(|input| input.sensitive || input.masked || input.purpose != 0),
                 input_binding,
                 input: world
                     .components
@@ -701,11 +706,27 @@ impl CanvasSystem {
                     controls::color::GuiColorLayout::new(mapping.size, &metrics, color.alpha_rail)
                 }),
             });
+            let sensitive = control.sensitive;
             observation = Some(control.clone());
             walk.controls.push(control);
             walk.hits.push(hit);
             if available && let Some(primitives) = control_primitives {
-                for primitive in primitives {
+                for mut primitive in primitives {
+                    // A long value, composition or moving label must never
+                    // paint beyond the rectangle protected by a capture.
+                    if sensitive
+                        && matches!(
+                            primitive.style().identity.part,
+                            CanvasPart::Label
+                                | CanvasPart::Selection
+                                | CanvasPart::Caret
+                                | CanvasPart::Composition
+                        )
+                    {
+                        let style = primitive.style_mut();
+                        style.clip = intersect(style.clip, bounds);
+                    }
+
                     let primitive = with_joined_background(
                         primitive,
                         layout.and_then(|view| view.joined_backgrounds.get(&entity)),
@@ -858,7 +879,15 @@ impl CanvasSystem {
                 component,
                 incarnation: lifetime,
             };
-            let style = content_placement.style(target);
+            let mut style = content_placement.style(target);
+            if component == ComponentValue::CANVAS_TEXT
+                && world
+                    .components
+                    .canvas_text(entity.index() as usize)
+                    .is_some_and(|text| text.sensitive)
+            {
+                style.identity.part = CanvasPart::SensitiveText;
+            }
             let leaf_paint = paint.filter(|_| component == ComponentValue::CANVAS_BOX);
             let previous = self.state.leaves.remove(&(entity, component));
             let rebuild_geometry = self.state.geometry_dirty.contains(&(entity, component))

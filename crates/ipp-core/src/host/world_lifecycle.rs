@@ -2,6 +2,13 @@
 
 use super::*;
 
+fn descriptor(id: WorldId, world: &World) -> crate::WorldDescriptor {
+    crate::WorldDescriptor {
+        id,
+        metadata: world.data.metadata.clone(),
+    }
+}
+
 impl Default for HostRuntime {
     fn default() -> Self {
         Self::new()
@@ -21,14 +28,22 @@ impl Drop for HostRuntime {
 impl HostRuntime {
     /// Construct services without publishing a world.
     pub fn new() -> Self {
-        let host = Self {
+        Self::with_physics_extensions(PhysicsExtensions::default())
+    }
+
+    /// Configure Rust-side physics callbacks, shapes and query handlers for this Host.
+    pub fn with_physics_extensions(extensions: PhysicsExtensions) -> Self {
+        Self::from_catalog(SystemFactories::compiled(extensions))
+    }
+
+    fn from_catalog(system_factories: SystemFactories) -> Self {
+        let mut host = Self {
             #[cfg(feature = "instrumentation")]
             profile_context: 0,
             worlds: BTreeMap::new(),
             next_world: 0,
             identity_namespace: next_host_namespace(),
-            system_factories: SystemFactories::new(compiled_system_factories())
-                .expect("valid compiled factory graph"),
+            system_factories,
             io: crate::services::io::IoService::new(),
             data: crate::services::data::DataService::new(),
             web_content: Default::default(),
@@ -38,7 +53,6 @@ impl HostRuntime {
             frame: 0,
             frame_scratch: Default::default(),
         };
-        let mut host = host;
         host.topology.identity = host.publications.identity;
         #[cfg(feature = "instrumentation")]
         {
@@ -83,15 +97,13 @@ impl HostRuntime {
         Ok(current.ingress_world_view().fault())
     }
 
-    /// Register reusable construction configuration for every World on this Host.
-    /// Graph validation runs here; instance initialization runs when creating a World.
+    /// Inject fixtures for core tests and instrumentation probes only.
+    #[cfg(any(test, feature = "checked-invariants", feature = "instrumentation"))]
+    #[doc(hidden)]
     pub fn with_system_factories(
         factories: Vec<Arc<dyn SystemFactory>>,
     ) -> Result<Self, SystemScheduleError> {
-        let system_factories = SystemFactories::new(factories)?;
-        let mut host = Self::new();
-        host.system_factories = system_factories;
-        Ok(host)
+        SystemFactories::new(factories).map(Self::from_catalog)
     }
 
     /// Whether any World has admitted frame inputs without completing evaluation.
@@ -118,7 +130,7 @@ impl HostRuntime {
         )
     }
 
-    /// Create a named World with its selection and resolved reservation hints,
+    /// Create a named World with its selected Systems,
     /// publishing only on success.
     pub fn create_world_with_options(
         &mut self,
@@ -151,7 +163,6 @@ impl HostRuntime {
                 host: self.identity(),
             },
             limits,
-            options.capacity_hints,
             &factories,
             &mut self.assets,
             &mut self.io,
@@ -304,14 +315,24 @@ impl HostRuntime {
 
     /// Discover published Worlds in runtime identity order.
     pub fn list_worlds(&self) -> Vec<crate::WorldDescriptor> {
+        self.worlds_after(WorldId(0)).collect()
+    }
+
+    /// Visit published Worlds strictly after a cursor, cloning only consumed descriptors.
+    pub fn worlds_after(
+        &self,
+        after: WorldId,
+    ) -> impl Iterator<Item = crate::WorldDescriptor> + '_ {
+        use std::ops::Bound::{Excluded, Unbounded};
+
         self.worlds
-            .iter()
-            .map(|(&id, world)| crate::WorldDescriptor {
-                id,
-                metadata: world.data.metadata.clone(),
-                capacity_hints: world.data.capacity_hints.clone(),
-            })
-            .collect()
+            .range((Excluded(after), Unbounded))
+            .map(|(&id, world)| descriptor(id, world))
+    }
+
+    /// Discover a single World without enumerating its peers.
+    pub fn world_descriptor(&self, id: WorldId) -> Option<crate::WorldDescriptor> {
+        self.worlds.get(&id).map(|world| descriptor(id, world))
     }
 
     /// Resolve a live World without granting a session access to it.

@@ -37,6 +37,8 @@ REGRESSION_GROUPS = {
             "datasets",
         ),
         (
+            "test:physics:geometry",
+            "test:physics:runtime",
             "test:presentation:host-wire",
             "test:asset-exports:cpu-native",
             "test:async-io:native-http",
@@ -62,14 +64,13 @@ REGRESSION_GROUPS = {
         "WebGL frames, cameras, geometry, materials, lighting, deformation and resource recovery",
         (
             "render",
-            "platformer-profile",
+            "lighting-profile",
             "cameras",
             "geometry",
             "custom-materials",
             "lighting",
             "particles",
             "mesh-poses",
-            "skinning",
             "textures",
             "shapes",
             "render-residency",
@@ -77,6 +78,11 @@ REGRESSION_GROUPS = {
             "composed-queries",
         ),
         (
+            "test:skinning:core",
+            "test:dist/tests/rendering/skinning.test.js",
+            "test:physics:webgl",
+            "test:webgpu-camera:browser",
+            "test:plots:ordering-webgpu",
             "test:host-profiling:browser",
             "test:gpu-profiling:browser",
             "test:canvas:lifecycle",
@@ -145,7 +151,10 @@ REGRESSION_GROUPS = {
             "gallery-cockpit",
             "native-gallery",
         ),
-        steps=("test:gallery-trace:exporter", "test:gallery-trace:browser"),
+        steps=(
+            "test:gallery-trace:exporter",
+            "test:gallery-trace:browser",
+        ),
     ),
     "blender": RegressionGroup(
         "Blender packaging, exports, streaming and browser presentation",
@@ -160,7 +169,10 @@ REGRESSION_GROUPS = {
         "All native GLES frame scenarios; requires configured EGL/GLES libraries",
         ("metal-camera", "webgpu-camera"),
         steps=(
+            "test:physics:gles",
             "test:shared-host:native",
+            "test:dist/tests/rendering/skinning.native.test.js",
+            "test:resource-provider:loader",
             "test:native-window:macos",
             "test:asset-exports:gpu-native",
             *tuple(record["id"] for record in GLES_CHECKS),
@@ -180,6 +192,7 @@ REGRESSION_GROUPS = {
             "test:plots:fills-native",
             "test:plots:views-native",
             "test:plots:3d-native",
+            "test:plots:ordering-metal",
             "test:plots:glass-2d-native",
             "test:plots:glass-3d-native",
             "test:plots:glass-lifecycle-native",
@@ -293,13 +306,15 @@ PRODUCT_SCRIPTS = {
         "tools/products/gui-stress-fixtures.mjs", "target/gui-stress"
     ),
     "worker-profiling-fixture": ProductScript(
-        "tools/performance/performance.mjs", "target/worker-profiling", ("robot",)
+        "tools/performance/performance.mjs", "target/worker-profiling", ("lighting",)
     ),
     "render-fixtures": ProductScript(
         "tools/products/render-fixtures.mjs", "target/render-fixtures"
     ),
-    "demos-drawings": ProductScript(
-        "tools/assets/demos_drawings.py", "target/demos-drawings", runner="python"
+    "gui-benchmark-drawings": ProductScript(
+        "tools/assets/gui_benchmark_drawings.py",
+        "target/gui-benchmark-drawings",
+        runner="python",
     ),
     "gallery-assets": ProductScript(
         "tools/products/gallery.mjs", "target/gallery-assets", ("assets",)
@@ -429,6 +444,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
                 "tests/rendering/cef/",
                 "tools/pipeline/cef.py",
                 "crates/ipp-render-gl/",
+                "crates/ipp-render-scene/",
                 "crates/ipp-core/",
                 "tools/ipp-schema-derive/",
                 ".cargo/",
@@ -526,7 +542,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
     )
     build(
         "worker-profiling-fixture",
-        ("gallery-fixtures", "browser:render-instrumentation"),
+        ("gallery", "gallery-fixtures", "browser:render-instrumentation"),
         ("target/worker-profiling",),
         ("node", "npm"),
     )
@@ -547,14 +563,14 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("node", "npm"),
     )
     build(
-        "demos-drawings",
+        "gui-benchmark-drawings",
         (),
-        ("target/demos-drawings",),
+        ("target/gui-benchmark-drawings",),
         ("python-tools",),
         source_roots=(
-            "tools/assets/demos_drawings.py",
+            "tools/assets/gui_benchmark_drawings.py",
             "tools/assets/convert_surface_asset.py",
-            "examples/demos/assets/drawings/",
+            "tests/performance/fixtures/waveform.svg",
         ),
     )
     build(
@@ -569,11 +585,8 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
             "browser:render",
             "browser:webgpu",
             "react",
-            "gallery-assets",
             "font-assets",
-            "gallery-platformer-assets",
-            "demos-cockpit-assets",
-            "demos-drawings",
+            "gallery-assets",
             "terminal",
         ),
         ("target/gallery-build",),
@@ -622,30 +635,6 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("font-assets",),
         ("target/surface-assets",),
         ("python-tools",),
-    )
-    build(
-        "gallery-platformer-assets",
-        ("browser:render",),
-        ("target/gallery-platformer-assets",),
-        ("python-tools", "blender", "node", "npm", "browser"),
-    )
-    build(
-        "gallery-platformer-native-assets",
-        ("native",),
-        ("target/gallery-platformer-native-assets",),
-        ("python-tools", "blender", "node", "npm"),
-    )
-    build(
-        "demos-cockpit-assets",
-        ("browser:render",),
-        ("target/demos-cockpit-assets",),
-        ("python-tools", "blender", "node", "npm", "browser"),
-    )
-    build(
-        "demos-cockpit-native-assets",
-        ("native",),
-        ("target/demos-cockpit-native-assets",),
-        ("python-tools", "blender", "node", "npm"),
     )
     build(
         "terminal",

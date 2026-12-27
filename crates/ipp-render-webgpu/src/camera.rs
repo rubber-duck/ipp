@@ -1,4 +1,4 @@
-//! Prepare reusable Camera bindings and encode an opaque mesh pass.
+//! Prepare reusable Camera bindings and encode ordered mesh groups.
 use crate::{
     device::{Graphics, PALETTE_BYTES},
     scene::{Batch, CameraUniform, Instance},
@@ -40,7 +40,7 @@ impl CameraBuffers {
         summary: &mut FrameSummary,
         shadow: bool,
         sampled: &wgpu::BindGroup,
-    ) -> Result<wgpu::RenderBundle, RenderError> {
+    ) -> Result<crate::camera_commands::CameraBundles, RenderError> {
         let instance_values = instances;
         let instances: &[u8] = bytemuck::cast_slice(instances);
         let buffer_limit = gpu.device.limits().max_buffer_size;
@@ -194,6 +194,7 @@ impl CameraBuffers {
             self.commands
                 .next
                 .push(crate::camera_commands::MeshCommand {
+                    after_surfaces: batch.after_surfaces,
                     pipeline: pipeline.clone(),
                     groups: [
                         self.slots[camera_slot].camera.1.clone(),
@@ -230,7 +231,7 @@ pub(super) fn draw_shadow(
     atlas: &crate::device::ShadowAtlas,
     tile: u32,
     grid: u32,
-    bundle: &wgpu::RenderBundle,
+    bundles: &crate::camera_commands::CameraBundles,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Spotlight shadow"),
@@ -270,5 +271,5 @@ pub(super) fn draw_shadow(
         0.,
         1.,
     );
-    pass.execute_bundles(std::iter::once(bundle));
+    pass.execute_bundles(bundles.iter().map(|(_, bundle)| bundle));
 }

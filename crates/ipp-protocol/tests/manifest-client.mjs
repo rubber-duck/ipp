@@ -1329,6 +1329,293 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     });
     assert.throws(() => codec.decodeResponse(bytes.slice(0, -1), 7n));
   }
+  const queries = [{ op: { kind: "project", point: [0, 1, 0], distance: 2 } }];
+  assert.deepEqual(
+    codec.encodeRequest({
+      session: 7n,
+      requestId: 29n,
+      body: { kind: "physicsQuery", queries },
+    }),
+    layout("request-physics-query", {
+      session: 7n,
+      request_id: 29n,
+      tag: tag("REQUEST_PHYSICS_QUERY"),
+      description: JSON.stringify(queries),
+    }).bytes,
+  );
+  const reads = [{ kind: "body", target: 31n }];
+  assert.deepEqual(
+    codec.encodeRequest({
+      session: 7n,
+      requestId: 29n,
+      body: { kind: "physicsRead", requests: reads },
+    }),
+    layout("request-physics-read", {
+      session: 7n,
+      request_id: 29n,
+      tag: tag("REQUEST_PHYSICS_READ"),
+      description: '[{"kind":"body","target":"31"}]',
+    }).bytes,
+  );
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-read", {
+        session: 7n,
+        request_id: 29n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_READ"),
+        result: "[]",
+      }).bytes,
+      7n,
+    ).body,
+    { kind: "physicsRead", results: [] },
+  );
+  const edit = { kind: "tear", revision: 0, edges: [1] };
+  assert.deepEqual(
+    codec.encodeRequest({
+      session: 7n,
+      requestId: 29n,
+      body: { kind: "physicsAction", body: 31n, edit },
+    }),
+    layout("request-physics-action", {
+      session: 7n,
+      request_id: 29n,
+      tag: tag("REQUEST_PHYSICS_ACTION"),
+      body: 31n,
+      description: JSON.stringify(edit),
+    }).bytes,
+  );
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-action", {
+        session: 7n,
+        request_id: 29n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_ACTION"),
+        revision: 3,
+        pieces: 2,
+      }).bytes,
+      7n,
+    ).body,
+    { kind: "physicsAction", revision: 3, pieceCount: 2 },
+  );
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-callbacks", {
+        session: 7n,
+        request_id: 0n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_CALLBACKS"),
+        events: [
+          layout("physics-callback", {
+            substep: 1,
+            owner: 31n,
+            other: 0n,
+            phase: tag("PHYSICS_CALLBACK_BEFORE_STEP"),
+            value: 0.5,
+          }),
+          layout("physics-callback", {
+            substep: 1,
+            owner: 31n,
+            other: 32n,
+            phase: tag("PHYSICS_CALLBACK_CONTACT"),
+            value: -1,
+          }),
+          layout("physics-callback", {
+            substep: 2,
+            owner: 31n,
+            other: 32n,
+            phase: tag("PHYSICS_CALLBACK_INTERSECTION"),
+            value: 1,
+          }),
+          layout("physics-callback", {
+            substep: 3,
+            owner: 33n,
+            other: 32n,
+            phase: tag("PHYSICS_CALLBACK_MODIFY"),
+            value: -0.5,
+          }),
+          layout("physics-callback", {
+            substep: 4,
+            owner: 33n,
+            other: 0n,
+            phase: tag("PHYSICS_CALLBACK_AFTER_STEP"),
+            value: 1.5,
+          }),
+        ],
+      }).bytes,
+      7n,
+    ).body,
+    {
+      kind: "physicsCallbacks",
+      events: [
+        {
+          substep: 1,
+          owner: 31n,
+          other: null,
+          phase: "beforeStep",
+          value: 0.5,
+        },
+        {
+          substep: 1,
+          owner: 31n,
+          other: 32n,
+          phase: "contact",
+          decision: "ignore",
+        },
+        {
+          substep: 2,
+          owner: 31n,
+          other: 32n,
+          phase: "intersection",
+          allowed: true,
+        },
+        { substep: 3, owner: 33n, other: 32n, phase: "modify", value: -0.5 },
+        { substep: 4, owner: 33n, other: null, phase: "afterStep", value: 1.5 },
+      ],
+    },
+  );
+  const direction = layout("world-point", { x: 0, y: 1, z: 0 });
+  const totalForce = layout("world-point", { x: 0, y: 2, z: 0 });
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-contact-forces", {
+        session: 7n,
+        request_id: 0n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_CONTACT_FORCES"),
+        events: [
+          layout("physics-contact-force", {
+            substep: 3,
+            a: 31n,
+            b: 32n,
+            total_force: totalForce,
+            total_magnitude: 3,
+            strongest_direction: direction,
+            strongest_magnitude: 2,
+          }),
+        ],
+      }).bytes,
+      7n,
+    ).body,
+    {
+      kind: "physicsContactForces",
+      events: [
+        {
+          substep: 3,
+          colliders: [31n, 32n],
+          totalForce: [0, 2, 0],
+          totalMagnitude: 3,
+          strongestDirection: [0, 1, 0],
+          strongestMagnitude: 2,
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-topology", {
+        session: 7n,
+        request_id: 0n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_TOPOLOGY"),
+        events: [
+          layout("physics-topology-event", {
+            substep: 0,
+            remeshed: false,
+            body: 31n,
+            piece: 0,
+            revision: 2,
+            piece_count: 3,
+            particles: 15,
+            faces: 8,
+            torn_edges: 3,
+            torn_cells: 1,
+          }),
+        ],
+      }).bytes,
+      7n,
+    ).body,
+    {
+      kind: "physicsTopology",
+      events: [
+        {
+          kind: "torn",
+          substep: 0,
+          body: 31n,
+          piece: 0,
+          revision: 2,
+          pieceCount: 3,
+          particles: 15,
+          faces: 8,
+          tornEdges: 3,
+          tornCells: 1,
+        },
+      ],
+    },
+  );
+  const physicsHit = layout("physics-query-hit", {
+    feature: 3,
+    feature_index: 9,
+    collider: 33n,
+    distance: 1,
+    time: layout("physics-impact-time", { seconds: 0.5 }),
+    point: layout("world-point", { x: 0, y: 0, z: 0 }),
+    normal: null,
+  });
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-query", {
+        session: 7n,
+        request_id: 29n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_QUERY"),
+        results: [layout("physics-query-result", { hits: [physicsHit] })],
+      }).bytes,
+      7n,
+    ).body,
+    {
+      kind: "physicsQuery",
+      results: [
+        [
+          {
+            collider: 33n,
+            distance: 1,
+            feature: { kind: "face", index: 9 },
+            timeOfImpact: 0.5,
+            point: [0, 0, 0],
+            normal: null,
+          },
+        ],
+      ],
+    },
+  );
+  assert.deepEqual(
+    codec.decodeResponse(
+      layout("response-physics-collisions", {
+        session: 7n,
+        request_id: 0n,
+        tick: 47n,
+        tag: tag("RESPONSE_PHYSICS_COLLISIONS"),
+        events: [
+          layout("physics-collision", { substep: 2, a: 30n, b: 33n, flags: 3 }),
+        ],
+      }).bytes,
+      7n,
+    ).body,
+    {
+      kind: "physicsCollisions",
+      events: [
+        {
+          substep: 2,
+          colliders: [30n, 33n],
+          kind: "started",
+          sensor: true,
+          removed: false,
+        },
+      ],
+    },
+  );
   const hitFields = {
     component: 24,
     plot_row: null,
@@ -1525,72 +1812,9 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     false,
   );
 
-  assert.deepEqual(
-    codec.encodeRequest({
-      session: 7n,
-      requestId: 1n,
-      body: {
-        kind: "subscribeLifecycle",
-        subscription: 2n,
-        filter: {
-          entities: true,
-          components: true,
-          assets: true,
-          entity: 42n,
-          component: 1,
-          asset: 9n,
-        },
-      },
-    }),
-    layout("request-lifecycle-subscribe", {
-      session: 7n,
-      request_id: 1n,
-      tag: tag("REQUEST_LIFECYCLE_SUBSCRIBE"),
-      subscription: 2n,
-      domains: 7,
-      entity: 42n,
-      component: 1,
-      asset: 9n,
-    }).bytes,
-  );
-  assert.deepEqual(
-    codec.encodeRequest({
-      session: 7n,
-      requestId: 2n,
-      body: { kind: "unsubscribeLifecycle", subscription: 2n },
-    }),
-    layout("request-lifecycle-unsubscribe", {
-      session: 7n,
-      request_id: 2n,
-      tag: tag("REQUEST_LIFECYCLE_UNSUBSCRIBE"),
-      subscription: 2n,
-    }).bytes,
-  );
-  assert.deepEqual(
-    codec.decodeResponse(
-      layout("response-lifecycle-subscription", {
-        session: 7n,
-        request_id: 1n,
-        tick: 3n,
-        tag: tag("RESPONSE_LIFECYCLE_SUBSCRIPTION"),
-      }).bytes,
-      7n,
-    ),
-    {
-      session: 7n,
-      requestId: 1n,
-      tick: 3n,
-      body: { kind: "lifecycleSubscription" },
-    },
-  );
-
   const lifecycleObservations = [];
   const encodedObservations = [];
-  for (const [change, variant] of [
-    ["created", "LIFECYCLE_ENTITY_CREATED"],
-    ["metadataChanged", "LIFECYCLE_ENTITY_METADATA_CHANGED"],
-    ["deleted", "LIFECYCLE_ENTITY_DELETED"],
-  ]) {
+  for (const [change, variant] of [["deleted", "LIFECYCLE_ENTITY_DELETED"]]) {
     lifecycleObservations.push({ kind: "entity", entity: 42n, change });
     encodedObservations.push(
       layout("lifecycle-entity", { tag: tag(variant), entity: 42n }),
@@ -1598,7 +1822,6 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
   }
   for (const [change, variant, previousIncarnation, incarnation] of [
     ["inserted", "LIFECYCLE_COMPONENT_INSERTED", null, 1n],
-    ["updated", "LIFECYCLE_COMPONENT_UPDATED", 1n, 1n],
     ["replaced", "LIFECYCLE_COMPONENT_REPLACED", 1n, 2n],
     ["removed", "LIFECYCLE_COMPONENT_REMOVED", 2n, null],
   ]) {
@@ -1620,70 +1843,6 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       }),
     );
   }
-  for (const [change, variant] of [
-    ["graphicsInvalidated", "LIFECYCLE_ASSET_GRAPHICS_INVALIDATED"],
-    ["statusChanged", "LIFECYCLE_ASSET_STATUS_CHANGED"],
-    ["removed", "LIFECYCLE_ASSET_REMOVED"],
-  ]) {
-    lifecycleObservations.push({
-      kind: "asset",
-      change,
-      resource: {
-        id: 9n,
-        kind: 1,
-        source: "https://example.test/9",
-        variant: 9,
-        status: "unloaded",
-        representation: {
-          decoded: false,
-          graphicsReady: null,
-          sourceBytes: 0n,
-          residentBytes: 0n,
-          graphicsBytes: null,
-        },
-      },
-    });
-    encodedObservations.push(
-      layout("lifecycle-asset", {
-        tag: tag(variant),
-        resource: resource(9n, status("unloaded")),
-      }),
-    );
-  }
-  assert.deepEqual(
-    codec.decodeResponse(
-      layout("response-lifecycle-events", {
-        session: 7n,
-        request_id: 0n,
-        tick: 3n,
-        tag: tag("RESPONSE_LIFECYCLE_EVENTS"),
-        events: encodedObservations.map((observation, index) =>
-          layout("lifecycle-publication", {
-            subscription: 2n,
-            sequence: BigInt(index + 1),
-            tick: 2n,
-            observation,
-          }),
-        ),
-      }).bytes,
-      7n,
-    ),
-    {
-      session: 7n,
-      requestId: 0n,
-      tick: 3n,
-      body: {
-        kind: "lifecycleEvents",
-        events: lifecycleObservations.map((observation, index) => ({
-          subscription: 2n,
-          sequence: BigInt(index + 1),
-          tick: 2n,
-          observation,
-        })),
-      },
-    },
-  );
-
   const custom = codec.components.CustomMaterial;
   const kinds = { 1: "f32", 3: "u32", 5: "string", 7: "bool" };
   const customSnapshot = layout("component", {
@@ -2098,38 +2257,17 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
         control: { world: watchWorld, ...control },
       },
     });
-  const watchTarget = (kind, entity = 42n, component = 1) =>
-    declaredUnion(
-      `LIFECYCLE_WATCH_${kind.toUpperCase()}`,
-      "lifecycle-watch-target",
-      40,
-      {
-        entity,
-        ...(kind === "component" ? { component } : {}),
-      },
-    );
-  for (const [kinds, name, kind] of [
-    [1, "ENTITY_CREATED", "entity"],
-    [2, "ENTITY_METADATA_CHANGED", "entity"],
-    [4, "ENTITY_DELETED", "entity"],
-    [8, "COMPONENT_INSERTED", "component"],
-    [16, "COMPONENT_UPDATED", "component"],
-    [32, "COMPONENT_REPLACED", "component"],
-    [64, "COMPONENT_REMOVED", "component"],
-  ]) {
-    const target = {
-      kind,
-      entity: 42n,
-      ...(kind === "component" ? { component: 1 } : {}),
-    };
-    const kindsTag = declaredTag(
-      `LIFECYCLE_WATCH_${name}`,
-      "lifecycle-watch-kinds",
-      45,
-    );
-    assert.equal(kindsTag.value, kinds);
+  const watchTarget = (
+    entity = 42n,
+    component = 1,
+    lifetime = true,
+    fields = [],
+  ) =>
+    layout("lifecycle-watch-target", { entity, component, lifetime, fields });
+  for (const fields of [undefined, [0, 12]]) {
+    const target = { kind: "component", entity: 42n, component: 1, fields };
     assert.deepEqual(
-      watchRequest({ kind: "add", targets: [{ target, kinds }] }),
+      watchRequest({ kind: "add", targets: [target] }),
       layout("request-lifecycle-watch", {
         session: 7n,
         request_id: 2n,
@@ -2140,12 +2278,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
           "lifecycle-watch-change",
           39,
           {
-            members: [
-              layout("lifecycle-watch-selection", {
-                target: watchTarget(kind),
-                kinds: kindsTag,
-              }),
-            ],
+            members: [watchTarget(42n, 1, true, fields)],
           },
         ),
       }).bytes,
@@ -2186,15 +2319,6 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     /empty membership page/,
   );
   for (const target of [
-    { kind: "entity", entity: 42n },
-    { kind: "component", entity: 42n, component: 1 },
-  ]) {
-    for (const kinds of [0, 128, 1.5, target.kind === "entity" ? 8 : 1])
-      assert.throws(() =>
-        watchRequest({ kind: "add", targets: [{ target, kinds }] }),
-      );
-  }
-  for (const target of [
     { kind: "entity", entity: 0n },
     { kind: "component", entity: 0n, component: 1 },
     { kind: "component", entity: 42n, component: 0 },
@@ -2202,7 +2326,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     assert.throws(() =>
       watchRequest({
         kind: "add",
-        targets: [{ target, kinds: target.kind === "entity" ? 4 : 32 }],
+        targets: [target],
       }),
     );
 
@@ -2237,15 +2361,6 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
         baselines,
       },
     );
-  const entityLifetime = (live) =>
-    declaredUnion(
-      "LIFECYCLE_LIFETIME_ENTITY",
-      "lifecycle-target-lifetime",
-      43,
-      {
-        live,
-      },
-    );
   const componentLifetime = (entityLive, incarnation) =>
     declaredUnion(
       "LIFECYCLE_LIFETIME_COMPONENT",
@@ -2264,8 +2379,6 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
   const baseline = (generation, target, lifetime) =>
     layout("lifecycle-watch-baseline", { generation, target, lifetime });
   const baselineCases = [
-    ["entity", entityLifetime(true), { kind: "entity", live: true }],
-    ["entity", entityLifetime(false), { kind: "entity", live: false }],
     [
       "component",
       componentLifetime(true, 12n),
@@ -2286,7 +2399,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     const encodedBaselines = baselineCases.map(([kind, lifetime], index) =>
       baseline(
         BigInt(index + 1),
-        watchTarget(kind),
+        watchTarget(),
         action === "add" ? lifetime : removedLifetime,
       ),
     );
@@ -2312,7 +2425,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
               target: {
                 kind,
                 entity: 42n,
-                ...(kind === "component" ? { component: 1 } : {}),
+                component: 1,
               },
               lifetime: action === "add" ? lifetime : { kind: "removed" },
             })),
@@ -2385,7 +2498,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       tick: 8n,
       observation,
     });
-  for (let index = 0; index < 7; index++) {
+  for (let index = 0; index < encodedObservations.length; index++) {
     assert.deepEqual(
       codec.decodeResponse(
         watchResponse(watchEvent(encodedObservations[index]), 0n),
@@ -2413,28 +2526,17 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
 
   // Value targets select value changes over ascending schema offsets; the ACK
   // echoes them whole and value records carry snapshot fields or absence.
-  const valueTarget = declaredUnion(
-    "LIFECYCLE_WATCH_VALUE",
-    "lifecycle-watch-target",
-    40,
-    { entity: 42n, component: 1, fields: [0, 12] },
-  );
+  const valueTarget = watchTarget(42n, 1, false, [0, 12]);
   const decodedValueTarget = {
     kind: "value",
     entity: 42n,
     component: 1,
     fields: [0, 12],
   };
-  const valueChanged = declaredTag(
-    "LIFECYCLE_WATCH_VALUE_CHANGED",
-    "lifecycle-watch-kinds",
-    45,
-  );
-  assert.equal(valueChanged.value, 128);
   assert.deepEqual(
     watchRequest({
       kind: "add",
-      targets: [{ target: decodedValueTarget, kinds: 128 }],
+      targets: [decodedValueTarget],
     }),
     layout("request-lifecycle-watch", {
       session: 7n,
@@ -2446,12 +2548,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
         "lifecycle-watch-change",
         39,
         {
-          members: [
-            layout("lifecycle-watch-selection", {
-              target: valueTarget,
-              kinds: valueChanged,
-            }),
-          ],
+          members: [valueTarget],
         },
       ),
     }).bytes,
@@ -2512,8 +2609,8 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     );
   const validBaseline = baseline(
     4n,
-    watchTarget("entity"),
-    entityLifetime(true),
+    watchTarget(),
+    componentLifetime(true, 0n),
   );
   const validAck = watchAck("add", watchApplied([validBaseline]));
   for (const [record, requestId, envelope] of [
@@ -2534,7 +2631,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
         "add",
         watchApplied([
           validBaseline,
-          baseline(2n, watchTarget("entity"), entityLifetime(true)),
+          baseline(2n, watchTarget(), componentLifetime(true, 0n)),
         ]),
       ),
       2n,
@@ -2546,17 +2643,11 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       codec.decodeResponse(watchResponse(record, requestId, envelope), 7n),
     );
   for (const malformedBaseline of [
-    baseline(0n, watchTarget("entity"), entityLifetime(true)),
-    baseline(4n, watchTarget("entity", 0n), entityLifetime(true)),
-    baseline(
-      4n,
-      watchTarget("component", 42n, 0),
-      componentLifetime(true, 12n),
-    ),
-    baseline(4n, watchTarget("entity"), componentLifetime(true, 12n)),
-    baseline(4n, watchTarget("component"), entityLifetime(true)),
-    baseline(4n, watchTarget("component"), componentLifetime(false, 12n)),
-    baseline(4n, watchTarget("entity"), removedLifetime),
+    baseline(0n, watchTarget(), componentLifetime(true, 0n)),
+    baseline(4n, watchTarget(0n), componentLifetime(true, 0n)),
+    baseline(4n, watchTarget(42n, 0), componentLifetime(true, 12n)),
+    baseline(4n, watchTarget(), componentLifetime(false, 12n)),
+    baseline(4n, watchTarget(), removedLifetime),
   ])
     assert.throws(() =>
       codec.decodeResponse(
@@ -2566,7 +2657,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     );
   for (const observation of [
     layout("lifecycle-entity", {
-      tag: tag("LIFECYCLE_ENTITY_CREATED"),
+      tag: tag("LIFECYCLE_ENTITY_DELETED"),
       entity: 0n,
     }),
     layout("lifecycle-component", {
@@ -2627,16 +2718,16 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       ),
     /membership rejection/,
   );
-  const invalidTarget = watchTarget("entity");
+  const invalidTarget = watchTarget();
   const invalidTargetBytes = invalidTarget.bytes.slice();
-  invalidTargetBytes[0] = 255;
+  invalidTargetBytes[10] = 255;
   for (const malformedBaseline of [
     baseline(
       4n,
       { layout: invalidTarget.layout, bytes: invalidTargetBytes },
-      entityLifetime(true),
+      componentLifetime(true, 0n),
     ),
-    baseline(4n, watchTarget("entity"), {
+    baseline(4n, watchTarget(), {
       layout: removedLifetime.layout,
       bytes: Uint8Array.of(255),
     }),
@@ -3052,7 +3143,12 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
           publication: options.publication
             ? layout("presentation-identity", { host: 13n, serial: 17n })
             : null,
-          capture: false,
+          capture: declaredUnion(
+            "PRESENTATION_CAPTURE_NONE",
+            "presentation-capture",
+            70,
+            {},
+          ),
           after_outputs: [],
         }),
         response: presentationResponse("FRAME", {
@@ -3107,7 +3203,12 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
           view: encodedPresentationView,
           after_sequence: null,
           publication: null,
-          capture: false,
+          capture: declaredUnion(
+            "PRESENTATION_CAPTURE_NONE",
+            "presentation-capture",
+            70,
+            {},
+          ),
           after_outputs: [encodedOutput],
         }),
         response: presentationResponse("FRAME", { frame }),
@@ -3137,7 +3238,12 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
           host: 13n,
           serial: 17n,
         }),
-        capture: true,
+        capture: declaredUnion(
+          "PRESENTATION_CAPTURE_DISPLAY",
+          "presentation-capture",
+          70,
+          {},
+        ),
         after_outputs: [],
       }),
       response: presentationResponse("CAPTURE", {
@@ -3170,6 +3276,34 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
         publication: presentedFrame.publication,
       }),
       { ...presentedFrame, pixels: pixels.buffer },
+    );
+    // A Host that cannot redact this composition must refuse the request.
+    exchanges.push({
+      request: presentationRequest("FRAME", {
+        view: encodedPresentationView,
+        after_sequence: null,
+        publication: null,
+        capture: declaredUnion(
+          "PRESENTATION_CAPTURE_PROTECTED",
+          "presentation-capture",
+          70,
+          {},
+        ),
+        after_outputs: [],
+      }),
+      response: presentationResponse("ERROR", {
+        error: declaredUnion(
+          "PRESENTATION_ERROR_UNSUPPORTED",
+          "presentation-error",
+          38,
+        ),
+      }),
+    });
+    await assert.rejects(
+      host.presentation.captureProtected(presentationView),
+      (error) =>
+        error instanceof codec.PresentationError &&
+        error.reason === "unsupported",
     );
     for (const [name, reason] of [
       ["UNSUPPORTED", "unsupported"],
@@ -3221,7 +3355,7 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
     );
     assert.equal(exchanges.length, 0);
     assert.equal(bulkExchanges.length, 0);
-    assert.equal(nextRequest, 20n);
+    assert.equal(nextRequest, 21n);
   } finally {
     await host.close();
   }

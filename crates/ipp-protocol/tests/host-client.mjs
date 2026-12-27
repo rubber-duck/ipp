@@ -163,8 +163,8 @@ test("local pre-send validation leaves the Host reusable", async () => {
   const host = await codec.IppHostClient.connectTransport(controlled.transport);
   const count = controlled.sent.length;
   await assert.rejects(
-    host.createWorld({ selectedSystems: [], capacityHints: { entities: -1 } }),
-    /unsigned/,
+    host.createWorld({ selectedSystems: ["duplicate", "duplicate"] }),
+    /Invalid selected systems/,
   );
   assert.equal(controlled.sent.length, count);
   assert.equal(controlled.closes, 0);

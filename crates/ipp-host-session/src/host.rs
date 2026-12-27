@@ -34,15 +34,17 @@ impl<P: HostServices> Host<P> {
 
     /// Initialize Host services once, independently of world creation.
     pub fn new() -> Result<Self, String> {
-        Self::with_system_factories(ipp_core::systems::compiled_system_factories())
+        Self::with_physics_extensions(Default::default())
     }
 
-    /// Register reusable system factories before initializing platform services or Worlds.
-    pub fn with_system_factories(
-        factories: Vec<std::sync::Arc<dyn ipp_core::systems::SystemFactory>>,
+    /// Share Host-configured native physics extensions across the selected Worlds.
+    pub fn with_physics_extensions(
+        extensions: ipp_core::systems::physics::PhysicsExtensions,
     ) -> Result<Self, String> {
-        let mut runtime = ipp_core::HostRuntime::with_system_factories(factories)
-            .map_err(|error| error.to_string())?;
+        Self::from_runtime(ipp_core::HostRuntime::with_physics_extensions(extensions))
+    }
+
+    pub(crate) fn from_runtime(mut runtime: ipp_core::HostRuntime) -> Result<Self, String> {
         let scheduler = services::task_scheduler::TaskSchedulerService::new();
         let schedulers = scheduler.schedulers();
         runtime.set_asset_load_scheduler(std::rc::Rc::new(schedulers.host()));
@@ -142,22 +144,17 @@ impl<P: HostServices> Host<P> {
         failures.extend(self.admit_session_requests(dt));
         self.services.service_resources(&mut self.runtime)?;
         let mut scratch = std::mem::take(&mut self.frame_scratch);
-        scratch.sessions.clear();
         scratch.prepared.clear();
-        scratch.sessions.extend(self.sessions.keys().copied());
-        for &id in &scratch.sessions {
-            if let Some(error) = self
-                .sessions
-                .get_mut(&id)
-                .unwrap()
-                .pending_errors
-                .remove(&0)
-            {
-                failures.push((self.connection_for_session(id), error));
-            } else if self.sessions[&id].ready {
-                scratch.prepared.push(id);
+        for (&id, session) in &mut self.sessions {
+            if let Some(error) = session.pending_errors.remove(&0) {
+                failures.push((self.connections.connection_for_session(id), error));
+            } else if session.ready {
+                scratch.prepared.push((session.world, id));
             }
         }
+        // Match the report's World order and retain session ID order within each World.
+        scratch.prepared.sort_unstable();
+        let mut prepared = scratch.prepared.iter().copied().peekable();
         self.services.progress_assets(&mut self.runtime);
         self.runtime
             .frame_into(dt, &mut scratch.report)
@@ -206,8 +203,8 @@ impl<P: HostServices> Host<P> {
                 }
                 report.assets.extend(context.take_asset_outcomes());
             }
-            for &id in &scratch.prepared {
-                if self.sessions[&id].world != world {
+            while let Some((owner, id)) = prepared.next_if(|&(owner, _)| owner <= world) {
+                if owner != world {
                     continue;
                 }
                 let result = match result {
@@ -246,14 +243,14 @@ impl<P: HostServices> Host<P> {
                     }
                 };
                 if let Err(error) = result {
-                    let connection = self.connection_for_session(id);
+                    let connection = self.connections.connection_for_session(id);
                     let mut sessions = 0;
                     let mut progress = 0;
                     let mut queued_progress = 0;
                     let mut queued = 0;
                     let mut reserved = 0;
                     for (&peer, session) in &self.sessions {
-                        if self.connection_for_session(peer) != connection {
+                        if self.connections.connection_for_session(peer) != connection {
                             continue;
                         }
                         sessions += 1;

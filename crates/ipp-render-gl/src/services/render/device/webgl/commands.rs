@@ -1078,6 +1078,54 @@ impl RenderDevice for WebGlRenderDevice {
         self.check(status)
     }
 
+    fn begin_camera_effects(
+        &mut self,
+        projection: &ipp_core::components::Camera,
+        view_projection: &[f32; 16],
+        clear: &[f32; 4],
+    ) -> Result<bool, RenderError> {
+        let inverse = crate::services::render::surface::analytic::inverse(*view_projection)?;
+
+        // SAFETY: The import copies two live matrices and the clear color
+        // synchronously, without retaining views or reentering Rust.
+        let status = unsafe {
+            begin_camera_effects(
+                projection.bloom,
+                projection.reflections,
+                view_projection.as_ptr(),
+                inverse.as_ptr(),
+                clear.as_ptr(),
+            )
+        };
+        self.check(status)?;
+
+        Ok(status == 1)
+    }
+
+    fn begin_planar_reflections(&mut self) -> Result<(), RenderError> {
+        // SAFETY: The import changes only device-owned GL state.
+        self.check(unsafe { begin_planar_reflections() })
+    }
+
+    fn set_reflection_plane(
+        &mut self,
+        program: &Self::Program,
+        height: f32,
+    ) -> Result<(), RenderError> {
+        // SAFETY: Only a live program handle and scalar are passed.
+        self.check(unsafe { set_reflection_plane(program.id, height) })
+    }
+
+    fn resolve_reflections(&mut self) -> Result<(), RenderError> {
+        // SAFETY: The import reads only device-owned GL resources.
+        self.check(unsafe { resolve_reflections() })
+    }
+
+    fn end_camera_effects(&mut self, present: bool) -> Result<(), RenderError> {
+        // SAFETY: Only a scalar is passed. The import restores GL state.
+        self.check(unsafe { end_camera_effects(u32::from(present)) })
+    }
+
     fn clear_depth(&mut self) -> Result<(), RenderError> {
         // SAFETY: Import changes only GL state; no memory or handles cross it.
         self.check(unsafe { clear_depth() })

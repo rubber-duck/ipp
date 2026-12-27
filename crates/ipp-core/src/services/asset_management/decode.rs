@@ -1,14 +1,84 @@
 //! Sequential typed parsing from immutable I/O windows.
 
 use super::IoReader;
-use std::{future::poll_fn, num::NonZeroUsize, task::Poll};
+use crate::{
+    ErrorReason,
+    services::io::{IoReadBackend, IoReadWindow, IoWindowBackend},
+};
+use std::{
+    future::poll_fn,
+    num::NonZeroUsize,
+    task::{Context, Poll, Waker},
+};
 
+// The caller owns the complete backing for the lifetime of the parse. No Arc,
+// source registration or second copy of the encoded payload is needed.
+struct SliceReader<'a>(&'a [u8]);
+
+impl IoReadBackend for SliceReader<'_> {
+    fn poll_ready(&mut self, _: &mut Context<'_>, _: NonZeroUsize) -> Poll<Result<(), String>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn window(&mut self) -> IoReadWindow<'_> {
+        IoReadWindow::new(self)
+    }
+}
+
+impl IoWindowBackend for SliceReader<'_> {
+    fn bytes(&self) -> &[u8] {
+        self.0
+    }
+
+    fn is_final(&self) -> bool {
+        true
+    }
+
+    fn consume(&mut self, count: usize) -> Result<(), String> {
+        self.0 = self.0.get(count..).ok_or("Truncated asset")?;
+        Ok(())
+    }
+}
+
+/// Run the same CPU decoder over a complete, borrowed slice. This reader is
+/// always ready. The only suspension points are cooperative CPU budget yields,
+/// which can resume immediately here. Never drive provider or GPU tasks here.
+pub(crate) fn from_slice<T>(
+    bytes: &[u8],
+    parse: impl AsyncFnOnce(&mut dyn IoReader) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut input = SliceReader(bytes);
+    let mut parse = std::pin::pin!(parse(&mut input));
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(result) = parse.as_mut().poll(&mut cx) {
+            return result;
+        }
+    }
+}
+
+// Slice input cannot fail at the provider boundary. Preserve the capacity
+// rejection from fallible output growth through the loader's String error API.
+pub(crate) fn asset_slice<T>(
+    bytes: &[u8],
+    parse: impl AsyncFnOnce(&mut dyn IoReader) -> Result<T, String>,
+) -> Result<T, ErrorReason> {
+    from_slice(bytes, parse).map_err(|error| {
+        if error == ALLOCATION_FAILURE {
+            ErrorReason::Capacity
+        } else {
+            ErrorReason::InvalidAsset
+        }
+    })
+}
+
+const ALLOCATION_FAILURE: &str = "Asset allocation failed";
 const WORK_BYTES: usize = 64 << 10;
 const WORK_RECORDS: usize = 1024;
 
 /// Grow private output from validated records instead of trusting unbounded counts.
 pub fn push<T>(output: &mut Vec<T>, value: T) -> Result<(), String> {
-    output.try_reserve(1).map_err(|error| error.to_string())?;
+    output.try_reserve(1).map_err(|_| ALLOCATION_FAILURE)?;
     output.push(value);
     Ok(())
 }
@@ -144,9 +214,6 @@ impl<'a> AssetReader<'a> {
     /// Fill an owned destination without assembling another encoded input buffer.
     pub async fn bytes(&mut self, count: usize) -> Result<Vec<u8>, String> {
         let mut output = Vec::new();
-        output
-            .try_reserve_exact(count)
-            .map_err(|error| error.to_string())?;
         while output.len() < count {
             let minimum = (count - output.len()).min(WORK_BYTES);
             let window = self
@@ -157,6 +224,9 @@ impl<'a> AssetReader<'a> {
             if available == 0 {
                 return Err("Truncated asset bytes".into());
             }
+            output
+                .try_reserve(available)
+                .map_err(|_| ALLOCATION_FAILURE)?;
             output.extend_from_slice(&window.bytes()[..available]);
             let next = self
                 .position
@@ -232,9 +302,6 @@ impl<'a> AssetReader<'a> {
     /// Retain one semantic UTF-8 string, checking every source chunk before appending.
     pub async fn text(&mut self, count: usize) -> Result<String, String> {
         let mut output = String::new();
-        output
-            .try_reserve_exact(count)
-            .map_err(|error| error.to_string())?;
         let mut remaining = count;
         let mut pending = [0; 4];
         let mut pending_len = 0;
@@ -248,6 +315,9 @@ impl<'a> AssetReader<'a> {
             if available == 0 {
                 return Err("Truncated asset string".into());
             }
+            output
+                .try_reserve(available + pending_len)
+                .map_err(|_| ALLOCATION_FAILURE)?;
             let bytes = &window.bytes()[..available];
             let mut start = 0;
             while pending_len != 0 && start < bytes.len() {

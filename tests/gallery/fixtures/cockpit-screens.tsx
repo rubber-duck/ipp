@@ -17,14 +17,12 @@ export function FlatCockpitScreen({
   contract,
   index = 0,
   skin = "glass",
-  tab = "scene",
   monitor,
 }: {
   font: Uint8Array<ArrayBuffer>;
   contract: FrameRateContract & GuiKitContract;
   index?: number;
   skin?: "glass" | "cybertron";
-  tab?: "scene" | "gui";
   monitor?: GalleryDiagnosticsMonitor | undefined;
 }) {
   const [state, setState] = useState(() => cockpitOptions({}));
@@ -43,14 +41,13 @@ export function FlatCockpitScreen({
         fontSize={16}
       >
         <CockpitPane
-          key={`${index}/${tab}`}
+          key={index}
           index={index}
           width={COCKPIT_SCREEN_WIDTH}
           height={COCKPIT_SCREEN_HEIGHT}
           state={{ ...state, skin }}
           contract={contract}
           monitor={monitor}
-          initialTab={tab}
           update={(patch) =>
             setState((previous) => cockpitOptions({ ...previous, ...patch }))
           }

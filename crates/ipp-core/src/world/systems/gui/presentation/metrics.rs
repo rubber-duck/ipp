@@ -3,147 +3,108 @@
 use crate::components::schema::ComponentLifecycle;
 use crate::world::WorldSimulationState;
 use crate::{EntityId, ErrorReason};
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
-/// Skin geometry on a shared theme entity or directly on a control.
-/// Negative one leaves a field unspecified. A control overrides its theme;
-/// absent geometry resolves to zero. Theme lengths follow GuiMetrics.em,
-/// control lengths are absolute, and ratios are dimensionless.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
-pub struct GuiMetrics {
-    /// Design em of shared lengths; zero keeps them absolute. Control overrides are absolute.
-    pub em: f32,
+enum MetricUnit {
+    Length,
+    Ratio,
+}
+
+macro_rules! gui_metrics {
+    ($($(#[$doc:meta])* $name:ident: $unit:ident),+ $(,)?) => {
+        /// Skin geometry on a shared theme entity or directly on a control.
+        /// Negative one leaves a field unspecified. A control overrides its
+        /// theme, and absent geometry resolves to zero.
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
+        pub struct GuiMetrics {
+            /// Design em of shared lengths. Zero keeps them absolute.
+            pub em: f32,
+            $(
+                $(#[$doc])*
+                #[default_value(-1.0)]
+                pub $name: f32,
+            )+
+        }
+
+        impl ComponentLifecycle for GuiMetrics {
+            fn validate_field(&self, _offset: u32) -> Result<(), ErrorReason> {
+                self.validate()
+            }
+
+            fn validate(&self) -> Result<(), ErrorReason> {
+                if self.em.is_finite() && self.em >= 0.0
+                    && [$(self.$name),+].into_iter().all(|v| v.is_finite() && (v == -1.0 || v >= 0.0))
+                {
+                    Ok(())
+                } else {
+                    Err(ErrorReason::InvalidValue)
+                }
+            }
+        }
+
+        impl GuiMetrics {
+            fn resolved(field: impl Fn(fn(&Self) -> f32, MetricUnit) -> f32) -> Self {
+                Self {
+                    em: 0.0,
+                    $($name: field(|value| value.$name, MetricUnit::$unit),)+
+                }
+            }
+        }
+    };
+}
+
+gui_metrics! {
     /// Minimum intrinsic control width.
-    pub min_width: f32,
+    min_width: Length,
     /// Minimum intrinsic control height.
-    pub min_height: f32,
+    min_height: Length,
     /// Text input left inset.
-    pub label_inset: f32,
+    label_inset: Length,
     /// Gap between a checkbox box and label.
-    pub label_gap: f32,
+    label_gap: Length,
     /// Slider rail thickness.
-    pub rail_thickness: f32,
+    rail_thickness: Length,
     /// Slider thumb side relative to the smaller control side.
-    pub thumb_ratio: f32,
+    thumb_ratio: Ratio,
     /// Checkbox indicator side relative to its box.
-    pub checkbox_ratio: f32,
+    checkbox_ratio: Ratio,
     /// Button or text input icon side relative to control height.
-    pub icon_ratio: f32,
+    icon_ratio: Ratio,
     /// Numeric step cell width relative to control height.
-    pub number_step_ratio: f32,
+    number_step_ratio: Ratio,
     /// Inset of a dial tick ring.
-    pub dial_inset: f32,
+    dial_inset: Length,
     /// Gap between dial ticks and value ring.
-    pub dial_gap: f32,
+    dial_gap: Length,
     /// Caret and composition underline thickness.
-    pub caret_width: f32,
+    caret_width: Length,
     /// Numeric step mark side.
-    pub step_mark: f32,
+    step_mark: Length,
     /// Colour control surface inset.
-    pub color_inset: f32,
+    color_inset: Length,
     /// Gap between colour surfaces.
-    pub color_gap: f32,
+    color_gap: Length,
     /// Colour rail width.
-    pub color_rail: f32,
+    color_rail: Length,
     /// Colour swatch height.
-    pub color_swatch: f32,
+    color_swatch: Length,
     /// Intrinsic colour field side.
-    pub color_field: f32,
+    color_field: Length,
     /// Colour field marker diameter.
-    pub color_marker: f32,
+    color_marker: Length,
     /// Colour rail thumb height.
-    pub color_thumb: f32,
+    color_thumb: Length,
     /// Scroll track thickness.
-    pub scroll_thickness: f32,
+    scroll_thickness: Length,
     /// Scroll track inset from the far side.
-    pub scroll_inset: f32,
+    scroll_inset: Length,
     /// Scroll track inset at each end.
-    pub scroll_end_inset: f32,
+    scroll_end_inset: Length,
     /// Scroll track tip inset relative to thickness.
-    pub scroll_tip_ratio: f32,
+    scroll_tip_ratio: Ratio,
     /// Minimum scroll thumb length relative to thickness.
-    pub scroll_min_thumb_ratio: f32,
-}
-
-impl Default for GuiMetrics {
-    fn default() -> Self {
-        Self {
-            em: 0.0,
-            min_width: -1.0,
-            min_height: -1.0,
-            label_inset: -1.0,
-            label_gap: -1.0,
-            rail_thickness: -1.0,
-            thumb_ratio: -1.0,
-            checkbox_ratio: -1.0,
-            icon_ratio: -1.0,
-            number_step_ratio: -1.0,
-            dial_inset: -1.0,
-            dial_gap: -1.0,
-            caret_width: -1.0,
-            step_mark: -1.0,
-            color_inset: -1.0,
-            color_gap: -1.0,
-            color_rail: -1.0,
-            color_swatch: -1.0,
-            color_field: -1.0,
-            color_marker: -1.0,
-            color_thumb: -1.0,
-            scroll_thickness: -1.0,
-            scroll_inset: -1.0,
-            scroll_end_inset: -1.0,
-            scroll_tip_ratio: -1.0,
-            scroll_min_thumb_ratio: -1.0,
-        }
-    }
-}
-
-impl ComponentLifecycle for GuiMetrics {
-    fn validate_field(&self, _offset: u32) -> Result<(), ErrorReason> {
-        self.validate()
-    }
-
-    fn validate(&self) -> Result<(), ErrorReason> {
-        if !self.em.is_finite() || self.em < 0.0 {
-            return Err(ErrorReason::InvalidValue);
-        }
-        let values = [
-            self.min_width,
-            self.min_height,
-            self.label_inset,
-            self.label_gap,
-            self.rail_thickness,
-            self.thumb_ratio,
-            self.checkbox_ratio,
-            self.icon_ratio,
-            self.number_step_ratio,
-            self.dial_inset,
-            self.dial_gap,
-            self.caret_width,
-            self.step_mark,
-            self.color_inset,
-            self.color_gap,
-            self.color_rail,
-            self.color_swatch,
-            self.color_field,
-            self.color_marker,
-            self.color_thumb,
-            self.scroll_thickness,
-            self.scroll_inset,
-            self.scroll_end_inset,
-            self.scroll_tip_ratio,
-            self.scroll_min_thumb_ratio,
-        ];
-        if values
-            .iter()
-            .all(|value| value.is_finite() && (*value == -1.0 || *value >= 0.0))
-        {
-            Ok(())
-        } else {
-            Err(ErrorReason::InvalidValue)
-        }
-    }
+    scroll_min_thumb_ratio: Ratio,
 }
 
 impl GuiMetrics {
@@ -163,45 +124,15 @@ impl GuiMetrics {
         let scale = shared.map_or(1.0, |metrics| {
             super::component::em_scale(metrics.em, font_size)
         });
-        let field = |get: fn(&Self) -> f32, ratio: bool| {
-            own.map(get)
-                .filter(|value| *value >= 0.0)
-                .unwrap_or_else(|| {
-                    shared.map(get).filter(|value| *value >= 0.0).unwrap_or(0.0)
-                        * if ratio {
-                            1.0
-                        } else {
-                            scale
-                        }
-                })
-        };
-        Self {
-            em: 0.0,
-            min_width: field(|value| value.min_width, false),
-            min_height: field(|value| value.min_height, false),
-            label_inset: field(|value| value.label_inset, false),
-            label_gap: field(|value| value.label_gap, false),
-            rail_thickness: field(|value| value.rail_thickness, false),
-            thumb_ratio: field(|value| value.thumb_ratio, true),
-            checkbox_ratio: field(|value| value.checkbox_ratio, true),
-            icon_ratio: field(|value| value.icon_ratio, true),
-            number_step_ratio: field(|value| value.number_step_ratio, true),
-            dial_inset: field(|value| value.dial_inset, false),
-            dial_gap: field(|value| value.dial_gap, false),
-            caret_width: field(|value| value.caret_width, false),
-            step_mark: field(|value| value.step_mark, false),
-            color_inset: field(|value| value.color_inset, false),
-            color_gap: field(|value| value.color_gap, false),
-            color_rail: field(|value| value.color_rail, false),
-            color_swatch: field(|value| value.color_swatch, false),
-            color_field: field(|value| value.color_field, false),
-            color_marker: field(|value| value.color_marker, false),
-            color_thumb: field(|value| value.color_thumb, false),
-            scroll_thickness: field(|value| value.scroll_thickness, false),
-            scroll_inset: field(|value| value.scroll_inset, false),
-            scroll_end_inset: field(|value| value.scroll_end_inset, false),
-            scroll_tip_ratio: field(|value| value.scroll_tip_ratio, true),
-            scroll_min_thumb_ratio: field(|value| value.scroll_min_thumb_ratio, true),
-        }
+
+        Self::resolved(|get, unit| {
+            own.map(get).filter(|v| *v >= 0.0).unwrap_or_else(|| {
+                let value = shared.map(get).filter(|v| *v >= 0.0).unwrap_or(0.0);
+                match unit {
+                    MetricUnit::Length => value * scale,
+                    MetricUnit::Ratio => value,
+                }
+            })
+        })
     }
 }

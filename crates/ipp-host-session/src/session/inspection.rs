@@ -3,7 +3,7 @@
 use crate::{HostServices, WorldSessionContext};
 use ipp_core::{EntityId, WorldContext};
 use ipp_protocol::world::{
-    EntityTreeNode, InspectionQuery, Response, ResponseBody, encode_response,
+    EntityTreeNode, InspectionQuery, Response, ResponseBody, encoded_response_size,
 };
 
 #[derive(Clone)]
@@ -127,171 +127,168 @@ fn trim_pointer_page(
 }
 
 impl<P: HostServices> WorldSessionContext<'_, P> {
-    pub(crate) fn inspection_page(
+    /// The caller can reuse a fitted page's size because correlation IDs are fixed-width.
+    /// Errors use ordinary response sizing instead.
+    pub(super) fn inspection_page(
         &self,
         query: InspectionQuery,
         request_id: u64,
         tick: u64,
         time: f64,
-    ) -> ResponseBody {
-        if query.collection == 5 {
-            return self.entity_tree_page(query, request_id, tick, time);
-        }
+    ) -> (ResponseBody, Option<usize>) {
         let count = query.limit as usize;
-        let mut body = ResponseBody::Inspect {
-            next: 0,
-            time,
-            entities: if query.collection == 1 {
-                self.world.entity_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            resources: if query.collection == 2 {
-                self.world
-                    .resource_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            controllers: if query.collection == 3 {
-                self.world
-                    .animation_controller_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            render_diagnostics: if query.collection == 4 {
-                self.world
-                    .render_diagnostic_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            gui_focus: if query.collection == 6 {
-                self.world
-                    .gui_focus_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            gui_pointers: if query.collection == 7 {
-                self.world
-                    .gui_pointer_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            gui_active_items: if query.collection == 9 {
-                self.world
-                    .gui_active_item_page(query.after, query.target, count + 1)
-            } else {
-                vec![]
-            },
-            canvas: if query.collection == 8 {
-                self.world.canvas_state().ok()
-            } else {
-                None
-            },
-            gui_preferences: if query.collection == 10 {
-                self.world.gui_preferences().ok()
-            } else {
-                None
-            },
+        let body = if query.collection == 5 {
+            match EntityTreeCursor::new(&self.world, &query) {
+                Ok(cursor) => ResponseBody::EntityTree {
+                    next: 0,
+                    time,
+                    nodes: cursor.take(count + 1).collect(),
+                },
+                Err(message) => {
+                    return (
+                        ResponseBody::Error {
+                            code: 1,
+                            message: message.into(),
+                        },
+                        None,
+                    );
+                }
+            }
+        } else {
+            ResponseBody::Inspect {
+                next: 0,
+                time,
+                entities: if query.collection == 1 {
+                    self.world.entity_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                resources: if query.collection == 2 {
+                    self.world
+                        .resource_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                controllers: if query.collection == 3 {
+                    self.world
+                        .animation_controller_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                render_diagnostics: if query.collection == 4 {
+                    self.world
+                        .render_diagnostic_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                gui_focus: if query.collection == 6 {
+                    self.world
+                        .gui_focus_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                gui_pointers: if query.collection == 7 {
+                    self.world
+                        .gui_pointer_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                gui_active_items: if query.collection == 9 {
+                    self.world
+                        .gui_active_item_page(query.after, query.target, count + 1)
+                } else {
+                    vec![]
+                },
+                canvas: if query.collection == 8 {
+                    self.world.canvas_state().ok()
+                } else {
+                    None
+                },
+                gui_preferences: if query.collection == 10 {
+                    self.world.gui_preferences().ok()
+                } else {
+                    None
+                },
+            }
+        };
+
+        let mut response = Response {
+            session: self.session.id,
+            request_id,
+            tick,
+            body,
         };
         let mut limit = count;
         loop {
-            let ResponseBody::Inspect {
-                next,
-                entities,
-                resources,
-                controllers,
-                render_diagnostics,
-                gui_focus,
-                gui_pointers,
-                gui_active_items,
-                ..
-            } = &mut body
-            else {
-                unreachable!()
-            };
-            macro_rules! trim {
-                ($items:ident, $identity:expr) => {
-                    if $items.len() > limit {
-                        $items.truncate(limit);
-                        *next = $items.last().map($identity).unwrap_or(0);
-                    }
-                };
-            }
-            trim!(entities, |item| item.id.to_bits());
-            trim!(resources, |item| item.id);
-            trim!(controllers, |item| item.id.to_bits());
-            trim!(render_diagnostics, |item| item.entity.to_bits());
-            trim!(gui_focus, |item| item.target.entity.to_bits());
-            trim!(gui_active_items, |item| item.group.to_bits());
-            trim_pointer_page(gui_pointers, limit, next);
-            let response = Response {
-                session: self.session.id,
-                request_id,
-                tick,
-                body,
-            };
-            match encode_response(&response) {
-                Ok(_) => return response.body,
-                Err(ipp_protocol::ProtocolError::Limit(_)) if limit > 1 => {
-                    limit /= 2;
-                    body = response.body;
+            let (description, records) = trim_page(&mut response.body, limit);
+            match encoded_response_size(&response) {
+                Ok(size) => return (response.body, Some(size)),
+                Err(ipp_protocol::ProtocolError::Limit(_)) if records > 1 && limit > 1 => {
+                    limit = records.min(limit) / 2;
                 }
                 Err(error) => {
-                    return ResponseBody::Error {
-                        code: 1,
-                        message: format!("Inspection record cannot be encoded: {error}"),
-                    };
+                    return (
+                        ResponseBody::Error {
+                            code: 1,
+                            message: format!("{description} cannot be encoded: {error}"),
+                        },
+                        None,
+                    );
                 }
             }
         }
     }
+}
 
-    fn entity_tree_page(
-        &self,
-        query: InspectionQuery,
-        request_id: u64,
-        tick: u64,
-        time: f64,
-    ) -> ResponseBody {
-        let cursor = match EntityTreeCursor::new(&self.world, &query) {
-            Ok(cursor) => cursor,
-            Err(message) => {
-                return ResponseBody::Error {
-                    code: 1,
-                    message: message.into(),
-                };
+/// Trim in place, keeping the previous cursor when all remaining records fit.
+fn trim_page(body: &mut ResponseBody, limit: usize) -> (&'static str, usize) {
+    macro_rules! trim {
+        ($items:ident, $next:ident, $identity:expr) => {
+            if $items.len() > limit {
+                $items.truncate(limit);
+                *$next = $items.last().map($identity).unwrap_or(0);
             }
         };
-        let nodes: Vec<_> = cursor.take(query.limit as usize + 1).collect();
+    }
 
-        let mut limit = query.limit as usize;
-        loop {
-            let next = if nodes.len() > limit {
-                nodes[limit - 1].id.to_bits()
-            } else {
-                0
-            };
-            let response = Response {
-                session: self.session.id,
-                request_id,
-                tick,
-                body: ResponseBody::EntityTree {
-                    next,
-                    time,
-                    nodes: nodes[..nodes.len().min(limit)].to_vec(),
-                },
-            };
-            match encode_response(&response) {
-                Ok(_) => return response.body,
-                Err(ipp_protocol::ProtocolError::Limit(_)) if limit > 1 => limit /= 2,
-                Err(error) => {
-                    return ResponseBody::Error {
-                        code: 1,
-                        message: format!("Tree page cannot be encoded: {error}"),
-                    };
-                }
-            }
+    match body {
+        ResponseBody::EntityTree {
+            nodes,
+            next,
+            ..
+        } => {
+            trim!(nodes, next, |node| node.id.to_bits());
+            ("Tree page", nodes.len())
         }
+        ResponseBody::Inspect {
+            next,
+            entities,
+            resources,
+            controllers,
+            render_diagnostics,
+            gui_focus,
+            gui_pointers,
+            gui_active_items,
+            ..
+        } => {
+            trim!(entities, next, |item| item.id.to_bits());
+            trim!(resources, next, |item| item.id);
+            trim!(controllers, next, |item| item.id.to_bits());
+            trim!(render_diagnostics, next, |item| item.entity.to_bits());
+            trim!(gui_focus, next, |item| item.target.entity.to_bits());
+            trim!(gui_active_items, next, |item| item.group.to_bits());
+            trim_pointer_page(gui_pointers, limit, next);
+
+            let records = entities.len()
+                + resources.len()
+                + controllers.len()
+                + render_diagnostics.len()
+                + gui_focus.len()
+                + gui_active_items.len()
+                + gui_pointers.len();
+            ("Inspection record", records)
+        }
+        _ => unreachable!("only inspection responses are paged"),
     }
 }
 

@@ -157,6 +157,7 @@ impl<D: RenderDevice> GuiSurfaceStorages<D> {
 /// Renderer-owned retained GUI geometry of one World: box CPU records and the GPU
 /// storage of each Surface's shape and glyph batches.
 pub struct GuiBatchRenderCache<D: RenderDevice> {
+    pub(in crate::services::render) prepared: Option<super::super::canvas::draw::PreparedGui>,
     device: Rc<RefCell<D>>,
     cpu_primitives: BTreeMap<PrimitiveKey, CachedPrimitiveGeometry>,
     analytic: bool,
@@ -182,6 +183,8 @@ pub struct GuiBatchRenderCache<D: RenderDevice> {
     glyph_scratch: GuiCommitScratch<GuiGlyphRecord>,
     draw_order: GuiDrawOrder,
     frame: u64,
+    /// Recompute batch boundaries when the first recently changed box settles.
+    rebatch_at: u64,
     /// Parameter blocks and slot lanes of the Surface's custom paint instances.
     pub(crate) paints: CanvasPaintBlocks,
 }
@@ -191,6 +194,7 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
     pub fn new(device: Rc<RefCell<D>>) -> Self {
         Self {
             device,
+            prepared: None,
             cpu_primitives: BTreeMap::new(),
             analytic: false,
             storage: BTreeMap::new(),
@@ -207,6 +211,7 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
             glyph_scratch: GuiCommitScratch::default(),
             draw_order: GuiDrawOrder::default(),
             frame: 0,
+            rebatch_at: u64::MAX,
             paints: CanvasPaintBlocks::default(),
         }
     }
@@ -221,6 +226,7 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
 
     /// Clear all retained GPU storage and CPU geometry cache entries.
     pub fn clear(&mut self) {
+        self.prepared = None;
         let mut device = self.device.borrow_mut();
         for (_, storage) in std::mem::take(&mut self.storage) {
             storage.delete(&mut device);
@@ -244,6 +250,8 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
 
     /// Start collecting the retained batches of one Surface submission.
     pub fn begin_surface(&mut self, entity: ipp_core::EntityId) {
+        self.prepared = None;
+        self.rebatch_at = u64::MAX;
         self.entity = entity;
         self.order.clear();
         self.shape_pieces.clear();
@@ -383,10 +391,14 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
                 continue;
             }
 
+            let volatile = cached.volatile_until > self.frame;
+            if volatile {
+                self.rebatch_at = self.rebatch_at.min(cached.volatile_until);
+            }
             self.run_boxes.push(RunBox {
                 identity: style.identity,
                 hash: cached.hash,
-                volatile: cached.volatile_until > self.frame,
+                volatile,
                 boundary: cached.boundary,
                 shape: GuiShapeItem {
                     records: cached.records.len(),
@@ -683,8 +695,8 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
 
     /// End-of-frame maintenance: release stale GPU storage and CPU geometry.
     ///
-    /// `surfaces` is `None` when submission did not complete. Unused work then cannot be
-    /// told apart from undrawn work, so everything is kept.
+    /// Without a fresh submission (replay or interrupted draw), keep storage
+    /// alive and still age volatile batches so they eventually coalesce.
     pub fn finish_frame(&mut self, surfaces: Option<&RetainedSurfaceSubmission<'_>>) {
         if let Some(surfaces) = surfaces {
             let frame = self.frame;
@@ -710,6 +722,9 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
         }
 
         self.frame += 1;
+        if self.frame >= self.rebatch_at {
+            self.prepared = None;
+        }
     }
 }
 

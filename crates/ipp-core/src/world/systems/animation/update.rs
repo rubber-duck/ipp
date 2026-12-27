@@ -332,31 +332,20 @@ impl AnimationAccess<'_, '_> {
                         let program = match &mut runtime.source {
                             AnimationTransitionSource::Frozen {
                                 values,
-                                bindings,
                                 prepared,
                                 ..
-                            } => {
-                                if let Some(program) = prepared.take() {
-                                    program.retarget_frozen(
-                                        controller,
-                                        values,
-                                        &self.context.world.components,
-                                    )?
-                                } else {
-                                    super::controller::AnimationTransitionProgram::bind_frozen(
-                                        bindings,
-                                        controller,
-                                        values,
-                                        &self.context.world.components,
-                                    )?
-                                }
-                            }
+                            } => super::controller::AnimationTransitionProgram::bind_frozen(
+                                prepared.take(),
+                                controller,
+                                values,
+                                &self.context.world.components,
+                            )?,
                             AnimationTransitionSource::Live(source) => {
                                 let source =
                                     if source.snapshot.state == AnimationPlaybackStatus::Stopped {
                                         None
                                     } else {
-                                        Some(source.as_mut())
+                                        Some(source.as_ref())
                                     };
                                 super::controller::AnimationTransitionProgram::bind(
                                     source,

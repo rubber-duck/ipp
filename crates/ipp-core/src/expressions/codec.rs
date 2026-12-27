@@ -16,6 +16,75 @@ pub const EXPRESSION_MAX_ITEMS: u32 = super::preparation::MAX_ITEMS as u32;
 /// Maximum UTF-8 bytes in each input name or text constant (1 MiB).
 pub const EXPRESSION_MAX_STRING_BYTES: usize = 1024 * 1024;
 
+// Both slice and streaming codecs share these values with the target export.
+const INPUT: u8 = 0;
+const CONSTANT: u8 = 1;
+const UNARY: u8 = 2;
+const BINARY: u8 = 3;
+const CLAMP: u8 = 4;
+const TERNARY: u8 = 5;
+const FALLBACK: u8 = 6;
+
+impl ExpressionNode {
+    /// Node names and bytes in the contract's export order.
+    pub const FORMAT_TAGS: &[(&str, u8)] = &[
+        ("input", INPUT),
+        ("constant", CONSTANT),
+        ("unary", UNARY),
+        ("binary", BINARY),
+        ("clamp", CLAMP),
+        ("fallback", FALLBACK),
+        ("ternary", TERNARY),
+    ];
+}
+
+macro_rules! operator_tags {
+    ($ty:ident { $($variant:ident = $tag:literal => $name:literal,)+ }) => {
+        impl $ty {
+            /// Operator names and bytes in the contract's export order.
+            pub const FORMAT_TAGS: &[(&str, u8)] = &[$(($name, $tag),)+];
+
+            fn tag(self) -> u8 {
+                match self {
+                    $(Self::$variant => $tag,)+
+                }
+            }
+
+            fn from_tag(tag: u8) -> Result<Self, ExpressionCodecError> {
+                match tag {
+                    $($tag => Ok(Self::$variant),)+
+                    _ => Err(ExpressionCodecError::InvalidTag),
+                }
+            }
+        }
+    };
+}
+
+operator_tags! {
+    UnaryOperator {
+        Negate = 0 => "negate",
+        Absolute = 1 => "absolute",
+        Not = 2 => "not",
+        Length = 3 => "length",
+    }
+}
+
+operator_tags! {
+    BinaryOperator {
+        Add = 0 => "add",
+        Subtract = 1 => "subtract",
+        Multiply = 2 => "multiply",
+        Divide = 3 => "divide",
+        Minimum = 4 => "minimum",
+        Maximum = 5 => "maximum",
+        Equal = 6 => "equal",
+        Less = 7 => "less",
+        Greater = 8 => "greater",
+        And = 9 => "and",
+        Or = 10 => "or",
+    }
+}
+
 /// Refused portable declaration, distinct from per-sample evaluation invalidity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpressionCodecError {
@@ -85,6 +154,21 @@ impl ExpressionDeclaration {
     /// All nodes (including unused nodes) undergo the same semantic validation as preparation.
     /// The caller prepares the result separately; decoding never builds an execution plan.
     pub fn decode(bytes: &[u8]) -> Result<Self, ExpressionCodecError> {
+        let declaration = Self::parse(bytes)?;
+        validate_declaration(&declaration)?;
+        Ok(declaration)
+    }
+
+    /// Asset loading validates during preparation. The unvalidated graph never escapes.
+    pub(crate) fn decode_prepared(
+        bytes: &[u8],
+    ) -> Result<(Self, PreparedExpression), ExpressionCodecError> {
+        let declaration = Self::parse(bytes)?;
+        let prepared = PreparedExpression::prepare(&declaration)?;
+        Ok((declaration, prepared))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, ExpressionCodecError> {
         if bytes.len() > EXPRESSION_MAX_BYTES {
             return Err(ExpressionCodecError::LimitExceeded);
         }
@@ -156,13 +240,11 @@ impl ExpressionDeclaration {
             return Err(ExpressionCodecError::TrailingBytes);
         }
 
-        let declaration = Self {
+        Ok(Self {
             inputs,
             nodes,
             output,
-        };
-        validate_declaration(&declaration)?;
-        Ok(declaration)
+        })
     }
 }
 
@@ -249,19 +331,19 @@ fn encode_declaration(
     for node in &declaration.nodes {
         match node {
             ExpressionNode::Input(slot) => {
-                writer.u8(0)?;
+                writer.u8(INPUT)?;
                 writer.index(*slot)?;
             }
             ExpressionNode::Constant(value) => {
-                writer.u8(1)?;
+                writer.u8(CONSTANT)?;
                 writer.value(value)?;
             }
             ExpressionNode::Unary {
                 operator,
                 operand,
             } => {
-                writer.u8(2)?;
-                writer.u8(encode_unary(*operator))?;
+                writer.u8(UNARY)?;
+                writer.u8(operator.tag())?;
                 writer.index(*operand)?;
             }
             ExpressionNode::Binary {
@@ -269,8 +351,8 @@ fn encode_declaration(
                 left,
                 right,
             } => {
-                writer.u8(3)?;
-                writer.u8(encode_binary(*operator))?;
+                writer.u8(BINARY)?;
+                writer.u8(operator.tag())?;
                 writer.index(*left)?;
                 writer.index(*right)?;
             }
@@ -279,7 +361,7 @@ fn encode_declaration(
                 minimum,
                 maximum,
             } => {
-                writer.u8(4)?;
+                writer.u8(CLAMP)?;
                 writer.index(*value)?;
                 writer.index(*minimum)?;
                 writer.index(*maximum)?;
@@ -289,7 +371,7 @@ fn encode_declaration(
                 then_node,
                 else_node,
             } => {
-                writer.u8(5)?;
+                writer.u8(TERNARY)?;
                 writer.index(*condition)?;
                 writer.index(*then_node)?;
                 writer.index(*else_node)?;
@@ -298,7 +380,7 @@ fn encode_declaration(
                 value,
                 replacement,
             } => {
-                writer.u8(6)?;
+                writer.u8(FALLBACK)?;
                 writer.index(*value)?;
                 writer.index(*replacement)?;
             }
@@ -375,28 +457,28 @@ impl<'a> Reader<'a> {
 
     fn node(&mut self) -> Result<ExpressionNode, ExpressionCodecError> {
         Ok(match self.u8()? {
-            0 => ExpressionNode::Input(self.index()?),
-            1 => ExpressionNode::Constant(self.value()?),
-            2 => ExpressionNode::Unary {
-                operator: decode_unary(self.u8()?)?,
+            INPUT => ExpressionNode::Input(self.index()?),
+            CONSTANT => ExpressionNode::Constant(self.value()?),
+            UNARY => ExpressionNode::Unary {
+                operator: UnaryOperator::from_tag(self.u8()?)?,
                 operand: self.index()?,
             },
-            3 => ExpressionNode::Binary {
-                operator: decode_binary(self.u8()?)?,
+            BINARY => ExpressionNode::Binary {
+                operator: BinaryOperator::from_tag(self.u8()?)?,
                 left: self.index()?,
                 right: self.index()?,
             },
-            4 => ExpressionNode::Clamp {
+            CLAMP => ExpressionNode::Clamp {
                 value: self.index()?,
                 minimum: self.index()?,
                 maximum: self.index()?,
             },
-            5 => ExpressionNode::Ternary {
+            TERNARY => ExpressionNode::Ternary {
                 condition: self.index()?,
                 then_node: self.index()?,
                 else_node: self.index()?,
             },
-            6 => ExpressionNode::Fallback {
+            FALLBACK => ExpressionNode::Fallback {
                 value: self.index()?,
                 replacement: self.index()?,
             },
@@ -440,63 +522,29 @@ fn decode_kind(tag: u8) -> Result<DynamicPropertyKind, ExpressionCodecError> {
     })
 }
 
-fn encode_unary(operator: UnaryOperator) -> u8 {
-    match operator {
-        UnaryOperator::Negate => 0,
-        UnaryOperator::Absolute => 1,
-        UnaryOperator::Not => 2,
-        UnaryOperator::Length => 3,
-    }
-}
-
-fn decode_unary(tag: u8) -> Result<UnaryOperator, ExpressionCodecError> {
-    Ok(match tag {
-        0 => UnaryOperator::Negate,
-        1 => UnaryOperator::Absolute,
-        2 => UnaryOperator::Not,
-        3 => UnaryOperator::Length,
-        _ => return Err(ExpressionCodecError::InvalidTag),
-    })
-}
-
-fn encode_binary(operator: BinaryOperator) -> u8 {
-    match operator {
-        BinaryOperator::Add => 0,
-        BinaryOperator::Subtract => 1,
-        BinaryOperator::Multiply => 2,
-        BinaryOperator::Divide => 3,
-        BinaryOperator::Minimum => 4,
-        BinaryOperator::Maximum => 5,
-        BinaryOperator::Equal => 6,
-        BinaryOperator::Less => 7,
-        BinaryOperator::Greater => 8,
-        BinaryOperator::And => 9,
-        BinaryOperator::Or => 10,
-    }
-}
-
-fn decode_binary(tag: u8) -> Result<BinaryOperator, ExpressionCodecError> {
-    Ok(match tag {
-        0 => BinaryOperator::Add,
-        1 => BinaryOperator::Subtract,
-        2 => BinaryOperator::Multiply,
-        3 => BinaryOperator::Divide,
-        4 => BinaryOperator::Minimum,
-        5 => BinaryOperator::Maximum,
-        6 => BinaryOperator::Equal,
-        7 => BinaryOperator::Less,
-        8 => BinaryOperator::Greater,
-        9 => BinaryOperator::And,
-        10 => BinaryOperator::Or,
-        _ => return Err(ExpressionCodecError::InvalidTag),
-    })
-}
-
 impl ExpressionDeclaration {
     /// Decode a bounded IPPE graph from windows into its private typed declaration.
     pub async fn decode_reader(
         reader: &mut dyn crate::services::io::IoReader,
     ) -> Result<Self, String> {
+        let declaration = Self::parse_reader(reader).await?;
+        super::preparation::validate_declaration_async(&declaration)
+            .await
+            .map_err(|error| ExpressionCodecError::from(error).to_string())?;
+        Ok(declaration)
+    }
+
+    pub(crate) async fn decode_prepared_reader(
+        reader: &mut dyn crate::services::io::IoReader,
+    ) -> Result<(Self, PreparedExpression), String> {
+        let declaration = Self::parse_reader(reader).await?;
+        let prepared = PreparedExpression::prepare_async(&declaration)
+            .await
+            .map_err(|error| ExpressionCodecError::from(error).to_string())?;
+        Ok((declaration, prepared))
+    }
+
+    async fn parse_reader(reader: &mut dyn crate::services::io::IoReader) -> Result<Self, String> {
         use crate::services::asset_management::decode::{AssetReader, push};
         async fn count(input: &mut AssetReader<'_>) -> Result<usize, String> {
             let count = input.u32().await?;
@@ -557,29 +605,30 @@ impl ExpressionDeclaration {
         let mut nodes = Vec::new();
         for _ in 0..node_count {
             let node = match input.u8().await? {
-                0 => ExpressionNode::Input(input.u32().await? as usize),
-                1 => ExpressionNode::Constant(value(&mut input).await?),
-                2 => ExpressionNode::Unary {
-                    operator: decode_unary(input.u8().await?).map_err(|error| error.to_string())?,
+                INPUT => ExpressionNode::Input(input.u32().await? as usize),
+                CONSTANT => ExpressionNode::Constant(value(&mut input).await?),
+                UNARY => ExpressionNode::Unary {
+                    operator: UnaryOperator::from_tag(input.u8().await?)
+                        .map_err(|error| error.to_string())?,
                     operand: input.u32().await? as usize,
                 },
-                3 => ExpressionNode::Binary {
-                    operator: decode_binary(input.u8().await?)
+                BINARY => ExpressionNode::Binary {
+                    operator: BinaryOperator::from_tag(input.u8().await?)
                         .map_err(|error| error.to_string())?,
                     left: input.u32().await? as usize,
                     right: input.u32().await? as usize,
                 },
-                4 => ExpressionNode::Clamp {
+                CLAMP => ExpressionNode::Clamp {
                     value: input.u32().await? as usize,
                     minimum: input.u32().await? as usize,
                     maximum: input.u32().await? as usize,
                 },
-                5 => ExpressionNode::Ternary {
+                TERNARY => ExpressionNode::Ternary {
                     condition: input.u32().await? as usize,
                     then_node: input.u32().await? as usize,
                     else_node: input.u32().await? as usize,
                 },
-                6 => ExpressionNode::Fallback {
+                FALLBACK => ExpressionNode::Fallback {
                     value: input.u32().await? as usize,
                     replacement: input.u32().await? as usize,
                 },
@@ -600,15 +649,11 @@ impl ExpressionDeclaration {
             }
         }
         input.finish().await?;
-        let declaration = Self {
+        Ok(Self {
             inputs,
             nodes,
             output,
-        };
-        super::preparation::validate_declaration_async(&declaration)
-            .await
-            .map_err(|error| format!("Invalid expression declaration: {error:?}"))?;
-        Ok(declaration)
+        })
     }
 }
 
@@ -631,11 +676,11 @@ impl ExpressionDeclaration {
         for node in &self.nodes {
             match node {
                 ExpressionNode::Input(slot) => {
-                    output.byte(0).await?;
+                    output.byte(INPUT).await?;
                     output.count(*slot).await?;
                 }
                 ExpressionNode::Constant(value) => {
-                    output.byte(1).await?;
+                    output.byte(CONSTANT).await?;
                     if let DynamicValue::Text(text) = value {
                         output
                             .byte(encode_kind(value.kind()).map_err(|error| error.to_string())?)
@@ -656,7 +701,7 @@ impl ExpressionDeclaration {
                     operator,
                     operand,
                 } => {
-                    output.write(&[2, encode_unary(*operator)]).await?;
+                    output.write(&[UNARY, operator.tag()]).await?;
                     output.count(*operand).await?;
                 }
                 ExpressionNode::Binary {
@@ -664,7 +709,7 @@ impl ExpressionDeclaration {
                     left,
                     right,
                 } => {
-                    output.write(&[3, encode_binary(*operator)]).await?;
+                    output.write(&[BINARY, operator.tag()]).await?;
                     output.count(*left).await?;
                     output.count(*right).await?;
                 }
@@ -673,7 +718,7 @@ impl ExpressionDeclaration {
                     minimum,
                     maximum,
                 } => {
-                    output.byte(4).await?;
+                    output.byte(CLAMP).await?;
                     for index in [value, minimum, maximum] {
                         output.count(*index).await?;
                     }
@@ -683,7 +728,7 @@ impl ExpressionDeclaration {
                     then_node,
                     else_node,
                 } => {
-                    output.byte(5).await?;
+                    output.byte(TERNARY).await?;
                     for index in [condition, then_node, else_node] {
                         output.count(*index).await?;
                     }
@@ -692,7 +737,7 @@ impl ExpressionDeclaration {
                     value,
                     replacement,
                 } => {
-                    output.byte(6).await?;
+                    output.byte(FALLBACK).await?;
                     output.count(*value).await?;
                     output.count(*replacement).await?;
                 }

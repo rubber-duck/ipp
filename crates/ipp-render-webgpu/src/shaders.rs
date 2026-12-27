@@ -1,80 +1,46 @@
-//! Backend selection, authored paint compilation and immutable paint binding.
+//! Backend selection and authored paint compilation.
 
-use std::{any::Any, fmt::Write, rc::Rc};
+use std::{fmt::Write, rc::Rc};
 
-use ipp_core::{
-    HostRuntime, WorldPublicationId,
-    services::asset_management::{
-        Asset, AssetLoadFailure, AssetLoader, AsyncAssetLoader,
-        formats::{
-            ipp_shader::{IppShaderTarget, lower, validate_paint},
-            shader::{ShaderDefinition, ShaderParameterKind},
-        },
+use ipp_core::services::asset_management::{
+    AssetLoader,
+    formats::{
+        ipp_shader::{IppShaderTarget, lower, validate_paint},
+        shader::{ShaderDefinition, ShaderParameterKind},
     },
-    systems::canvas::CanvasPaintInstance,
 };
+use ipp_render_scene::assets::{self, MAX_PAINT_PARAMETERS};
 
 use crate::{canvas_device::CanvasProgram, device::Graphics as Device};
 
 pub(super) const BACKEND: &str = "glsl-es-300";
-const MAX_PAINT_PARAMETERS: usize = 16;
 
 pub(super) enum Program {
     Canvas(Rc<CanvasProgram>),
     Mesh(crate::custom_mesh::MaterialProgram),
 }
 
-pub(super) struct WebGpuShader {
-    pub definition: ShaderDefinition,
-    pub program: Option<Program>,
-}
-
-impl Asset for WebGpuShader {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn decoded(&self) -> &dyn Any {
-        &self.definition
-    }
-
-    fn invalidate_graphics(&mut self) {
-        self.program = None;
-    }
-
-    fn graphics_ready(&self) -> Option<bool> {
-        Some(self.program.is_some())
-    }
-
-    fn resident_bytes(&self) -> usize {
-        self.definition.resident_bytes()
+impl Program {
+    pub(super) fn canvas(&self) -> Option<&Rc<CanvasProgram>> {
+        match self {
+            Self::Canvas(program) => Some(program),
+            Self::Mesh(_) => None,
+        }
     }
 }
+
+pub(super) type WebGpuShader = assets::Shader<Program>;
 
 pub(super) fn loader(device: Rc<Device>) -> impl AssetLoader<Data = WebGpuShader> {
-    AsyncAssetLoader::new(move |mut source| async move {
-        let definition = ShaderDefinition::decode_reader(&mut *source).await?;
-        let result = if definition.is_paint() {
-            compile_paint(&device, &definition)
+    assets::shader_loader(async move |definition| {
+        if definition.is_paint() {
+            compile_paint(&device, definition)
                 .await
                 .map(Program::Canvas)
         } else {
-            crate::custom_mesh::compile(&device, &definition)
+            crate::custom_mesh::compile(&device, definition)
                 .await
                 .map(Program::Mesh)
-        };
-        match result {
-            Ok(program) => Ok(WebGpuShader {
-                definition,
-                program: Some(program),
-            }),
-            Err(error) => Err(AssetLoadFailure::with_decoded(
-                error,
-                WebGpuShader {
-                    definition,
-                    program: None,
-                },
-            )),
         }
     })
 }
@@ -141,62 +107,6 @@ async fn compile_paint(
     source.push_str(&body);
     source.push_str("\n}\n");
     device.canvas.paint(&device.device, &source).await
-}
-
-pub(super) struct AuthoredPaint<'a> {
-    program: &'a Rc<CanvasProgram>,
-    values: [[f32; 4]; MAX_PAINT_PARAMETERS],
-    count: usize,
-}
-
-impl<'a> AuthoredPaint<'a> {
-    pub(super) fn resolve(
-        host: &'a HostRuntime,
-        publication: WorldPublicationId,
-        paint: &CanvasPaintInstance,
-    ) -> Option<Self> {
-        let shader = host
-            .publication_resource(publication, paint.shader?)?
-            .data()?
-            .as_any()
-            .downcast_ref::<WebGpuShader>()?;
-        if !shader.definition.is_paint() {
-            return None;
-        }
-        let Program::Canvas(program) = shader.program.as_ref()? else {
-            return None;
-        };
-        let count = shader.definition.parameters.len();
-        let mut values = [[0.0; 4]; MAX_PAINT_PARAMETERS];
-        for (index, (name, kind)) in shader.definition.parameters.iter().enumerate() {
-            let (_, value) = paint
-                .properties
-                .iter()
-                .find(|(parameter, _)| parameter.as_ref() == name)?;
-            if ShaderParameterKind::from_value(value).ok()? != *kind || value.validate().is_err() {
-                return None;
-            }
-            let floats = value.floats()?;
-            values[index][..floats.len()].copy_from_slice(floats);
-        }
-        Some(Self {
-            program,
-            values,
-            count,
-        })
-    }
-
-    pub(super) fn parameters(&self) -> PaintParameters<'_> {
-        PaintParameters {
-            program: self.program,
-            values: &self.values[..self.count],
-        }
-    }
-}
-
-pub(super) struct PaintParameters<'a> {
-    pub program: &'a Rc<CanvasProgram>,
-    pub values: &'a [[f32; 4]],
 }
 
 /// Lower the GLSL fragment variants with their per-primitive derivative policy.

@@ -19,12 +19,10 @@ fn animation_transition_tag_spaces_are_known_by_id_and_name() {
     assert_eq!(tag_space_name(38).unwrap(), "presentation-error");
     for (tag, name) in [
         (39, "lifecycle-watch-change"),
-        (40, "lifecycle-watch-target"),
         (41, "lifecycle-watch-record"),
         (42, "lifecycle-membership-result"),
         (43, "lifecycle-target-lifetime"),
         (44, "lifecycle-membership-rejection"),
-        (45, "lifecycle-watch-kinds"),
     ] {
         assert_eq!(tag_space_name(tag).unwrap(), name);
         assert!(is_tag_space_name(name));
@@ -60,7 +58,11 @@ fn animation_transition_tag_spaces_are_known_by_id_and_name() {
     assert!(is_tag_space_name("gui-client-input"));
     assert_eq!(tag_space_name(68).unwrap(), "animation-motion-mode");
     assert!(is_tag_space_name("animation-motion-mode"));
-    assert!(tag_space_name(69).is_err());
+    assert_eq!(tag_space_name(69).unwrap(), "physics-callback-phase");
+    assert!(is_tag_space_name("physics-callback-phase"));
+    assert_eq!(tag_space_name(70).unwrap(), "presentation-capture");
+    assert!(is_tag_space_name("presentation-capture"));
+    assert!(tag_space_name(71).is_err());
     assert!(!is_tag_space_name("animation-transition-unknown"));
     assert!(!is_tag_space_name("lifecycle-watch-unknown"));
 }

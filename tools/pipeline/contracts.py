@@ -81,6 +81,15 @@ COMPONENTS = [
     "PlotCalloutStyle",
     "PlotCalloutPaint",
     "PlotAxisPaint",
+    "PhysicsRigidBody",
+    "PhysicsCollider",
+    "PhysicsJoint",
+    "PhysicsSoftBody",
+    "PhysicsParticlePoint",
+    "PhysicsCharacterController",
+    "PhysicsVehicleController",
+    "PhysicsSoftSkin",
+    "PhysicsPoseController",
 ]
 
 

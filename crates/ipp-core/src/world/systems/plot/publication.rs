@@ -746,7 +746,7 @@ impl PlotSystem {
                     let instance =
                         super::paint::paint_target(world.world, chart.target.entity, component)
                             .and_then(|target| {
-                                super::paint::paint_instance(
+                                crate::systems::canvas::update::paint_instance(
                                     world.world,
                                     world.asset_resources(),
                                     target,

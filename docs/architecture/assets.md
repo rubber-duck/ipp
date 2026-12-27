@@ -10,7 +10,7 @@ The Host's AssetManagementService directly owns catalog, providers and acquisiti
 
 ## Asset lifecycle propagation
 
-The Host forwards asset changes through every World's [System lifecycle boundary](runtime.md#lifecycle-and-state-access) and retained completed publications, including frozen branches. Consumers own invalidation/recovery; the lifecycle publisher owns subscriptions, never loading. Finish all invalidation before release/reuse; asynchronous client delivery cannot hold that barrier. Update-requested destructive releases wait for all World updates and temporary service borrows to end.
+The Host forwards asset changes through every World's [System lifecycle boundary](runtime.md#lifecycle-and-state-access) and retained completed publications, including frozen branches. Consumers own invalidation and recovery. Clients inspect resource state separately from component watches. Finish all invalidation before release/reuse; asynchronous client delivery cannot hold that barrier. Update-requested destructive releases wait for all World updates and temporary service borrows to end.
 
 ## Assets shared between worlds
 

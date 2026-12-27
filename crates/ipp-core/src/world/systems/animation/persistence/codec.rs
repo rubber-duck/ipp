@@ -382,37 +382,27 @@ fn encode_target(
     writer: &mut WorldBinaryWriter,
     target: &AnimationTrackTarget,
 ) -> Result<(), String> {
-    match target {
-        AnimationTrackTarget::EntityLink => {
-            writer.u8(3)?;
-            writer.u16(0)?;
-            writer.count(0)?;
-        }
-        AnimationTrackTarget::AnimationProperty(property) => {
-            writer.u8(0)?;
-            writer.u16(property.component)?;
-            writer.count(property.offsets.len())?;
-            for offset in &property.offsets {
-                writer.u32(*offset)?;
-            }
-        }
-        AnimationTrackTarget::Joints(joints) => {
-            writer.u8(1)?;
-            writer.u16(0)?;
-            writer.count(joints.len())?;
-            for joint in joints {
-                writer.u32(*joint)?;
-            }
-        }
+    let (tag, component) = match target {
+        AnimationTrackTarget::AnimationProperty(property) => (0, property.component),
+        AnimationTrackTarget::Joints(_) => (1, 0),
         AnimationTrackTarget::DynamicProperty {
             component,
-            name,
-        } => {
-            writer.u8(2)?;
-            writer.u16(*component)?;
-            writer.count(0)?;
-            writer.string(name)?;
-        }
+            ..
+        } => (2, *component),
+        AnimationTrackTarget::EntityLink => (3, 0),
+    };
+    writer.u8(tag)?;
+    writer.u16(component)?;
+    writer.count(target.indices().len())?;
+    for index in target.indices() {
+        writer.u32(*index)?;
+    }
+    if let AnimationTrackTarget::DynamicProperty {
+        name,
+        ..
+    } = target
+    {
+        writer.string(name)?;
     }
     Ok(())
 }
@@ -637,48 +627,38 @@ pub(in crate::world::systems::animation) fn validate_values(
         {
             return Err("Invalid saved transition start time".into());
         }
-        match &transition.source {
-            AnimationPersistentTransitionSource::Live(source) => {
-                validate_controller(source, false, id)?;
-                if source
-                    .description
-                    .drivers
-                    .iter()
-                    .any(|driver| matches!(driver.property, AnimationTrackTarget::EntityLink))
-                {
-                    return Err("Structural tracks cannot be transition sources".into());
-                }
+        let source = transition.source.controller();
+        validate_controller(source, false, id)?;
+        if source
+            .description
+            .drivers
+            .iter()
+            .any(|driver| matches!(driver.property, AnimationTrackTarget::EntityLink))
+        {
+            return Err("Structural tracks cannot be transition sources".into());
+        }
+
+        if let AnimationPersistentTransitionSource::Frozen {
+            values,
+            reference_time,
+            reference_duration,
+            ..
+        } = &transition.source
+        {
+            if values.len() > 65536
+                || !reference_duration.is_finite()
+                || *reference_duration < 0.0
+                || !reference_time.is_finite()
+                || *reference_time < 0.0
+                || reference_time > reference_duration
+            {
+                return Err("Invalid saved frozen transition metadata".into());
             }
-            AnimationPersistentTransitionSource::Frozen {
-                values,
-                bindings,
-                reference_time,
-                reference_duration,
-            } => {
-                validate_controller(bindings, false, id)?;
-                if bindings
-                    .description
-                    .drivers
-                    .iter()
-                    .any(|driver| matches!(driver.property, AnimationTrackTarget::EntityLink))
-                {
-                    return Err("Structural tracks cannot be transition sources".into());
-                }
-                if values.len() > 65536
-                    || !reference_duration.is_finite()
-                    || *reference_duration < 0.0
-                    || !reference_time.is_finite()
-                    || *reference_time < 0.0
-                    || reference_time > reference_duration
-                {
-                    return Err("Invalid saved frozen transition metadata".into());
-                }
-                let mut keys = BTreeSet::new();
-                for value in values {
-                    validate_frozen_value(value)?;
-                    if !keys.insert((value.target.to_bits(), target_key(&value.property))) {
-                        return Err("Duplicate saved frozen transition value".into());
-                    }
+            let mut keys = BTreeSet::new();
+            for value in values {
+                validate_frozen_value(value)?;
+                if !keys.insert((value.target.to_bits(), &value.property)) {
+                    return Err("Duplicate saved frozen transition value".into());
                 }
             }
         }
@@ -700,7 +680,7 @@ pub(in crate::world::systems::animation) fn validate_values(
         if !contributions.insert((
             contribution.controller.to_bits(),
             contribution.target.to_bits(),
-            target_key(&contribution.property),
+            &contribution.property,
         )) {
             return Err("Duplicate saved animation contribution".into());
         }
@@ -819,28 +799,6 @@ fn validate_target(target: &AnimationTrackTarget, frozen: bool) -> Result<(), St
     Ok(())
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum TargetKey<'a> {
-    EntityLink,
-    Property(u16, &'a [u32]),
-    Joints(&'a [u32]),
-    Dynamic(u16, &'a str),
-}
-
-fn target_key(target: &AnimationTrackTarget) -> TargetKey<'_> {
-    match target {
-        AnimationTrackTarget::EntityLink => TargetKey::EntityLink,
-        AnimationTrackTarget::AnimationProperty(property) => {
-            TargetKey::Property(property.component, &property.offsets)
-        }
-        AnimationTrackTarget::Joints(joints) => TargetKey::Joints(joints),
-        AnimationTrackTarget::DynamicProperty {
-            component,
-            name,
-        } => TargetKey::Dynamic(*component, name),
-    }
-}
-
 fn validate_frozen_value(value: &AnimationFrozenTransitionValue) -> Result<(), String> {
     validate_target(&value.property, true)?;
     let valid = frozen_transition_target_supported(&value.property, &value.value)
@@ -882,18 +840,12 @@ fn value_matches_target(target: &AnimationTrackTarget, value: &AnimationValue) -
 }
 
 fn dynamic_finite(value: &crate::DynamicValue) -> bool {
-    use crate::DynamicValue::*;
-    match value {
-        F32(value) => value.is_finite(),
-        I32(_) | U32(_) => true,
-        Bool(_) | Asset(_) | Text(_) => false,
-        Vec2(values) => values.iter().all(|value| value.is_finite()),
-        Vec3(values) => values.iter().all(|value| value.is_finite()),
-        Vec4(values) => values.iter().all(|value| value.is_finite()),
-        Mat2(values) => values.iter().all(|value| value.is_finite()),
-        Mat3(values) => values.iter().all(|value| value.is_finite()),
-        Mat4(values) => values.iter().all(|value| value.is_finite()),
-    }
+    matches!(
+        value,
+        crate::DynamicValue::I32(_) | crate::DynamicValue::U32(_)
+    ) || value
+        .floats()
+        .is_some_and(|lanes| lanes.iter().all(|value| value.is_finite()))
 }
 
 fn transform_finite(value: &crate::components::Transform) -> bool {

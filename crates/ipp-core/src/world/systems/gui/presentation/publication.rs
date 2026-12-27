@@ -215,6 +215,8 @@ pub struct GuiGroupItem {
 /// Immutable control observation joined by exact CanvasTarget, never a live component lookup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuiControlObservation {
+    /// Evaluated with this field's paint, independent of focus and reveal.
+    pub sensitive: bool,
     /// Exclusive client consumer in this completed publication, fencing replacement bindings.
     pub input_binding: Option<super::super::observations::GuiObservationSubscriptionId>,
     /// Client input consumption policy from this completed publication.

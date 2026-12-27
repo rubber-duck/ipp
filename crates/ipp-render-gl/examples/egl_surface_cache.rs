@@ -532,6 +532,7 @@ mod scenario {
                 &mut host,
                 vec![
                     ComponentValue::CanvasText(CanvasText {
+                        sensitive: false,
                         text: "Cache".into(),
                         source: font.uri.clone(),
                         variant: font.variant,
@@ -887,12 +888,14 @@ mod scenario {
             Err(format!("{label}: paint never settled: {:?}", self.record()?).into())
         }
 
-        /// Present until every asset is ready and a frame uploads nothing.
+        /// Wait for stable glyph coverage as well as assets and geometry uploads.
         fn settle(&mut self, sources: &[AssetSource]) -> Result<FrameStats> {
             let mut last = FrameStats::default();
             for _ in 0..256 {
                 last = self.present(DT)?;
                 if self.resident(sources)
+                    && last.glyph_misses == 0
+                    && last.glyph_populates == 0
                     && last.uploaded_bytes == 0
                     && last.failed_draw_calls == 0
                     && last.draw_calls > 0
@@ -1051,6 +1054,8 @@ mod scenario {
             let mut direct = BTreeMap::new();
             for (label, distance) in [("near", NEAR), ("band1", BAND1), ("band2", BAND2)] {
                 self.camera_distance(distance)?;
+                // Let any newly visible glyphs qualify before taking direct references.
+                self.frame(DT)?;
                 let stats = self.frame(DT)?;
                 let counters = [
                     stats.surface_cache_repaints,

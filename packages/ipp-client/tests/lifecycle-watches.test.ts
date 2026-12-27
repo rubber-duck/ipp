@@ -10,16 +10,17 @@ import {
 import type { Response } from "../src/types.js";
 import type {
   LifecycleFieldValue,
-  LifecycleTargetSelection,
+  LifecycleTarget,
   LifecycleWatchEvent,
   LifecycleWatchRequest,
   LifecycleWatchRecord,
 } from "../src/lifecycle-types.js";
 
 const world = { id: 3n, incarnation: 4n };
-const selection: LifecycleTargetSelection = {
-  target: { kind: "component", entity: 10n, component: 2 },
-  kinds: 96,
+const selection: LifecycleTarget = {
+  kind: "component",
+  entity: 10n,
+  component: 2,
 };
 
 function fixture() {
@@ -33,7 +34,7 @@ function fixture() {
   }[] = [];
   const failures: Error[] = [];
   /** The target each acknowledged member was added with, by generation. */
-  const targets = new Map<bigint, LifecycleTargetSelection["target"]>();
+  const targets = new Map<bigint, LifecycleTarget>();
   const manager = new LifecycleWatches({
     nextId: () => next++,
     send: (id, control) =>
@@ -76,13 +77,13 @@ function fixture() {
     const control = request.control;
     const members =
       control.kind === "add"
-        ? control.targets.map(({ target }) => {
+        ? control.targets.map((target) => {
             targets.set(++generation, target);
             return { generation, target };
           })
         : control.generations.map((generation) => ({
             generation,
-            target: targets.get(generation) ?? selection.target,
+            target: targets.get(generation) ?? selection,
           }));
     return record(
       {
@@ -803,9 +804,11 @@ test("synchronous removal ACK is journaled before a duplicate call can transmit"
   assert.equal(state.failures.length, 0);
 });
 
-const valueSelection: LifecycleTargetSelection = {
-  target: { kind: "value", entity: 10n, component: 2, fields: [0, 8] },
-  kinds: 128,
+const valueSelection: LifecycleTarget = {
+  kind: "value",
+  entity: 10n,
+  component: 2,
+  fields: [0, 8],
 };
 
 function valueRecord(
@@ -849,7 +852,7 @@ test("value members deliver the current values first, then frame-end changes, an
   });
   state.deliver(state.ack(0));
   const watch = await pending;
-  assert.deepEqual(watch.baselines[0]!.target, valueSelection.target);
+  assert.deepEqual(watch.baselines[0]!.target, valueSelection);
   assert.deepEqual(watch.baselines[0]!.lifetime, {
     kind: "component",
     entityLive: true,

@@ -211,8 +211,12 @@ fn tiled_closed_contours_preserve_two_axis_winding_and_edge_weights() {
     let bounds = [-2.0, -2.0, 66.0, 66.0];
     let atlas = pack_surface_paths([(bounds, contours.as_slice())]);
     let mut points = Vec::new();
-    push_contour_texels(&contours, &mut points);
-    let extents = curve_extents(&points, &atlas.texels.curves, atlas.texels.curve_scale);
+    immediate(push_contour_texels::<false>(&contours, &mut points));
+    let extents = immediate(curve_extents::<false>(
+        &points,
+        &atlas.texels.curves,
+        atlas.texels.curve_scale,
+    ));
     // Exercise the conservative lookup independently of the optional atlas
     // storage heuristic, which can choose bands for short rectangle contours.
 
@@ -289,9 +293,9 @@ fn dense_tiles_are_optional_and_storage_bounded() {
     let contour = contour([0.0, 0.0], vec![quadratic([0.5, 1.0], [1.0, 0.0])]);
     let contours = vec![contour; 3000];
     let mut points = Vec::new();
-    push_contour_texels(&contours, &mut points);
-    let (curves, scale) = quantize(&points);
-    let extents = curve_extents(&points, &curves, scale);
+    immediate(push_contour_texels::<false>(&contours, &mut points));
+    let (curves, scale) = immediate(quantize::<false>(&points));
+    let extents = immediate(curve_extents::<false>(&points, &curves, scale));
     assert!(
         fill_tile_lists(&extents, [0.0, 0.0, 1.0, 1.0], 100000, TILE_COUNT).is_none(),
         "spanning contours must fall back rather than grow lookup storage without a bound"
@@ -473,13 +477,18 @@ fn async_packing_matches_exact_curve_and_band_formats_across_cooperative_yields(
         let waker = Waker::from(ready.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(pack_surface_paths_async(paths));
+        let mut yielded = false;
         let actual = loop {
             ready.0.store(false, Ordering::SeqCst);
             match future.as_mut().poll(&mut cx) {
                 Poll::Ready(result) => break result,
-                Poll::Pending => assert!(ready.0.load(Ordering::SeqCst)),
+                Poll::Pending => {
+                    assert!(ready.0.load(Ordering::SeqCst));
+                    yielded = true;
+                }
             }
         };
+        assert!(yielded);
         assert_eq!(actual.texels, expected.texels);
         assert_eq!(actual.descriptors, expected.descriptors);
         for descriptor in &actual.descriptors {

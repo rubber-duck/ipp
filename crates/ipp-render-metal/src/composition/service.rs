@@ -45,7 +45,7 @@ pub struct MetalRenderService {
     pub(super) cached_canvases: BTreeMap<OutputRef, CachedCanvas>,
     pub(super) projected_paints: BTreeMap<(OutputRef, OutputRef), ProjectedPaint>,
     pub(super) canvas_batches: RefCell<CanvasBatches>,
-    root_damage: Option<ScreenDamage>,
+    root_damage: Option<ScreenDamage<crate::canvas_batches::Recording>>,
     pub(super) frame_number: u64,
     pub(super) shadows: BTreeMap<OutputRef, (u32, u64, Rc<Object>)>,
     pub(super) web_images: WebImages,
@@ -385,6 +385,10 @@ impl MetalRenderService {
         let gpu_seconds = self.gpu_timing.then_some(&mut seconds);
         #[cfg(not(feature = "instrumentation"))]
         let gpu_seconds = None;
+        self.paths
+            .get_mut()
+            .rasterize_glyphs(&self.device)
+            .map_err(|error| MetalRenderError::Device(error.into()))?;
         let (merged, mask_draws, mask_triangles) = frame
             .finish(capture, gpu_seconds)
             .map_err(MetalRenderError::Device)?;
@@ -398,8 +402,11 @@ impl MetalRenderService {
             summary.gpu_elapsed_ns = Some((seconds * 1e9).round() as u64);
         }
 
+        summary.glyphs = self.paths.get_mut().glyph_statistics();
         if summary.failed_draw_calls == 0 {
-            self.root_damage = next_damage;
+            if self.paths.get_mut().first_glyph_draws() == 0 {
+                self.root_damage = next_damage.map(|damage| damage.finish(&summary.glyphs));
+            }
             for observation in observations {
                 observation.publication = included.get(&observation.output).copied();
             }

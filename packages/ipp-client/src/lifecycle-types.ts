@@ -4,26 +4,19 @@ import type {
   WorldReference,
 } from "./types.js";
 
-export type LifecycleTarget =
-  | { kind: "entity"; entity: bigint }
-  | { kind: "component"; entity: bigint; component: number }
-  /**
-   * Current values of schema fields of one component: offsets strictly
-   * ascending, at most 64, never rows or named properties. Its baseline reports
-   * the component's lifetime.
-   */
-  | {
-      kind: "value";
-      entity: bigint;
-      component: number;
-      fields: readonly number[];
-    };
-
-export interface LifecycleTargetSelection {
-  target: LifecycleTarget;
-  /** Entity bits 1/2/4; component bits 8/16/32/64; value targets select 128. */
-  kinds: number;
-}
+/**
+ * One exact component generation. Lifetime watches include entity deletion,
+ * insertion, replacement and removal. Add offsets to observe evaluated values
+ * as well, or use a value watch for fields alone. Offsets strictly increase
+ * and name exposed schema fields (at most 64), never rows or named properties.
+ */
+export type LifecycleTarget = {
+  entity: bigint;
+  component: number;
+} & (
+  | { kind: "component"; fields?: readonly number[] }
+  | { kind: "value"; fields: readonly number[] }
+);
 
 /** One reported field of a value record. */
 export interface LifecycleFieldValue {
@@ -37,7 +30,6 @@ export interface LifecycleMemberId {
 }
 
 export type LifecycleTargetLifetime =
-  | { kind: "entity"; live: boolean }
   | { kind: "component"; entityLive: boolean; incarnation: bigint | null }
   | { kind: "removed" };
 
@@ -90,7 +82,7 @@ export type LifecycleWatchRecord = { world: WorldReference; output: bigint } & (
       member: LifecycleMemberId;
       sequence: bigint;
       tick: bigint;
-      observation: Exclude<LifecycleObservation, { kind: "asset" }>;
+      observation: LifecycleObservation;
     }
   | {
       /**
@@ -107,7 +99,7 @@ export type LifecycleWatchRecord = { world: WorldReference; output: bigint } & (
 );
 
 export type LifecycleWatchRequest = { world: WorldReference } & (
-  | { kind: "add"; targets: readonly LifecycleTargetSelection[] }
+  | { kind: "add"; targets: readonly LifecycleTarget[] }
   | { kind: "remove"; output: bigint; generations: readonly bigint[] }
 );
 
@@ -120,9 +112,8 @@ export type LifecycleValueRecord = Extract<
   { kind: "value" }
 >;
 /**
- * What a watch listener receives, in delivery order: lifecycle events of
- * entity and component members, and value records of value members. A value
- * member reports its current values first, then each frame-end change.
+ * An exact lifetime event or a frame-end value record. A component watch
+ * with fields can deliver both through one member.
  */
 export type LifecycleWatchEvent = LifecycleTargetEvent | LifecycleValueRecord;
 export type LifecycleWatchClosure =
@@ -135,7 +126,7 @@ export interface LifecycleTargetWatch {
   readonly baselines: readonly LifecycleBaseline[];
   readonly cuts: readonly LifecycleMembershipCut[];
   readonly closed: Promise<LifecycleWatchClosure>;
-  /** Remove only original group members; handed-off prefixes precede each ACK. */
+  /** Remove only original group members; all earlier observations precede each ACK. */
   removeMembers(
     members: readonly LifecycleMemberId[],
   ): Promise<readonly LifecycleMembershipCut[]>;

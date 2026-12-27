@@ -1,6 +1,4 @@
-use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-};
+use crate::systems::{System, SystemDependency, SystemId};
 use crate::world::systems::SystemCommitContext;
 use crate::{ComponentValue, EntityId, ErrorReason};
 
@@ -262,87 +260,41 @@ impl crate::WorldContext<'_> {
 #[derive(Default)]
 pub struct GuiSystemFactory;
 
-impl SystemFactory for GuiSystemFactory {
-    fn id(&self) -> SystemId {
-        GuiSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    GuiSystemFactory for GuiSystem {
+        capabilities {
+            components [
+                PRESENTATION_GATE, GUI_BEHAVIOR, GUI_METRICS, GUI_VIRTUAL_ITEM, GUI_GROUP,
+                GUI_METER,
+            ];
+            // The Canvas System supplies the CanvasBounds every control requires.
+            components [
+                GUI_INPUT_TARGET, GUI_BUTTON, GUI_CHECKBOX, GUI_SLIDER, GUI_TEXT_INPUT,
+                GUI_SCROLL_VIEW, GUI_VIRTUAL_LIST, GUI_COLOR,
+            ] requires crate::systems::canvas::CanvasSystem::ID;
+            components [
+                GUI_THEME, GUI_SKIN, GUI_FONT,
+            ] requires crate::systems::asset_dependencies::AssetDependencySystem::ID;
+            // The rows remain available even when animation is disabled.
+            components [GUI_THEME_MOTION];
+            operations [Gui];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        let mut capabilities = crate::systems::SystemCapabilities::new(
-            [
-                ComponentValue::PRESENTATION_GATE,
-                ComponentValue::GUI_BEHAVIOR,
-                ComponentValue::GUI_METRICS,
-                ComponentValue::GUI_VIRTUAL_ITEM,
-                ComponentValue::GUI_GROUP,
-                ComponentValue::GUI_METER,
-            ],
-            [crate::systems::WorldOperation::Gui],
-        );
+        dependencies: &[SystemDependency::After(crate::systems::surface::SurfaceSystem::ID)];
 
-        // Every control requires CanvasBounds, which the Canvas System that
-        // paints it admits and writes.
-        capabilities.components.extend(
-            [
-                ComponentValue::GUI_INPUT_TARGET,
-                ComponentValue::GUI_BUTTON,
-                ComponentValue::GUI_CHECKBOX,
-                ComponentValue::GUI_SLIDER,
-                ComponentValue::GUI_TEXT_INPUT,
-                ComponentValue::GUI_SCROLL_VIEW,
-                ComponentValue::GUI_VIRTUAL_LIST,
-                ComponentValue::GUI_COLOR,
-            ]
-            .map(|component| {
-                crate::systems::SystemCapability::requiring(
-                    component,
-                    [crate::systems::canvas::CanvasSystem::ID],
-                )
-            }),
-        );
-        capabilities.components.extend(
-            [
-                ComponentValue::GUI_THEME,
-                ComponentValue::GUI_SKIN,
-                ComponentValue::GUI_FONT,
-            ]
-            .map(|component| {
-                crate::systems::SystemCapability::requiring(
-                    component,
-                    [crate::systems::asset_dependencies::AssetDependencySystem::ID],
-                )
-            }),
-        );
-        // Motion rows time transitions that only AnimationSystem samples.
-        capabilities
-            .components
-            .push(crate::systems::SystemCapability::requiring(
-                ComponentValue::GUI_THEME_MOTION,
-                [],
-            ));
-        capabilities
-    }
+        create(self, context) => {
+            // Without AnimationSystem, the sole sampler, every part snaps.
+            let animated = context
+                .world
+                .manifest()
+                .systems()
+                .contains(&crate::systems::animation::AnimationSystem::ID);
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[SystemDependency::After(
-            crate::systems::surface::SurfaceSystem::ID,
-        )]
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        // Without AnimationSystem, the sole sampler, every part snaps.
-        let animated = context
-            .world
-            .manifest()
-            .systems()
-            .contains(&crate::systems::animation::AnimationSystem::ID);
-        Ok(Box::new(GuiSystem {
-            motion: super::motion::GuiMotionState::new(animated),
-            ..GuiSystem::default()
-        }))
+            GuiSystem {
+                motion: super::motion::GuiMotionState::new(animated),
+                ..GuiSystem::default()
+            }
+        }
     }
 }
 
@@ -447,6 +399,8 @@ impl System for GuiSystem {
         // Layout revealed the newly focused control in this frame's pass.
         self.local.reveal = None;
     }
+
+    operation_hooks!(Apply, After);
 
     fn apply_operation(
         &mut self,

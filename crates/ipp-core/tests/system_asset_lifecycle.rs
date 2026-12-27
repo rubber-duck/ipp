@@ -197,8 +197,7 @@ impl SystemFactory for UpdateReleaseFactory {
 
 impl System for UpdateRelease {
     fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
-        let (ecs, mut inputs, _) = context.inputs();
-        let assets = inputs.assets.take().unwrap();
+        let assets = context.world.asset_resources_mut();
         if let Some(key) = self.request.lock().unwrap().take() {
             assert!(assets.get_typed::<Payload>(key).is_some());
             assets.release(key);
@@ -207,7 +206,7 @@ impl System for UpdateRelease {
         self.trace
             .lock()
             .unwrap()
-            .push(format!("update:{}", ecs.id().0));
+            .push(format!("update:{}", context.world.id().0));
     }
 }
 

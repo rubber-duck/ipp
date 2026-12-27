@@ -221,12 +221,10 @@ fn tag_space_name(id: u8) -> Result<&'static str, String> {
         37 => Ok("presentation-response"),
         38 => Ok("presentation-error"),
         39 => Ok("lifecycle-watch-change"),
-        40 => Ok("lifecycle-watch-target"),
         41 => Ok("lifecycle-watch-record"),
         42 => Ok("lifecycle-membership-result"),
         43 => Ok("lifecycle-target-lifetime"),
         44 => Ok("lifecycle-membership-rejection"),
-        45 => Ok("lifecycle-watch-kinds"),
         46 => Ok("gui-physical-request"),
         47 => Ok("gui-physical-event"),
         48 => Ok("gui-physical-response"),
@@ -250,13 +248,15 @@ fn tag_space_name(id: u8) -> Result<&'static str, String> {
         66 => Ok("asset-export-format"),
         67 => Ok("gui-client-input"),
         68 => Ok("animation-motion-mode"),
+        69 => Ok("physics-callback-phase"),
+        70 => Ok("presentation-capture"),
 
         _ => Err("unknown wire tag space".into()),
     }
 }
 
 fn is_tag_space_name(name: &str) -> bool {
-    (1..=68).any(|id| tag_space_name(id).is_ok_and(|candidate| candidate == name))
+    (1..=70).any(|id| tag_space_name(id).is_ok_and(|candidate| candidate == name))
 }
 
 impl WireEncoding {

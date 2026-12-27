@@ -69,6 +69,7 @@ pub use transform::{CanvasAffine, CanvasSpace};
 mod web_content;
 
 pub use component::CanvasBounds;
+pub(in crate::world::systems) use component::paint_component;
 pub use component::{
     CanvasBitmap, CanvasBox, CanvasDrawing, CanvasGlyphRow, CanvasGlyphRun, CanvasHtml,
     CanvasPaint, CanvasStyle, CanvasText,

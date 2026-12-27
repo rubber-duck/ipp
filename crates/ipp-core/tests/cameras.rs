@@ -187,6 +187,22 @@ fn invalid_projection_updates_can_be_corrected_explicitly() {
             ..Camera::default()
         },
         Camera {
+            bloom: f32::NAN,
+            ..Camera::default()
+        },
+        Camera {
+            bloom: 4.01,
+            ..Camera::default()
+        },
+        Camera {
+            reflections: -0.01,
+            ..Camera::default()
+        },
+        Camera {
+            reflections: 1.01,
+            ..Camera::default()
+        },
+        Camera {
             focus_distance: 0.0,
             ..Camera::default()
         },

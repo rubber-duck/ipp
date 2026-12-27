@@ -8,7 +8,6 @@ use crate::services::world_serialization::{
     WorldSerializedEntityLink, WorldSerializedReference, WorldSerializedReferenceValue,
     WorldSnapshot,
 };
-use crate::world::context::SystemInstanceAccess;
 use crate::world::mutation::EntityAliases;
 use crate::world::{EntityLink, EntityPersistentId, WorldContext};
 use crate::{Command, ComponentValue, EntityId, EntityRef};
@@ -103,16 +102,6 @@ impl WorldContext<'_> {
             bytes = bytes
                 .checked_add(64 + system.0.len())
                 .ok_or("Snapshot size overflow")?;
-        }
-        for (system, hints) in &self.world.capacity_hints.systems {
-            bytes = bytes
-                .checked_add(128 + system.len())
-                .ok_or("Snapshot size overflow")?;
-            for key in hints.0.keys() {
-                bytes = bytes
-                    .checked_add(128 + key.len())
-                    .ok_or("Snapshot size overflow")?;
-            }
         }
         if bytes > limits.max_bytes {
             return Err("Snapshot byte budget exhausted".into());
@@ -263,7 +252,6 @@ impl WorldContext<'_> {
         *used_bytes = bytes;
         Ok(WorldSnapshot {
             metadata: self.world.metadata.clone(),
-            capacity_hints: self.world.capacity_hints.clone(),
             selected_systems: self
                 .world
                 .manifest
@@ -284,6 +272,11 @@ impl WorldContext<'_> {
         if self.world.updating || !self.world.state.entities.is_empty() {
             return Err("Restore requires an unpublished empty World".into());
         }
+        self.world
+            .state
+            .allocator
+            .reserve(snapshot.entities.len())
+            .map_err(|error| error.to_string())?;
         self.world.restoring = true;
         let mut aliases = EntityAliases::default();
         let mut created = Vec::new();
@@ -437,24 +430,9 @@ impl WorldContext<'_> {
             }
         }
         for index in 0..self.instances.before.len() {
-            let (before, tail) = self.instances.before.split_at_mut(index);
-            let (instance, after) = tail.split_first_mut().expect("selected system");
+            let (instance, world) = self.system_at(index);
             let mut context = crate::systems::SystemLoadContext {
-                world: crate::systems::SystemRuntimeAccess {
-                    world: self.world,
-                    instances: SystemInstanceAccess {
-                        before,
-                        current: Some(instance.id),
-                        after,
-                    },
-                    asset_acquisition: self.asset_acquisition,
-                    io: self.io,
-                    data: self.data,
-                    web_content: self.web_content,
-                    topology: self.topology,
-                    frame_context: self.frame_context,
-                    reference_worlds: self.reference_worlds.as_ref(),
-                },
+                world,
                 ids,
                 max_bytes: persistence_limits.max_bytes,
             };

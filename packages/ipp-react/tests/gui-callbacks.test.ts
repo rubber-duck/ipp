@@ -561,11 +561,8 @@ function valueWorld() {
         world: { id: 1n, incarnation: 1n },
         baselines: targets.map((selection, index) => ({
           member: { output: 5n, generation: BigInt(index + 1) },
-          target: selection.target,
-          lifetime:
-            selection.target.kind === "entity"
-              ? { kind: "entity", live: true }
-              : { kind: "component", entityLive: true, incarnation: 3n },
+          target: selection,
+          lifetime: { kind: "component", entityLive: true, incarnation: 3n },
         })),
         cuts: [],
         closed: new Promise(() => {}),
@@ -581,7 +578,7 @@ function valueWorld() {
       kind: "value",
       world: { id: 1n, incarnation: 1n },
       output: 5n,
-      member: { output: 5n, generation: 3n },
+      member: { output: 5n, generation: 1n },
       tick,
       values,
     });
@@ -613,14 +610,9 @@ test("value callbacks fire from value records, current value first, only when th
   try {
     await root.render(scene((event) => toggles.push(event)));
     await settled();
-    // One watch: entity, component and the checkbox's value field.
+    // One member covers the component lifetime and checkbox value.
     assert.deepEqual(world.watches[0]!.targets, [
-      { target: { kind: "entity", entity: 10n }, kinds: 4 },
-      { target: { kind: "component", entity: 10n, component: 42 }, kinds: 104 },
-      {
-        target: { kind: "value", entity: 10n, component: 42, fields: [16] },
-        kinds: 128,
-      },
+      { kind: "component", entity: 10n, component: 42, fields: [16] },
     ]);
     world.deliver(5n, false);
     await settled();
@@ -740,13 +732,10 @@ test("a colour control delivers its four channels in one event per changed recor
     await settled();
     // The watch observes the four channels, not the rail flag.
     assert.deepEqual(world.watches[0]!.targets.at(-1), {
-      target: {
-        kind: "value",
-        entity: 10n,
-        component: 47,
-        fields: [0, 4, 8, 12],
-      },
-      kinds: 128,
+      kind: "component",
+      entity: 10n,
+      component: 47,
+      fields: [0, 4, 8, 12],
     });
     const channels = (hue: number, saturation: number) => [
       { offset: 0, value: hue },
@@ -795,8 +784,10 @@ test("a Button's selection reaches onSelectedChange whoever writes it", async ()
     await settled();
     // The watch covers the Button's selection only.
     assert.deepEqual(world.watches[0]!.targets.at(-1), {
-      target: { kind: "value", entity: 10n, component: 41, fields: [8] },
-      kinds: 128,
+      kind: "component",
+      entity: 10n,
+      component: 41,
+      fields: [8],
     });
     // The current value first, then a runtime write, as a selecting group
     // makes when its item is activated, and the write clearing it again.
@@ -876,8 +867,10 @@ test("a Behavior's open state reaches onVisibleChange, then bubbles to action li
     await root.render(scene(false, true));
     await settled();
     assert.deepEqual(world.watches[0]!.targets.at(-1), {
-      target: { kind: "value", entity: 11n, component: 45, fields: [1] },
-      kinds: 128,
+      kind: "component",
+      entity: 11n,
+      component: 45,
+      fields: [1],
     });
     world.deliver(5n, true, 1);
     await settled();

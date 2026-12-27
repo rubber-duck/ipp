@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "integrations/blender"), str(ROOT / "tests/blender")]
 import capacity_fixture
 import fixture
 import hierarchy_pose_fixture
+from ipp_blender.assets import mesh_asset
 from ipp_blender.exporter import export_scene
 from ipp_blender.exporter.types import BASIS
 
@@ -68,6 +69,29 @@ def decode_mesh(data):
     return streams
 
 
+def indexed_mesh_checks():
+    positions = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    normals = [(0, 0, 1)] * 4
+    colors = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
+
+    def encode(indices):
+        return mesh_asset(
+            positions, normals, [], [], [], colors=colors, indices=indices
+        )
+
+    triangles = (0, 1, 2, 0, 2, 3)
+    mesh = encode(triangles)
+    assert struct.unpack_from("<4I", mesh, 4) == (3, 4, 6, 3)
+    assert struct.unpack_from("<6H", mesh, len(mesh) - 12) == triangles
+    for invalid in ((), (0, 1), (0, 1, -1), (0, 1, 4)):
+        try:
+            encode(invalid)
+        except ValueError:
+            continue
+        raise AssertionError(f"Accepted invalid mesh indices {invalid}")
+    return {"vertices": len(positions), "indices": len(triangles)}
+
+
 def world_transform(entity, scene):
     local = transform(entity) if "transform" in entity else Matrix.Identity(4)
     if "parent" in entity:
@@ -92,7 +116,8 @@ def skin_error(store, scene, object_name):
         )
     skin = store.data[entity["skin"]["source"]]
     palette = []
-    for index in range(count):
+    palette_count = struct.unpack_from("<I", skin, 8)[0]
+    for index in range(palette_count):
         joint = struct.unpack_from("<I", skin, 12 + index * 68)[0]
         values = struct.unpack_from("<16f", skin, 16 + index * 68)
         bind = Matrix([values[i : i + 4] for i in range(0, 16, 4)]).transposed()
@@ -513,10 +538,69 @@ def bone_parent_checks():
     return {"frames": 5, "attachment_errors": results, "failed_export_restored": True}
 
 
+def large_rig_checks():
+    fixture.create_scene()
+    fixture.large_rig()
+    bpy.context.scene.frame_set(25)
+    bpy.context.view_layer.update()
+    store = Store()
+    scene = store.export(animation=False)
+    assert not scene["diagnostics"], scene["diagnostics"]
+    skeleton = next(
+        e["skeleton"] for e in scene["entities"] if e["id"] == "fixture-rig"
+    )
+    assert struct.unpack_from("<I", store.data[skeleton["source"]], 8)[0] == 300
+    beam = next(e for e in scene["entities"] if e["id"] == "fixture-beam")
+    skin = store.data[beam["skin"]["source"]]
+    assert struct.unpack_from("<I", skin, 8)[0] == 2
+    assert [struct.unpack_from("<I", skin, 12 + i * 68)[0] for i in range(2)] == [
+        298,
+        299,
+    ]
+    error = skin_error(store, scene, "fixture-beam")
+    assert error < 1e-5, error
+    # A second authored mesh shares the full rig but uses only its root.
+    beam_obj = bpy.data.objects["fixture-beam"]
+    second = beam_obj.copy()
+    second.data = beam_obj.data.copy()
+    second.name = "palette-part"
+    second["ipp_id"] = "palette-part"
+    bpy.context.scene.collection.objects.link(second)
+    second.vertex_groups.clear()
+    second.vertex_groups.new(name="root").add(
+        list(range(len(second.data.vertices))), 1.0, "REPLACE"
+    )
+    scene = store.export(animation=False)
+    part = next(e for e in scene["entities"] if e["id"] == "palette-part")
+    assert struct.unpack_from("<I", store.data[part["skin"]["source"]], 8)[0] == 1
+    assert skin_error(store, scene, "palette-part") < 1e-5
+    # Thirty-six used bones in a single material part must fail without truncation.
+    second.vertex_groups.clear()
+    for index, vertex in enumerate(second.data.vertices):
+        second.vertex_groups.new(name=f"aaa-{index:03}").add(
+            [vertex.index], 1.0, "REPLACE"
+        )
+    rejected = store.export(animation=False)
+    assert any("at most 32 joints" in d["message"] for d in rejected["diagnostics"]), (
+        rejected["diagnostics"]
+    )
+    assert not any(
+        "skin" in e for e in rejected["entities"] if e["id"] == "palette-part"
+    )
+    return {
+        "joints": 300,
+        "palette_sizes": [2, 1],
+        "maximum_error": error,
+        "oversize_rejected": True,
+    }
+
+
 def main():
     report = {
         "blender": bpy.app.version_string,
+        "indexed_mesh": indexed_mesh_checks(),
         "generated": generated_checks(),
+        "large_rig": large_rig_checks(),
         "capacity": capacity_checks(),
         "bone_parent": bone_parent_checks(),
         "hierarchy_mesh_pose": hierarchy_pose_checks(),

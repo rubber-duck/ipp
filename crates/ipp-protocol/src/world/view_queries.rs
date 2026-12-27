@@ -314,24 +314,19 @@ pub type GeometryPickOutcome = ViewQueryOutcome<Option<ViewPickHit>>;
 /// Correlated camera-domain projection result.
 pub type CameraProjectOutcome = ViewQueryOutcome<Option<[f32; 3]>>;
 
+wire_record! {
+    pub(crate) camera_attachment: CameraAttachmentReference {
+        parent: world_reference, anchor: u64, incarnation: u64, revision: u64,
+    }
+}
+
 impl Reader<'_> {
     pub(crate) fn view_source(&mut self) -> Result<Option<PresentationIdentity>, ProtocolError> {
         match self.u8()? {
             OPTION_NONE => Ok(None),
-            OPTION_SOME => Ok(Some(PresentationIdentity {
-                host: self.u64()?,
-                serial: self.u64()?,
-            })),
+            OPTION_SOME => Ok(Some(self.presentation_identity()?)),
             _ => Err(ProtocolError::Malformed("view source")),
         }
-    }
-
-    fn view_viewport(&mut self) -> Result<WorldViewport, ProtocolError> {
-        Ok(WorldViewport {
-            width: self.u32()?,
-            height: self.u32()?,
-            device_pixel_ratio: self.f64()?,
-        })
     }
 
     fn root_view_target(&mut self) -> Result<RootViewQueryTarget, ProtocolError> {
@@ -353,13 +348,13 @@ impl Reader<'_> {
         match tag {
             VIEW_ROOT => Ok(RootViewQueryTarget::RootView {
                 output,
-                expected_viewport: self.view_viewport()?,
+                expected_viewport: self.viewport()?,
             }),
             VIEW_PUBLICATION => Ok(RootViewQueryTarget::PublicationView {
                 output,
                 host: self.u64()?,
                 revision: self.u64()?,
-                viewport: self.view_viewport()?,
+                viewport: self.viewport()?,
             }),
             _ => Err(ProtocolError::Malformed("view target")),
         }
@@ -382,26 +377,16 @@ impl Reader<'_> {
         if count > MAX_CAMERA_PATH_DEPTH {
             return Err(ProtocolError::Malformed("camera path depth"));
         }
-        (0..count)
-            .map(|_| {
-                Ok(CameraAttachmentReference {
-                    parent: self.world_reference()?,
-                    anchor: self.u64()?,
-                    incarnation: self.u64()?,
-                    revision: self.u64()?,
-                })
-            })
-            .collect()
+
+        (0..count).map(|_| self.camera_attachment()).collect()
     }
 }
 
 impl Writer {
     pub(crate) fn view_descriptor(&mut self, view: &ViewDescriptor) -> Result<(), ProtocolError> {
-        self.output_reference(view.output.into())?;
+        self.output_reference(&view.output.into())?;
         self.publication_reference(view.publication)?;
-        self.u32(view.viewport.width)?;
-        self.u32(view.viewport.height)?;
-        self.f64(view.viewport.device_pixel_ratio)
+        self.viewport(&view.viewport)
     }
 
     pub(crate) fn publication_reference(

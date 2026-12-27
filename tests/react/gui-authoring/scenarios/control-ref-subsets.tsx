@@ -15,7 +15,9 @@ export async function controlRefSubsetFailure(
   peer: Client,
   probe: LifecycleTransportProbe,
 ) {
-  const refs = Array.from({ length: 1400 }, () =>
+  // Each control now shares one member for its lifetime and checked field.
+  // Keep the group larger than the generated 2,728-member SDK page.
+  const refs = Array.from({ length: 2800 }, () =>
     createRef<GuiControlHandle>(),
   );
   let starts = 0;
@@ -106,7 +108,7 @@ export async function controlRefSubsetFailure(
       failure instanceof Error &&
         partial?.cuts.length === 1 &&
         partial.unconfirmedMembers.length > 0 &&
-        partial.unconfirmedMembers.length < 2800,
+        partial.unconfirmedMembers.length < refs.length,
       `Failed second page lost exact acknowledged prefix or fabricated complete cleanup: ${JSON.stringify({ failure: failure instanceof Error ? failure.message : failure, cuts: partial?.cuts.length, unconfirmed: partial?.unconfirmedMembers.length, submitted, requests: probe.requests(client.session) })}`,
     );
     check(!client.closure, "Known-unsent second page closed its session");
@@ -133,7 +135,7 @@ export async function controlRefSubsetFailure(
     );
     check(
       submitted.length === 2 &&
-        submitted[0] === 2800 &&
+        submitted[0] === refs.length &&
         submitted[1] === partial.unconfirmedMembers.length,
       "Cleanup retry scanned/resubmitted successful membership prefix",
     );

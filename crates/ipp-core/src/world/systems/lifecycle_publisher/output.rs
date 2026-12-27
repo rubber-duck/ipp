@@ -19,6 +19,8 @@ const QUEUE_NODE_BYTES: usize =
 /// least five entries, so a record never accounts for more than a fifth of a full node; the
 /// endpoint reserves the root node once.
 const QUEUE_ENTRY_BYTES: usize = QUEUE_NODE_BYTES.div_ceil(5);
+const REGISTRY_NODE_BYTES: usize =
+    11 * size_of::<(u64, Weak<LifecycleMemberState>)>() + 16 * size_of::<usize>();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LifecycleMemberStatus {
@@ -31,10 +33,19 @@ pub(super) struct LifecycleMemberState {
     pub output: Weak<LifecycleOutputState>,
     pub id: LifecycleWatchId,
     pub target: LifecycleWatchTarget,
-    pub kinds: LifecycleWatchKinds,
     pub status: Cell<LifecycleMemberStatus>,
     _metadata: ReliableOutputLease,
     _output_metadata: Rc<ReliableOutputLease>,
+}
+
+// Only commands, active indexes and caller handles keep a member alive.
+// Failed preparation and cancelled commands leave no registration behind.
+impl Drop for LifecycleMemberState {
+    fn drop(&mut self) {
+        if let Some(output) = self.output.upgrade() {
+            output.members.borrow_mut().remove(&self.id.generation);
+        }
+    }
 }
 
 /// Inert member until an ordered add ACK; cloning shares one membership generation.
@@ -47,7 +58,7 @@ impl LifecycleWatchMember {
         self.0.id
     }
 
-    /// The exact entity or entity/type originally requested.
+    /// The exact target originally requested.
     pub fn target(&self) -> LifecycleWatchTarget {
         self.0.target.clone()
     }
@@ -107,25 +118,6 @@ impl OutputQueue {
     fn pop(&mut self) -> Option<LifecycleWatchDelivery> {
         self.records.pop_first().map(|(_, delivery)| delivery)
     }
-
-    /// Release observations of one member, or of every member, with their leases.
-    /// ACKs remain.
-    fn discard_observations(&mut self, member: Option<LifecycleWatchId>) {
-        self.records
-            .retain(|_, delivery| match delivery.record.body {
-                LifecycleWatchRecordBody::Event {
-                    member: id,
-                    ..
-                }
-                | LifecycleWatchRecordBody::Value {
-                    member: id,
-                    ..
-                } => member.is_some_and(|member| member != id),
-                LifecycleWatchRecordBody::Acknowledgement {
-                    ..
-                } => true,
-            });
-    }
 }
 
 pub(super) struct LifecycleOutputState {
@@ -135,6 +127,7 @@ pub(super) struct LifecycleOutputState {
     pub session: u64,
     identity: u64,
     serial: Cell<u64>,
+    members: RefCell<BTreeMap<u64, Weak<LifecycleMemberState>>>,
     live: Cell<bool>,
     /// Session release ended tracking; ACKs still settle while the endpoint is live.
     retired: Cell<bool>,
@@ -165,7 +158,8 @@ impl LifecycleWatchOutput {
             bytes: size_of::<LifecycleOutputState>()
                 + size_of::<ReliableOutputLease>()
                 + 4 * size_of::<usize>()
-                + QUEUE_NODE_BYTES,
+                + QUEUE_NODE_BYTES
+                + REGISTRY_NODE_BYTES,
         })?;
 
         let identity = NEXT
@@ -181,6 +175,7 @@ impl LifecycleWatchOutput {
             session,
             identity,
             serial: Cell::new(0),
+            members: RefCell::default(),
             live: Cell::new(true),
             retired: Cell::new(false),
             queue: RefCell::default(),
@@ -193,9 +188,8 @@ impl LifecycleWatchOutput {
     pub fn new_member(
         &self,
         target: LifecycleWatchTarget,
-        kinds: LifecycleWatchKinds,
     ) -> Result<LifecycleWatchMember, ErrorReason> {
-        if !target.valid() || !kinds.valid_for(&target) {
+        if !target.valid() {
             return Err(ErrorReason::InvalidValue);
         }
 
@@ -214,23 +208,43 @@ impl LifecycleWatchOutput {
             .account
             .reserve(OutputCharge {
                 entries: 0,
-                bytes: size_of::<LifecycleMemberState>() + 2 * size_of::<usize>(),
+                bytes: size_of::<LifecycleMemberState>()
+                    + 4 * size_of::<usize>()
+                    + REGISTRY_NODE_BYTES.div_ceil(5)
+                    + size_of_val(target.fields.as_ref()),
             })
             .map_err(|_| ErrorReason::Capacity)?;
         self.0.serial.set(generation);
 
-        Ok(LifecycleWatchMember(Rc::new(LifecycleMemberState {
+        let member = Rc::new(LifecycleMemberState {
             output: Rc::downgrade(&self.0),
             id: LifecycleWatchId {
                 output: self.0.identity,
                 generation,
             },
             target,
-            kinds,
             status: Cell::new(LifecycleMemberStatus::Pending),
             _metadata: metadata,
             _output_metadata: self.0.allocation.clone(),
-        })))
+        });
+        self.0
+            .members
+            .borrow_mut()
+            .insert(generation, Rc::downgrade(&member));
+
+        Ok(LifecycleWatchMember(member))
+    }
+
+    /// Endpoint identity used to fence a remove request or diagnostic query.
+    pub fn identity(&self) -> u64 {
+        self.0.identity
+    }
+
+    /// Resolve a pending or active generation within this endpoint.
+    pub fn member(&self, generation: u64) -> Option<LifecycleWatchMember> {
+        let member = self.0.members.borrow().get(&generation)?.upgrade()?;
+        (member.status.get() != LifecycleMemberStatus::Removed)
+            .then_some(LifecycleWatchMember(member))
     }
 
     /// Move one record and its charge into Host ownership, freeing only its Core queue slot.
@@ -429,13 +443,14 @@ impl LifecycleOutputState {
         }
     }
 
-    pub fn remove(&self, member: LifecycleWatchId) {
-        self.queue.borrow_mut().discard_observations(Some(member));
-    }
-
     pub fn retire(&self) {
         self.retired.set(true);
-        self.queue.borrow_mut().discard_observations(None);
+        self.queue.borrow_mut().records.retain(|_, delivery| {
+            matches!(
+                delivery.record.body,
+                LifecycleWatchRecordBody::Acknowledgement { .. }
+            )
+        });
     }
 }
 

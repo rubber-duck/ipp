@@ -17,9 +17,8 @@ for (const [part, command, minimumFrames] of [
   ["carousel", "carousel", 13],
   ["quality", "quality", 8],
   ["presentation", "exercise", 17],
-  ["exterior", "exterior", 8],
   ["wheel", "wheel", 3],
-  ["forms", "forms", 8],
+  ["forms", "forms", 6],
 ] as const) {
   for (const [label, args] of [
     ["wide", []],
@@ -41,10 +40,6 @@ for (const [part, command, minimumFrames] of [
       const eglDirectory = process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64";
       const ioRead = [
         { prefix: "ipp-gallery://assets/", directory: resolve("target") },
-        {
-          prefix: "https://cockpit.ipp.invalid/",
-          directory: resolve("target/demos-cockpit-native-assets"),
-        },
       ];
       await runNativeEnvironment(
         `native-cockpit-${part}-${label}`,

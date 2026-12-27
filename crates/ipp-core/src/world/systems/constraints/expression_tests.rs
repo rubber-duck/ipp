@@ -34,9 +34,9 @@ fn submit(world: &mut WorldContext<'_>, operations: Vec<Command>) -> crate::Batc
 fn declaration_candidate_work_is_operation_local_until_commit() {
     let mut staged = WorldMutationState::default();
     let declaration = (EntityId::from_bits(1), ComponentValue::EXPRESSION_DRIVER);
-    staged.changed.insert(declaration, Some(1));
+    staged.changed.touch(declaration, Some(1));
     for index in 2..=4096 {
-        staged.changed.insert(
+        staged.changed.touch(
             (EntityId::from_bits(index), ComponentValue::SCALAR),
             Some(1),
         );
@@ -51,12 +51,12 @@ fn declaration_candidate_work_is_operation_local_until_commit() {
     // candidates to an operation that touched no components.
     assert!(candidates(&staged, true).is_empty());
     let local = (EntityId::from_bits(4097), ComponentValue::SCALAR);
-    staged.operation_components.insert(local);
+    staged.operation_components.insert(local, Some(1));
     assert_eq!(candidates(&staged, true), [local]);
 
     // Newly inserted and explicit equal driver writes still enter the same
     // operation-local path; commit visits the cumulative changes once.
-    staged.operation_components.insert(declaration);
+    staged.operation_components.insert(declaration, Some(1));
     assert_eq!(candidates(&staged, true), [declaration, local]);
     let committed = candidates(&staged, false);
     assert_eq!(committed.len(), 4098);

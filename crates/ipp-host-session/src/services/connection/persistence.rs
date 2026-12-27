@@ -346,7 +346,6 @@ impl<P: HostServices> Host<P> {
             HostRequestBody::FinishWorldLoad {
                 job,
                 symbolic_id,
-                capacity_hints,
             } => {
                 let transfer = connection
                     .transfer
@@ -385,7 +384,6 @@ impl<P: HostServices> Host<P> {
                     ipp_protocol::contract::schema_hash(),
                     WorldLoadOptions {
                         symbolic_id,
-                        capacity_hints,
                         world_names: std::mem::take(names),
                     },
                     Default::default(),

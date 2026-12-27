@@ -125,6 +125,25 @@ impl Writer {
 }
 
 impl<'a> Reader<'a> {
+    pub(crate) fn framed<T>(
+        &mut self,
+        trailing: &'static str,
+        read: impl FnOnce(&mut Self) -> Result<T, ProtocolError>,
+    ) -> Result<T, ProtocolError> {
+        let n = self.count(MAX_MESSAGE_BYTES)?;
+        let mut frame = Self {
+            bytes: self.take(n)?,
+            at: 0,
+        };
+        let value = read(&mut frame)?;
+
+        if frame.at != n {
+            return Err(ProtocolError::Malformed(trailing));
+        }
+
+        Ok(value)
+    }
+
     pub(crate) fn f64(&mut self) -> Result<f64, ProtocolError> {
         Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }

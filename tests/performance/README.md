@@ -17,7 +17,7 @@ export IPP_EGL_LIBRARY_DIR=/path/to/angle/lib
 python tools/ipp.py benchmark native --scene metal-camera --repetitions 3
 python tools/ipp.py benchmark native --scene metal-gallery --repetitions 3 --frames 60
 python tools/ipp.py benchmark native --scene metal-gallery --instrumented --repetitions 1 --frames 40
-python tools/ipp.py benchmark native --scene metal-gallery --cases shapes,platformer,particles,cockpit --repetitions 3 --frames 60
+python tools/ipp.py benchmark native --scene metal-gallery --cases shapes,lighting,particles,cockpit --repetitions 3 --frames 60
 ```
 
 The release report measures presentation sequence changes per second and intervals between completed-frame responses. Those intervals include Host scheduling and transport, and presentation sequences count Host submissions. GPU diagnostic windows use command-buffer elapsed time on Metal and frame queries on GLES. Inspect each backend's available samples and clock scope separately. The reports retain source and executable identity, per-case samples, asset hashes and frame captures. Animated gallery captures document the rendered workloads. The paired correctness suite supplies deterministic pixel assertions.

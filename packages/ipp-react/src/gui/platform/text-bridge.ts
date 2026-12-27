@@ -107,6 +107,7 @@ export function textFenceOf(state: GuiNativeTextState): GuiTextFence {
 }
 
 export interface TextBridgeOptions {
+  readonly submitOnEnter?: boolean;
   readonly onError?: (error: Error) => void;
   /** Stable focus identity; see the module fencing note. */
   readonly getFocusToken?: () => unknown;
@@ -478,7 +479,7 @@ export function attachTextBridge(
       event.inputType === "insertParagraph"
     ) {
       send(
-        readCommitted?.()?.multiline
+        readCommitted?.()?.multiline && !options.submitOnEnter
           ? { kind: "multilineKey", key: "enter" }
           : { kind: "key", key: "enter" },
       );
@@ -556,7 +557,9 @@ export function attachTextBridge(
       if (event.key === "Enter") {
         event.preventDefault();
         send(
-          event.ctrlKey || event.metaKey
+          event.ctrlKey ||
+            event.metaKey ||
+            (options.submitOnEnter && !event.shiftKey)
             ? { kind: "key", key: "enter" }
             : { kind: "multilineKey", key: "enter" },
         );

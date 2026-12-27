@@ -3,8 +3,7 @@
 use crate::components::CustomMaterial;
 use crate::components::dynamic_properties::clone_count;
 use crate::systems::lifecycle_publisher::{
-    ComponentLifecycleKind, LifecycleFilter, LifecycleObservation, LifecyclePublisherCommand,
-    LifecyclePublisherOutput, LifecyclePublisherSystem,
+    ComponentLifecycleKind, EntityLifecycleKind, LifecycleObservation,
 };
 use crate::{
     Batch, BatchOutcome, Command, ComponentValue, DynamicProperties, DynamicValue, EntityId,
@@ -22,8 +21,6 @@ const RENDER_SYSTEMS: &[crate::systems::SystemId] = &[
     crate::systems::geometry::GeometrySystem::ID,
     crate::systems::render::RenderSystem::ID,
 ];
-
-const SESSION: u64 = 7;
 
 fn run(host: &mut HostRuntime, world: WorldId, operations: Vec<Command>) -> BatchOutcome {
     let mut world = host.world_mut(world).unwrap();
@@ -224,26 +221,12 @@ fn a_failed_operation_stops_the_batch_and_keeps_applied_writes() {
 }
 
 #[test]
-fn ordered_writes_publish_one_update_per_operation_that_changes_the_value() {
+fn mixed_writes_only_change_fields_of_the_same_incarnation() {
     let (mut host, world, entity) = material_world();
-    host.world_mut(world)
+    let incarnation = host
+        .world_mut(world)
         .unwrap()
-        .enqueue_system_command(
-            LifecyclePublisherSystem::ID,
-            SESSION,
-            LifecyclePublisherCommand::Subscribe {
-                subscription: 1,
-                filter: LifecycleFilter {
-                    entities: false,
-                    assets: false,
-                    entity: Some(entity),
-                    component: Some(ComponentValue::CUSTOM_MATERIAL),
-                    ..Default::default()
-                },
-            },
-        )
-        .unwrap();
-    host.world_mut(world).unwrap().step(0.0).unwrap();
+        .component_incarnation(entity, ComponentValue::CUSTOM_MATERIAL);
     let unchanged_cutoff = material(&mut host, world, entity).alpha_cutoff;
 
     let mut operations = vec![
@@ -257,39 +240,94 @@ fn ordered_writes_publish_one_update_per_operation_that_changes_the_value() {
         set(entity, "a", -0.0),
         set(entity, "a", 0.0),
     ];
-    // A compare-and-set that writes the value already stored publishes nothing.
+    // A compare-and-set writing the current value succeeds too.
     operations.push(alpha_cutoff_if(entity, 0.125, 0.125));
     operations.push(alpha_cutoff_if(entity, 0.125, 0.5));
     operations.push(set(entity, "c", 3.0));
-    let expected = [true, false, true, false, true, false, true, true, true]
-        .into_iter()
-        .chain([false, true, true])
-        .filter(|changed| *changed)
-        .count();
     assert!(run(&mut host, world, operations).result.is_ok());
+    let stored = material(&mut host, world, entity);
+    assert_eq!(stored.properties.get("a"), Some(DynamicValue::F32(0.0)));
+    assert_eq!(stored.properties.get("b"), None);
+    assert_eq!(stored.properties.get("c"), Some(DynamicValue::F32(3.0)));
+    assert_eq!(stored.alpha_cutoff, 0.5);
+    assert_eq!(
+        host.world_mut(world)
+            .unwrap()
+            .component_incarnation(entity, ComponentValue::CUSTOM_MATERIAL),
+        incarnation
+    );
+}
 
-    let events: Vec<_> = host
-        .world_mut(world)
-        .unwrap()
-        .drain_system_events::<LifecyclePublisherOutput>(LifecyclePublisherSystem::ID, SESSION)
-        .into_iter()
-        .flat_map(|LifecyclePublisherOutput(events)| events)
-        .map(|event| event.observation)
-        .collect();
-    let updates = events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                LifecycleObservation::Component {
-                    kind: ComponentLifecycleKind::Updated,
-                    ..
-                }
+#[test]
+fn lifetime_effects_preserve_transient_changes_and_the_original_commit_identity() {
+    use crate::world::{EntityAliases, WorldMutationState};
+
+    let (mut host, world, entity) = material_world();
+    let runtime = host.world_mut(world).unwrap();
+    let component = ComponentValue::CUSTOM_MATERIAL;
+    let original = runtime.component_incarnation(entity, component).unwrap();
+    let mut staged = WorldMutationState {
+        entities_state: std::mem::take(&mut runtime.world.state),
+    };
+    let insert = || Command::InsertComponent {
+        entity: EntityRef::Handle(entity),
+        component,
+        fields: vec![],
+        adopt: false,
+    };
+    let remove = || Command::RemoveComponent {
+        entity: EntityRef::Handle(entity),
+        component,
+    };
+    let apply = |staged: &mut WorldMutationState, command| {
+        staged.operation_components.clear();
+        staged.explicit_fields.clear();
+        staged
+            .apply(
+                &runtime.world.components,
+                &command,
+                &mut EntityAliases::default(),
+                &mut vec![],
             )
-        })
-        .count();
-    assert_eq!(updates, expected, "{events:?}");
-    assert_eq!(updates, events.len(), "{events:?}");
+            .unwrap();
+        staged.record_component_observations();
+        staged.component_incarnation(entity, component)
+    };
+    apply(&mut staged, set(entity, "a", 1.0));
+    apply(&mut staged, set(entity, "a", 2.0));
+    assert!(staged.lifecycle_effects.is_empty());
+    assert_eq!(apply(&mut staged, remove()), None);
+    let next = apply(&mut staged, insert()).unwrap();
+    let last = apply(&mut staged, insert()).unwrap();
+    apply(
+        &mut staged,
+        Command::Delete {
+            entity: EntityRef::Handle(entity),
+        },
+    );
+    let change = staged.changed.get(&(entity, component)).unwrap();
+    assert_eq!(change.previous, Some(original));
+    assert!(change.candidate.is_none());
+    let transition = |kind, previous_incarnation, incarnation| LifecycleObservation::Component {
+        entity,
+        component,
+        kind,
+        previous_incarnation,
+        incarnation,
+    };
+    assert_eq!(
+        staged.lifecycle_effects,
+        [
+            transition(ComponentLifecycleKind::Removed, Some(original), None),
+            transition(ComponentLifecycleKind::Inserted, None, Some(next)),
+            transition(ComponentLifecycleKind::Replaced, Some(next), Some(last)),
+            LifecycleObservation::Entity {
+                entity,
+                kind: EntityLifecycleKind::Deleted
+            },
+            transition(ComponentLifecycleKind::Removed, Some(last), None),
+        ]
+    );
 }
 
 mod rows {
@@ -414,27 +452,12 @@ mod rows {
     }
 
     #[test]
-    fn clearing_an_optional_row_property_is_an_observed_update_that_can_be_undone() {
+    fn clearing_an_optional_row_property_can_be_undone() {
         let (mut host, world, entity) = rows_world(2);
-        host.world_mut(world)
+        let incarnation = host
+            .world_mut(world)
             .unwrap()
-            .enqueue_system_command(
-                LifecyclePublisherSystem::ID,
-                SESSION,
-                LifecyclePublisherCommand::Subscribe {
-                    subscription: 1,
-                    filter: LifecycleFilter {
-                        entities: false,
-                        assets: false,
-                        entity: Some(entity),
-                        component: Some(ComponentValue::ROWS_FIXTURE),
-                        ..Default::default()
-                    },
-                },
-            )
-            .unwrap();
-        host.world_mut(world).unwrap().step(0.0).unwrap();
-
+            .component_incarnation(entity, ComponentValue::ROWS_FIXTURE);
         let mark = offset(1, MARK);
         let present = SchemaValue::Dynamic(DynamicValue::F32(1.0));
         let operations = vec![
@@ -443,30 +466,14 @@ mod rows {
             write(entity, mark, FieldValue::Dynamic(DynamicValue::F32(1.0))),
             write(entity, mark, FieldValue::Unset),
         ];
-        let expected = [true, false, true, true]
-            .into_iter()
-            .filter(|changed| *changed)
-            .count();
         assert!(run(&mut host, world, operations).result.is_ok());
         assert_eq!(field(&mut host, world, entity, mark), SchemaValue::Unset);
-
-        let updates = host
-            .world_mut(world)
-            .unwrap()
-            .drain_system_events::<LifecyclePublisherOutput>(LifecyclePublisherSystem::ID, SESSION)
-            .into_iter()
-            .flat_map(|LifecyclePublisherOutput(events)| events)
-            .filter(|event| {
-                matches!(
-                    event.observation,
-                    LifecycleObservation::Component {
-                        kind: ComponentLifecycleKind::Updated,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(updates, expected);
+        assert_eq!(
+            host.world_mut(world)
+                .unwrap()
+                .component_incarnation(entity, ComponentValue::ROWS_FIXTURE),
+            incarnation
+        );
 
         // A required property cannot be cleared, and the rejected write keeps
         // the earlier value; a dead slot rejects both clearing and writing.

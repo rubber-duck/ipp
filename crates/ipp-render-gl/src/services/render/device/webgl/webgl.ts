@@ -1,3 +1,4 @@
+import { createCameraEffects } from "./camera-effects.js";
 import {
   createWebGlWebImages,
   type WebGlElementImage,
@@ -628,8 +629,6 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     vector4Uniform,
     source,
   } = shaderPrograms;
-  const meshStorage = createWebGlMeshes(gl, commands, shaderPrograms, textures);
-  const { meshes } = meshStorage;
   const pathStorage = createWebGlPaths(gl, commands, shaderPrograms, {
     beginSurfaceBlend,
     activeSurfaceViewport,
@@ -657,6 +656,24 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     beginLinearTarget,
     presentLinearTarget,
   } = framebuffers;
+  const cameraEffects = createCameraEffects(gl, {
+    target: currentTarget,
+    bind: bindFramebuffers,
+    viewport: setViewport,
+    depth: setDepthMask,
+    invalidate: invalidateSubmission,
+    compile: shaderPrograms.compile,
+    check,
+  });
+
+  const meshStorage = createWebGlMeshes(
+    gl,
+    commands,
+    shaderPrograms,
+    textures,
+    cameraEffects,
+  );
+  const { meshes } = meshStorage;
   const textureReadback = createWebGlTextureReadback(gl, {
     texture: (id) => textures.get(id),
     id,
@@ -685,6 +702,7 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
     textureReadback.reset(lost);
     webImages.reset();
     completionFences.reset(lost);
+    cameraEffects.reset(lost);
     framebuffers.reset(lost);
     pathStorage.reset(lost);
     shaderPrograms.reset(lost);
@@ -1597,6 +1615,55 @@ export function createWebGlDevice(canvas: OffscreenCanvas): WebGlHostExports {
         gl.clearDepth(1);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         setDepthMask(previous);
+        checkDraw();
+        return 1;
+      });
+    },
+    begin_camera_effects(
+      bloom: number,
+      reflections: number,
+      projection: number,
+      inverse: number,
+      clear: number,
+    ) {
+      return status(() =>
+        cameraEffects.begin(
+          bloom,
+          reflections,
+          floats(projection >>> 0, 16),
+          floats(inverse >>> 0, 16),
+          floats(clear >>> 0, 4),
+        ),
+      );
+    },
+    begin_planar_reflections() {
+      return status(() => {
+        cameraEffects.beginMirror();
+        return 1;
+      });
+    },
+    set_reflection_plane(handle: number, height: number) {
+      return status(() => {
+        const program = programs.get(handle >>> 0);
+        if (!program) throw Error("Unknown planar material");
+        useProgram(program.object);
+        cameraEffects.plane(
+          parameterLocation(program, "u_ipp_inverse"),
+          parameterLocation(program, "u_ipp_plane"),
+          height,
+        );
+        return 1;
+      });
+    },
+    resolve_reflections() {
+      return status(() => {
+        cameraEffects.resolve();
+        return 1;
+      });
+    },
+    end_camera_effects(present: number) {
+      return status(() => {
+        cameraEffects.end(!!present);
         checkDraw();
         return 1;
       });

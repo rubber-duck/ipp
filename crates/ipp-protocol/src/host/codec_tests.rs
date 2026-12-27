@@ -1,7 +1,6 @@
-use super::worlds::read_manifest;
 use super::*;
 use crate::codec::Reader;
-use ipp_core::{WorldCapacityHints, WorldId, WorldMetadata, WorldPersistentId};
+use ipp_core::{WorldId, WorldMetadata, WorldPersistentId};
 
 fn descriptor() -> WorldDescriptor {
     WorldDescriptor {
@@ -9,10 +8,6 @@ fn descriptor() -> WorldDescriptor {
         metadata: WorldMetadata {
             symbolic_id: "workshop".into(),
             persistent_id: WorldPersistentId((123u128 << 64) | 45),
-        },
-        capacity_hints: WorldCapacityHints {
-            entities: 4096,
-            ..Default::default()
         },
     }
 }
@@ -31,14 +26,14 @@ fn world_hello_carries_selected_manifest_but_connection_hello_does_not() {
         at: 24,
     };
     assert_eq!(
-        read_manifest(&mut reader).unwrap(),
+        reader.world_manifest().unwrap(),
         WorldManifest::from_core(selected)
     );
     assert_eq!(reader.at, reply.len());
 }
 
 #[test]
-fn lifecycle_envelopes_preserve_host_identity_world_metadata_and_sparse_hints() {
+fn lifecycle_envelopes_preserve_host_identity_world_metadata() {
     let world = descriptor();
     let reference = WorldReference {
         id: world.id.0,
@@ -58,7 +53,6 @@ fn lifecycle_envelopes_preserve_host_identity_world_metadata_and_sparse_hints() 
         HostRequestBody::CreateWorld {
             options: WorldCreateOptions {
                 symbolic_id: world.metadata.symbolic_id.clone(),
-                capacity_hints: world.capacity_hints.clone(),
                 selected_systems: Some(vec!["ipp.animation".into()]),
                 canvas: Some(ipp_core::CanvasState {
                     extent: [640.0, 360.0],
@@ -102,13 +96,6 @@ fn lifecycle_envelopes_preserve_host_identity_world_metadata_and_sparse_hints() 
         HostRequestBody::DestroyWorld(reference),
         HostRequestBody::DetachWorld {
             session: 11,
-        },
-        HostRequestBody::SetCapacityHints {
-            session: 11,
-            hints: ipp_core::WorldCapacityHintsPatch {
-                entities: Some(0),
-                systems: BTreeMap::new(),
-            },
         },
     ];
     for body in requests {
@@ -187,10 +174,6 @@ fn persistence_envelopes_preserve_owned_chunks_and_load_overrides() {
         HostRequestBody::FinishWorldLoad {
             job: 2,
             symbolic_id: Some("copy".into()),
-            capacity_hints: ipp_core::WorldCapacityHintsPatch {
-                entities: Some(1234),
-                ..Default::default()
-            },
         },
         HostRequestBody::InspectWorldLoad {
             job: 2,
@@ -310,4 +293,35 @@ fn graph_reply_pages_preserve_typed_metadata_and_complete_bindings() {
         },
     };
     assert!(encode_host_response(&oversized).is_err());
+}
+
+#[test]
+fn profiler_wire_order_is_independent_of_rust_field_order() {
+    use super::profiling::{ProfileGpuSampling, ProfileRequest};
+
+    let request = HostRequest {
+        connection: 1,
+        request_id: 7,
+        body: HostRequestBody::Profile(ProfileRequest::Start {
+            counters: true,
+            max_artifact_bytes: 4096,
+            gpu: ProfileGpuSampling::Passes,
+            gl_calls: false,
+            max_events: 55,
+        }),
+    };
+
+    let mut packet = encode_host_request(&request).unwrap();
+    let mut payload = vec![26, 1, 1];
+    payload.extend_from_slice(&55u64.to_le_bytes());
+    payload.extend_from_slice(&4096u64.to_le_bytes());
+    payload.extend_from_slice(&[0, 2]);
+    assert_eq!(&packet[24..], payload);
+    assert_eq!(decode_host_request(&packet, 1).unwrap(), request);
+
+    *packet.last_mut().unwrap() = 4;
+    assert_eq!(
+        decode_host_request(&packet, 1),
+        Err(crate::ProtocolError::Unsupported(4))
+    );
 }

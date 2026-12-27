@@ -396,6 +396,72 @@ fn fixtures() -> Vec<(Format, Vec<u8>)> {
 }
 
 #[test]
+fn decoded_assets_preserve_authored_values_and_canonical_bytes() {
+    // Split tests compare delivery paths. Also check the semantics independently
+    // of the shared parser, including formats without a CPU encoder.
+    for (format, bytes) in fixtures() {
+        match format {
+            Format::Font => {
+                let font = FontAsset::decode(&bytes).unwrap();
+                assert_eq!(font.units_per_em(), 1000);
+                assert_eq!(
+                    (font.ascender(), font.descender(), font.line_gap()),
+                    (800., -200., 100.)
+                );
+                assert_eq!(font.glyph_id('A'), Some(0));
+                let glyph = font.glyph(0).unwrap();
+                assert_eq!((glyph.advance, glyph.left_side_bearing), (500., 10.));
+                assert!(glyph.contours.is_empty());
+            }
+            Format::Drawing => {
+                let drawing = DrawingAsset::decode(&bytes).unwrap();
+                assert_eq!(drawing.view_box(), [0., 0., 10., 10.]);
+                assert_eq!(drawing.quadratic_tolerance(), 0.05);
+                let layer = &drawing.layers()[0];
+                assert_eq!(layer.color, [10, 20, 30, 128]);
+                assert_eq!(
+                    layer.fill_rule,
+                    ipp_core::services::asset_management::formats::drawing::FillRule::EvenOdd
+                );
+                assert_eq!(layer.contours[0].segments.len(), 3);
+            }
+            Format::Mesh if matches!(bytes[4], 1 | 2) => {
+                // Older interleaved meshes are always exported in stream form.
+                let mesh = MeshAsset::decode(&bytes).unwrap();
+                assert_eq!(mesh.indices(), &[0, 1, 2]);
+                assert_eq!(
+                    mesh.positions(),
+                    &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+                );
+                assert_eq!(mesh.colors().unwrap(), &[[0.25, 0.5, 1.]; 3]);
+                assert_eq!(
+                    mesh.uvs(),
+                    (bytes[4] == 2).then_some([[0.25, 0.75]; 3].as_slice())
+                );
+            }
+            _ => assert_eq!(cpu_payload(format, &bytes).unwrap().1, bytes, "{format:?}"),
+        }
+    }
+}
+
+#[test]
+fn impossible_lengths_are_rejected_on_slice_and_stream_inputs() {
+    // Large count fields in tiny inputs must not cause speculative allocations.
+    for (format, mut bytes) in fixtures() {
+        let offset = match format {
+            Format::Skeleton | Format::Pose | Format::Geometry | Format::Skin => 8,
+            Format::Shader => 12,
+            Format::Drawing => 44,
+            Format::Cache => 12,
+            _ => continue,
+        };
+        bytes[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(format.sync(&bytes).is_err(), "{format:?}");
+        assert!(fragmented(format, &bytes, &[2, 1]).is_err(), "{format:?}");
+    }
+}
+
+#[test]
 fn valid_formats_match_at_every_byte_split_and_small_fragments() {
     for (format, bytes) in fixtures() {
         let expected = format.sync(&bytes).unwrap();
@@ -453,7 +519,7 @@ fn truncation_header_and_trailing_errors_never_publish_partial_output() {
 #[test]
 fn malformed_records_keep_sync_validation_parity() {
     for (format, bytes) in fixtures() {
-        // Each individual record byte is independently corrupted. Both decoders
+        // Each individual record byte is independently corrupted. All input paths
         // must agree even where the changed byte remains a valid authored value.
         for offset in 8..bytes.len() {
             let mut changed = bytes.clone();

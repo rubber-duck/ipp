@@ -23,14 +23,6 @@ impl WorldGraphSnapshot {
                 claim(64)?;
                 claim(system.len())?;
             }
-            for (system, hints) in &node.world.capacity_hints.systems {
-                claim(128)?;
-                claim(system.len())?;
-                for key in hints.0.keys() {
-                    claim(128)?;
-                    claim(key.len())?;
-                }
-            }
             for entity in &node.world.entities {
                 claim(128)?;
                 claim(entity.metadata.symbolic_id.as_ref().map_or(0, String::len))?;

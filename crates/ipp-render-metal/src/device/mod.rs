@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 mod canvas;
 mod frame;
+mod glyphs;
 mod path_masks;
 mod pipelines;
 mod resources;
@@ -51,7 +52,6 @@ impl Object {
 }
 
 pub(super) struct Device(RefCell<Rc<Backend>>);
-pub(super) use ipp_render_scene::mesh::MeshVertex;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::NoUninit)]
@@ -116,10 +116,7 @@ pub(super) struct MeshBuffers {
     count: usize,
 }
 
-pub(super) struct PaintParameters<'a> {
-    pub(super) program: &'a Object,
-    pub(super) values: &'a [[f32; 4]],
-}
+pub(super) type PaintParameters<'a> = ipp_render_scene::assets::PaintParameters<'a, Object>;
 
 pub(super) struct CanvasCoverage<'a> {
     pub(super) analytic: Option<&'a AnalyticPrimitive<'a>>,

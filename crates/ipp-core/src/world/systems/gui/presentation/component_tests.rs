@@ -1,6 +1,6 @@
 use super::*;
 use crate::components::rows::SchemaRow;
-use crate::services::asset_management::formats::drawing::DRAWING_TYPE;
+use crate::services::asset_management::{AssetSource, formats::drawing::DRAWING_TYPE};
 use crate::systems::gui::{GuiPartVariant, GuiSkinState};
 
 fn row(identity: GuiPartId) -> GuiPaintPart {
@@ -216,4 +216,57 @@ fn every_appearance_lane_is_range_checked_in_themes_and_skins() {
     };
     assert_eq!(theme([valid.clone()]), Ok(()));
     assert_eq!(skin([valid]), Ok(()));
+}
+
+#[test]
+fn stored_theme_edits_validate_the_changed_lane_and_roll_back_invalid_writes() {
+    use crate::components::{registry::write_stored_field, rows::row_property_offset};
+    use crate::{ComponentValue, DynamicValue, FieldValue, FieldWrite};
+
+    let mut background = row(GuiPartId::base(GuiPrimitivePart::Background));
+    background.asset = asset(DRAWING_TYPE);
+    let fill = row(GuiPartId::base(GuiPrimitivePart::Fill));
+    let label = row(GuiPartId::base(GuiPrimitivePart::Label));
+    let mut theme = ComponentValue::GuiTheme(GuiTheme {
+        parts: rows([background, fill.clone()]),
+        em: 0.0,
+    });
+    let property =
+        |index| row_property_offset(0, GuiPaintPart::LAYOUT.property_count(), 0, index).unwrap();
+    let opacity = property(GuiPartProperty::Opacity.index());
+    let key = property(GuiPartProperty::COUNT);
+    let em = std::mem::offset_of!(GuiTheme, em) as u32;
+    assert!(!theme.validates_after_operation());
+    let set = |theme: &mut ComponentValue, offset, value| {
+        write_stored_field(
+            theme,
+            &FieldWrite {
+                offset,
+                value,
+            },
+        )
+    };
+    assert_eq!(set(&mut theme, em, FieldValue::F32(12.0)), Ok(()));
+    assert_eq!(
+        set(
+            &mut theme,
+            opacity,
+            FieldValue::Dynamic(DynamicValue::F32(0.5))
+        ),
+        Ok(())
+    );
+    let before = theme.clone();
+    for (offset, value) in [
+        (em, FieldValue::F32(-1.0)),
+        (opacity, FieldValue::Dynamic(DynamicValue::F32(1.5))),
+        (key, FieldValue::Dynamic(DynamicValue::U32(fill.part))),
+        (key, FieldValue::Dynamic(DynamicValue::U32(label.part))),
+    ] {
+        assert_eq!(
+            set(&mut theme, offset, value),
+            Err(ErrorReason::InvalidValue)
+        );
+        assert_eq!(theme, before);
+    }
+    assert_eq!(set(&mut theme, opacity, FieldValue::Unset), Ok(()));
 }

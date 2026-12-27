@@ -1,17 +1,12 @@
 //! Paths of the `ipp-core` items that generated code names.
 //!
-//! The derives and `system_update` emit `::ipp_core::` paths so they expand in any
+//! The derives emit `::ipp_core::` paths so they expand in any
 //! crate; `ipp-core` resolves them in itself through `extern crate self as ipp_core`.
 //! `component_registry!` is invoked only inside `ipp-core` and also emits `crate::`
 //! paths, which name the registered component types and crate-private items.
 
 use proc_macro2::TokenStream;
 use quote::quote;
-
-/// `::ipp_core::systems`: typed update parameters, bindings and dependency metadata.
-pub(super) fn systems() -> TokenStream {
-    quote!(::ipp_core::systems)
-}
 
 /// `::ipp_core::components`: the dynamic property kinds and values.
 pub(super) fn components() -> TokenStream {

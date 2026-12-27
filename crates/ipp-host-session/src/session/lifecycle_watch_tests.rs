@@ -54,9 +54,10 @@ fn add_session_targets(host: &mut Host<Platform>, session: u64, request: u64, en
     bytes.push(0);
     bytes.extend_from_slice(&(entities.len() as u32).to_le_bytes());
     for entity in entities {
-        bytes.push(0);
         bytes.extend_from_slice(&entity.to_le_bytes());
-        bytes.push(4);
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.push(1);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
     }
     host.session_mut(session).unwrap().receive(&bytes).unwrap();
 }
@@ -115,7 +116,7 @@ fn watch_refused_by_a_full_world_queue_fails_the_connection() {
 }
 
 #[test]
-fn singleton_add_ack_bookkeeping_visits_only_requested_registrations() {
+fn singleton_adds_resolve_distinct_live_generations() {
     let mut host = ready();
     for request in 1..=130 {
         add_targets(&mut host, request, &[request]);
@@ -123,30 +124,29 @@ fn singleton_add_ack_bookkeeping_visits_only_requested_registrations() {
         while host.session_mut(1).unwrap().take_response().is_some() {}
     }
     let watch = host.sessions[&1].lifecycle_watch.as_ref().unwrap();
-    assert_eq!(watch.members.len(), 130);
-    assert_eq!(watch.registration_visits, 130);
+    assert_active(&watch.output, 130);
+}
+
+fn assert_active(output: &LifecycleWatchOutput, count: u64) {
+    for generation in 1..=count {
+        let member = output.member(generation).unwrap();
+        assert_eq!(member.id().generation, generation);
+        assert!(member.is_active());
+    }
 }
 
 #[test]
-fn cancelled_add_ack_bookkeeping_visits_only_its_pending_registrations() {
+fn session_release_forgets_pending_and_active_registrations() {
     let mut host = ready();
     add(&mut host, 1, 130);
     host.tick(0.0).unwrap();
     while host.session_mut(1).unwrap().take_response().is_some() {}
-    host.sessions
-        .get_mut(&1)
-        .unwrap()
-        .lifecycle_watch
-        .as_mut()
-        .unwrap()
-        .registration_visits = 0;
     add_targets(&mut host, 2, &[999]);
     host.session_mut(1).unwrap().prepare_request(0.0).unwrap();
     host.session_mut(1).unwrap().world.release_system_session(1);
     assert!(host.drain_lifecycle_watches().is_empty());
     let watch = host.sessions[&1].lifecycle_watch.as_ref().unwrap();
-    assert_eq!(watch.members.len(), 130);
-    assert_eq!(watch.registration_visits, 1);
+    assert!((1..=131).all(|generation| watch.output.member(generation).is_none()));
 }
 
 #[test]
@@ -162,43 +162,35 @@ fn partial_add_preparation_failure_releases_only_request_local_members_and_credi
         .lifecycle_watch
         .as_mut()
         .unwrap();
-    watch.registration_visits = 0;
     let account = watch.output.account().clone();
     let before = account.usage();
     let member = watch
         .output
-        .new_member(
-            LifecycleWatchTarget::Entity(ipp_core::EntityId::from_bits(999)),
-            LifecycleWatchKinds::ENTITY_DELETED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity: ipp_core::EntityId::from_bits(999),
+            component: 1,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap();
     let core_member_bytes = account.usage().bytes - before.bytes;
     drop(member);
     assert_eq!(account.usage(), before);
     add_targets(&mut host, 2, &[999, 1000]);
     let preparation_bytes = 2 * std::mem::size_of::<LifecycleWatchMember>() * 2;
-    let pending_bytes = std::mem::size_of::<PendingAdd>()
-        + reliable_output::RESPONSE_METADATA_BYTES
-        + 2 * std::mem::size_of::<u64>();
-    let first_member_bytes = std::mem::size_of::<Registration>()
-        + reliable_output::RESPONSE_METADATA_BYTES
-        + core_member_bytes;
     let held = account
         .reserve(OutputCharge {
             entries: 0,
             bytes: reliable_output::ORDINARY_OUTPUT_BYTES
                 - account.usage().bytes
                 - preparation_bytes
-                - pending_bytes
-                - first_member_bytes,
+                - core_member_bytes,
         })
         .unwrap();
     host.session_mut(1).unwrap().prepare_request(0.0).unwrap();
     let watch = host.sessions[&1].lifecycle_watch.as_ref().unwrap();
-    assert_eq!(watch.members.len(), 130);
-    assert!(watch.members.values().all(|entry| entry.member.is_active()));
-    assert!(watch.pending_adds.is_empty());
-    assert_eq!(watch.registration_visits, 1);
+    assert_active(&watch.output, 130);
+    assert!(watch.output.member(132).is_none());
     drop(held);
     host.tick(0.0).unwrap();
     let reply = host.session_mut(1).unwrap().take_response().unwrap();
@@ -209,14 +201,15 @@ fn partial_add_preparation_failure_releases_only_request_local_members_and_credi
     assert_eq!(account.usage(), before);
     add_targets(&mut host, 3, &[1001]);
     host.tick(0.0).unwrap();
-    assert_eq!(
+    assert!(
         host.sessions[&1]
             .lifecycle_watch
             .as_ref()
             .unwrap()
-            .members
-            .len(),
-        131
+            .output
+            .member(133)
+            .unwrap()
+            .is_active()
     );
 }
 
@@ -279,9 +272,10 @@ fn default_output_budget_delivers_every_relevant_event_of_a_bulk_deletion() {
         }
     }
     assert_eq!(events, 129);
-    let watch = host.sessions[&1].lifecycle_watch.as_ref().unwrap();
-    assert_eq!(watch.members.len(), 129);
-    assert!(watch.members.values().all(|entry| entry.member.is_active()));
+    assert_active(
+        &host.sessions[&1].lifecycle_watch.as_ref().unwrap().output,
+        129,
+    );
 }
 
 /// Open a second ready session, a separate connection, on its own World.
@@ -328,19 +322,6 @@ fn create_entities(host: &mut Host<Platform>, session: u64, count: u32) -> Vec<u
         .collect()
 }
 
-fn subscribe_entities(host: &mut Host<Platform>, session: u64, request: u64, subscription: u64) {
-    let mut bytes = session.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&request.to_le_bytes());
-    // Subscribe to entity observations of any entity.
-    bytes.push(19);
-    bytes.extend_from_slice(&subscription.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&0u64.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0u64.to_le_bytes());
-    host.session_mut(session).unwrap().receive(&bytes).unwrap();
-}
-
 fn delete_all(host: &mut Host<Platform>, session: u64, entities: &[u64]) {
     host.session_mut(session)
         .unwrap()
@@ -367,7 +348,6 @@ fn output_exhaustion_fails_only_its_connection_while_a_peer_receives_every_recor
 
     add_session_targets(&mut host, 1, 10, &exhausted);
     add_session_targets(&mut host, 2, 20, &healthy);
-    subscribe_entities(&mut host, 2, 21, 5);
     assert!(host.tick_worlds(0.0).unwrap().is_empty());
     for session in [1, 2] {
         while host.session_mut(session).unwrap().take_response().is_some() {}
@@ -400,36 +380,16 @@ fn output_exhaustion_fails_only_its_connection_while_a_peer_receives_every_recor
     let peer = host.sessions[&2].reply_budget.0.clone();
     assert_eq!(peer.status(), OutputStatus::Open);
     let mut watched = Vec::new();
-    let mut published = Vec::new();
-    let mut pages = 0;
     while let Some(reply) = host.session_mut(2).unwrap().take_response() {
-        match reply[24] {
-            37 => {
-                assert_eq!(reply[49], 1);
-                watched.push(u64::from_le_bytes(reply[58..66].try_into().unwrap()));
-            }
-            17 => {
-                pages += 1;
-                let count = u32::from_le_bytes(reply[25..29].try_into().unwrap()) as usize;
-                assert!(count <= ipp_protocol::MAX_LIFECYCLE_PUBLICATIONS);
-                for event in reply[29..].as_chunks::<33>().0.iter().take(count) {
-                    // Entity deleted.
-                    assert_eq!(event[24], 3);
-                    published.push(u64::from_le_bytes(event[25..33].try_into().unwrap()));
-                }
-            }
-            _ => {}
+        if reply[24] == 37 {
+            assert_eq!(reply[49], 1);
+            watched.push(u64::from_le_bytes(reply[58..66].try_into().unwrap()));
         }
     }
     assert_eq!(watched.len(), COUNT as usize);
     assert!(watched.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(
-        pages,
-        (COUNT as usize).div_ceil(ipp_protocol::MAX_LIFECYCLE_PUBLICATIONS)
-    );
-    assert_eq!(published, healthy);
     let watch = host.sessions[&2].lifecycle_watch.as_ref().unwrap();
-    assert!(watch.members.values().all(|entry| entry.member.is_active()));
+    assert_active(&watch.output, u64::from(COUNT));
     drop(filler);
 }
 
@@ -558,13 +518,7 @@ fn observation_account_boundaries(profile: &str, limits: Option<OutputLimits>) {
     let metadata_bytes = handed.bytes - ack_retained_bytes;
     let command_bytes = std::mem::size_of::<LifecycleMembershipCommand>()
         + 130 * std::mem::size_of::<LifecycleWatchMember>();
-    let pending_add_bytes = std::mem::size_of::<PendingAdd>()
-        + reliable_output::RESPONSE_METADATA_BYTES
-        + 130 * std::mem::size_of::<u64>();
-    assert_eq!(
-        applied.bytes,
-        metadata_bytes + ack_charge.bytes + pending_add_bytes
-    );
+    assert_eq!(applied.bytes, metadata_bytes + ack_charge.bytes);
     assert_eq!(prepared.bytes - applied.bytes, command_bytes);
     println!(
         "lifecycle-account profile={profile} pointer-bits={} metadata-zero-entries-bytes={metadata_bytes} queue-node-bytes={queue_node_bytes} ack-wire-bytes={} ack-one-entry-bytes={ack_retained_bytes} prepared-command-zero-entries-bytes={command_bytes}",
@@ -626,16 +580,8 @@ fn observation_account_boundaries(profile: &str, limits: Option<OutputLimits>) {
             held.push(delivery);
         }
         assert_eq!(held.len(), 129);
+        assert_active(&output, 130);
         assert_eq!(usage(&host, profile, "129-more-inflight"), all_queued);
-        assert!(
-            host.sessions[&1]
-                .lifecycle_watch
-                .as_ref()
-                .unwrap()
-                .members
-                .values()
-                .all(|entry| entry.member.is_active())
-        );
     } else {
         native_commands(&mut host, delete(&entities[1..130]));
         assert_eq!(
@@ -715,8 +661,7 @@ fn large_membership_page_has_one_owned_ack_and_retained_handoff_credit() {
     host.tick(0.0).unwrap();
     let session = host.sessions.get_mut(&1).unwrap();
     let watch = session.lifecycle_watch.as_ref().unwrap();
-    assert_eq!(watch.members.len(), 2048);
-    assert!(watch.members.values().all(|entry| entry.member.is_active()));
+    assert_active(&watch.output, 2048);
     let account = session.reply_budget.0.clone();
     let mut replies = Vec::new();
     while let Some(reply) = session.outbox.pop_front() {
@@ -747,7 +692,15 @@ fn prepared_command_drop_has_only_cancelled_ack_and_no_generation_activation() {
     host.session_mut(1).unwrap().world.release_system_session(1);
     assert!(host.drain_lifecycle_watches().is_empty());
     let session = host.sessions.get_mut(&1).unwrap();
-    assert!(session.lifecycle_watch.as_ref().unwrap().members.is_empty());
+    assert!(
+        session
+            .lifecycle_watch
+            .as_ref()
+            .unwrap()
+            .output
+            .member(1)
+            .is_none()
+    );
     let reply = session.outbox.pop_front().unwrap();
     assert_eq!(reply[24], 37);
     assert_eq!(u64::from_le_bytes(reply[8..16].try_into().unwrap()), 21);
@@ -796,8 +749,8 @@ fn diagnostic_query_requires_live_exact_world_session_endpoint_and_holds_deliver
         .lifecycle_watch
         .as_ref()
         .unwrap()
-        .identity
-        .unwrap();
+        .output
+        .identity();
     let foreign = diagnostic_reply(
         &mut host,
         22,
@@ -904,12 +857,11 @@ fn value_members_report_current_then_changed_then_absent_values_once() {
     bytes.extend_from_slice(&world.incarnation().to_le_bytes());
     bytes.push(0);
     bytes.extend_from_slice(&1u32.to_le_bytes());
-    bytes.push(2);
     bytes.extend_from_slice(&entity.to_bits().to_le_bytes());
     bytes.extend_from_slice(&ComponentValue::SCALAR.to_le_bytes());
+    bytes.push(0);
     bytes.extend_from_slice(&1u32.to_le_bytes());
     bytes.extend_from_slice(&offset.to_le_bytes());
-    bytes.push(128);
     host.session_mut(1).unwrap().receive(&bytes).unwrap();
     host.tick(0.0).unwrap();
 
@@ -925,11 +877,12 @@ fn value_members_report_current_then_changed_then_absent_values_once() {
         .find(|reply| reply[49] == 0)
         .expect("value member acknowledgement");
     assert_eq!(u64::from_le_bytes(ack[8..16].try_into().unwrap()), 7);
-    let target = ipp_core::systems::lifecycle_publisher::LifecycleWatchTarget::Value(
+    let target = ipp_core::systems::lifecycle_publisher::LifecycleWatchTarget {
         entity,
-        ComponentValue::SCALAR,
-        vec![offset].into(),
-    );
+        component: ComponentValue::SCALAR,
+        lifetime: false,
+        fields: vec![offset].into(),
+    };
     let encoding = wire::LIFECYCLE_WATCH_ENCODING;
     assert!(
         ack.len() <= encoding.acknowledgement_bytes + encoding.baseline_capacity(&target).unwrap()

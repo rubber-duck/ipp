@@ -110,13 +110,6 @@ pub enum HostRequestBody {
         /// Connection-owned World session.
         session: u64,
     },
-    /// Update reservations on the selected session's World.
-    SetCapacityHints {
-        /// Originating connection-owned World session.
-        session: u64,
-        /// Sparse reservation changes.
-        hints: ipp_core::WorldCapacityHintsPatch,
-    },
     /// Start a synchronous authored save ordered after the originating session's edits.
     SaveWorld {
         /// Originating connection-owned World session.
@@ -156,8 +149,6 @@ pub enum HostRequestBody {
         job: u64,
         /// Optional replacement for the root name.
         symbolic_id: Option<String>,
-        /// Storage hints independent of saved System selection.
-        capacity_hints: ipp_core::WorldCapacityHintsPatch,
     },
     /// Read the complete graph-local to fresh runtime identity journal in bounded pages.
     ReadWorldLoadBindings {

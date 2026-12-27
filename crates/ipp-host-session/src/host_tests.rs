@@ -131,6 +131,39 @@ fn receive_is_queue_only_and_repeated_batch_ids_keep_request_correlation() {
 }
 
 #[test]
+fn frame_dispatch_groups_interleaved_sessions_and_preserves_reply_correlation() {
+    let mut host = Host::<TestPlatform>::new().unwrap();
+    let first = host.runtime.create_world(Default::default(), &[]).unwrap();
+    let second = host.runtime.create_world(Default::default(), &[]).unwrap();
+    host.sessions
+        .insert(3, WorldSession::new(3, second, false, false));
+    for (id, world) in [(1, second), (2, first), (4, second), (5, first)] {
+        host.sessions
+            .insert(id, WorldSession::new(id, world, true, false));
+        host.session_mut(id)
+            .unwrap()
+            .receive(&request(id, id + 10, 3))
+            .unwrap();
+    }
+
+    host.tick(0.0).unwrap();
+    assert_eq!(
+        host.frame_scratch.prepared,
+        [(first, 2), (first, 5), (second, 1), (second, 4)]
+    );
+    for id in [1, 2, 4, 5] {
+        let mut session = host.session_mut(id).unwrap();
+        let response = session.take_response().unwrap();
+        assert_eq!(response[..8], id.to_le_bytes());
+        assert_eq!(response[8..16], (id + 10).to_le_bytes());
+        assert_eq!(response[24], 3);
+        assert_eq!(session.take_response().unwrap()[24], 4);
+        assert!(session.take_response().is_none());
+    }
+    assert!(host.session_mut(3).unwrap().take_response().is_none());
+}
+
+#[test]
 fn admitted_requests_stay_counted_until_their_replies_complete() {
     let mut session = ready(1);
     for request_id in 1..=MAX_PENDING as u64 {

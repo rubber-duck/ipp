@@ -90,8 +90,7 @@ class ProductTests(unittest.TestCase):
             for directory in (
                 "gallery-trace",
                 "browser-build/render-instrumentation",
-                "demos-cockpit-assets",
-                "demos-drawings",
+                "gallery-assets",
                 "font-assets",
             ):
                 path = root / "target" / directory
@@ -137,8 +136,7 @@ class ProductTests(unittest.TestCase):
                     for path in (
                         "/target/gallery-trace/helper.js",
                         "/target/browser-build/render-instrumentation/helper.js",
-                        "/target/demos-cockpit-assets/helper.js",
-                        "/target/demos-drawings/helper.js",
+                        "/target/gallery-assets/helper.js",
                         "/target/font-assets/helper.js",
                     ):
                         connection.request("GET", path)
@@ -171,7 +169,7 @@ class ProductTests(unittest.TestCase):
     def test_static_server_negotiates_lossless_gzip_and_head_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            asset = root / "target/demos-cockpit-assets/1/8"
+            asset = root / "target/gallery-assets/mesh"
             asset.parent.mkdir(parents=True)
             original = bytes(range(256)) * 1024
             asset.write_bytes(original)
@@ -202,7 +200,10 @@ class ProductTests(unittest.TestCase):
                             else {}
                         )
                         status, metadata, body = request_product(
-                            server, "GET", "/target/demos-cockpit-assets/1/8", headers
+                            server,
+                            "GET",
+                            "/target/gallery-assets/mesh",
+                            headers,
                         )
                         self.assertEqual(status, 200)
                         self.assertEqual(metadata["Vary"], "Accept-Encoding")
@@ -226,7 +227,10 @@ class ProductTests(unittest.TestCase):
                             self.assertEqual(body, original)
                             identity_etag = metadata["ETag"]
                         status, head_metadata, head_body = request_product(
-                            server, "HEAD", "/target/demos-cockpit-assets/1/8", headers
+                            server,
+                            "HEAD",
+                            "/target/gallery-assets/mesh",
+                            headers,
                         )
                         self.assertEqual(status, 200)
                         self.assertEqual(head_body, b"")
@@ -247,7 +251,7 @@ class ProductTests(unittest.TestCase):
                     status, metadata, body = request_product(
                         server,
                         "GET",
-                        "/target/demos-cockpit-assets/1/8",
+                        "/target/gallery-assets/mesh",
                         {"Accept-Encoding": accepted, "If-None-Match": other_etag},
                     )
                     self.assertEqual(status, 200)
@@ -259,7 +263,7 @@ class ProductTests(unittest.TestCase):
                 status, metadata, body = request_product(
                     server,
                     "GET",
-                    "/target/demos-cockpit-assets/1/8",
+                    "/target/gallery-assets/mesh",
                     {"Accept-Encoding": "gzip", "If-Match": gzip_etag},
                 )
                 self.assertEqual(status, 200)

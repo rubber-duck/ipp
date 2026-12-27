@@ -28,6 +28,9 @@ pub(super) struct Backend {
     pub(super) programs: Programs,
     pub(super) path_masks: RefCell<super::path_masks::PathMasks>,
     pub(super) write_path_mask: Pipeline,
+    pub(super) glyphs: Pipeline,
+    #[cfg(feature = "instrumentation")]
+    pub(super) glyph_producer: RefCell<Option<Gpu<dyn MTLCommandBuffer>>>,
     pub(super) clear: Pipeline,
     pub(super) clear_root: Pipeline,
     pub(super) depth: [Gpu<dyn MTLDepthStencilState>; 3],
@@ -238,6 +241,14 @@ impl Device {
                 None,
                 true,
             )?;
+            let glyphs = simple_pipeline(
+                &gpu,
+                &lib,
+                "glyph_vertex",
+                Some("glyph_coverage"),
+                Some(MTLPixelFormat::R8Unorm),
+                false,
+            )?;
             let clear_root = clear_pipeline(ROOT)?;
             let compute = |name| {
                 gpu.newComputePipelineStateWithFunction_error(&*function(&lib, name)?)
@@ -287,6 +298,9 @@ impl Device {
                 root: Default::default(),
                 path_masks: Default::default(),
                 write_path_mask,
+                glyphs,
+                #[cfg(feature = "instrumentation")]
+                glyph_producer: Default::default(),
                 submitted: Default::default(),
                 pool: Default::default(),
                 maps: Default::default(),
@@ -408,6 +422,19 @@ impl Device {
         })
     }
 
+    pub(crate) fn reordered_mesh(
+        &self,
+        mesh: &MeshBuffers,
+        indices: &[u16],
+    ) -> Option<MeshBuffers> {
+        let gpu = &self.0.borrow().gpu;
+        Some(MeshBuffers {
+            vertices: Object::Buffer(mesh.vertices.buffer().clone()),
+            indices: Some(Object::Buffer(buffer(gpu, bytemuck::cast_slice(indices))?)),
+            count: indices.len(),
+        })
+    }
+
     pub(crate) fn plot_triangles<const N: usize>(&self, v: &[[f32; N]]) -> Option<MeshBuffers> {
         Some(MeshBuffers {
             vertices: Object::Buffer(buffer(&self.0.borrow().gpu, bytemuck::cast_slice(v))?),
@@ -418,6 +445,16 @@ impl Device {
 
     pub(crate) fn texture(&self, w: u32, h: u32, pixels: &[u8]) -> Option<Object> {
         rgba(&self.0.borrow().gpu, w, h, pixels).map(Object::Texture)
+    }
+
+    pub(crate) fn glyph_page(&self, size: u32) -> Option<Object> {
+        Some(Object::Texture(texture(
+            &self.0.borrow().gpu,
+            MTLPixelFormat::R8Unorm,
+            [size; 2],
+            MTLStorageMode::Private,
+            MTLTextureUsage::ShaderRead | MTLTextureUsage::RenderTarget,
+        )?))
     }
 
     pub(crate) fn path(&self, r: &[[f32; 4]]) -> Option<Object> {

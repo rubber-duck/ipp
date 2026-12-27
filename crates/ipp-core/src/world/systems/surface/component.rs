@@ -1,28 +1,20 @@
 use crate::{ErrorReason, components::schema::ComponentLifecycle};
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
 /// Clipped local-XY presentation plane attached to one entity. Its content
 /// comes from ordinary entities, such as an attached Canvas World.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct FlatSurface {
     /// Centred clipping width in metres.
+    #[default_value(1.0)]
     pub width: f32,
     /// Centred clipping height in metres.
+    #[default_value(1.0)]
     pub height: f32,
     /// Metres separating consecutive occupied content ranks along the front normal.
     /// Only camera-domain presentation applies physical separation.
     pub layer_spacing: f32,
-}
-
-impl Default for FlatSurface {
-    fn default() -> Self {
-        Self {
-            width: 1.0,
-            height: 1.0,
-            layer_spacing: 0.0,
-        }
-    }
 }
 
 impl FlatSurface {
@@ -93,35 +85,26 @@ impl ComponentLifecycle for FlatSurface {
 /// still requires current content images. Eligible distant content can use lower
 /// image resolution and refresh frequency without changing geometry or interaction.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct SurfaceCache {
     /// Camera-to-anchor distance in metres below which temporal caching is
     /// disabled. Zero enables caching at every distance.
+    #[default_value(4.0)]
     pub direct_distance: f32,
     /// Multiplier of projected device-pixel demand; 1 matches presentation density.
+    #[default_value(1.0)]
     pub resolution_scale: f32,
     /// Positive finite multiplier of projected screen coverage for image allocation.
     /// One uses coverage alone; larger values favor this Surface under memory pressure.
+    #[default_value(1.0)]
     pub allocation_priority: f32,
     /// Maximum content refresh rate in the first cached band, in hertz.
+    #[default_value(30.0)]
     pub max_refresh_hz: f32,
     /// Optional per-image dimension cap in pixels; zero uses renderer/device limits.
     pub max_texture_size: u32,
     /// Suppress the animated-content direct fallback. Distance and interaction still apply.
     pub force_cache: bool,
-}
-
-impl Default for SurfaceCache {
-    fn default() -> Self {
-        Self {
-            direct_distance: 4.0,
-            resolution_scale: 1.0,
-            allocation_priority: 1.0,
-            max_refresh_hz: 30.0,
-            max_texture_size: 0,
-            force_cache: false,
-        }
-    }
 }
 
 impl ComponentLifecycle for SurfaceCache {

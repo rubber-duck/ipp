@@ -90,11 +90,11 @@ pub(super) fn before_commit(context: &mut SystemCommitContext<'_>) {
         id: context.world_data.id,
         incarnation: context.world_data.identity,
     };
-    for (&(entity, component), &previous) in context.staged.changed.iter() {
+    for (&(entity, component), change) in context.staged.changed.iter() {
         if component != ComponentValue::CANVAS_HTML {
             continue;
         }
-        let Some(incarnation) = previous else {
+        let Some(incarnation) = change.previous else {
             continue;
         };
         let target = WebContentTarget {

@@ -26,10 +26,9 @@ pub use components::{
 pub use world::systems;
 pub use world::{
     EntityId, EntityLink, EntityOrder, EntityPersistentId, EntityPlacement, EntityPlacementRef,
-    EntitySnapshot, RECYCLED_COMMAND_BUFFER_COMMANDS, World, WorldCapacityHints,
-    WorldCapacityHintsPatch, WorldConstructionError, WorldContext, WorldCreateOptions,
-    WorldDescriptor, WorldLimits, WorldMetadata, WorldPersistentId, WorldSelector,
-    WorldSystemCapacityHints, WorldUpdateReport,
+    EntitySnapshot, RECYCLED_COMMAND_BUFFER_COMMANDS, World, WorldConstructionError, WorldContext,
+    WorldCreateOptions, WorldDescriptor, WorldLimits, WorldMetadata, WorldPersistentId,
+    WorldSelector, WorldUpdateReport,
 };
 
 pub use systems::canvas::canvas_state::{
@@ -75,8 +74,10 @@ pub use services::asset_management::service::{
     AssetAcquisitionRequest, AssetResourceKind, AssetResourceSnapshot, AssetResourceStatus,
 };
 
+pub use services::asset_management::MAX_SKIN_JOINTS;
+
 pub use services::asset_management::formats::skeleton::{
-    MAX_JOINTS, POSE_TYPE, PoseAsset, SKELETON_TYPE, SkeletonAsset,
+    POSE_TYPE, PoseAsset, SKELETON_TYPE, SkeletonAsset,
 };
 
 pub use services::asset_management::formats::skin_binding::{SKIN_TYPE, SkinAsset};

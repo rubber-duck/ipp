@@ -308,6 +308,56 @@ export async function agentActions(
       return frame;
     }
     const before = await capture("before");
+    const options = { afterOutputs: [canvasOutput(worlds[0]!.reference)] };
+    const normal = await host.presentation.captureProtected(view, options);
+    successfulBatch(
+      await writer.batch([
+        write(writer, project, "GuiTextInput", { sensitive: true }),
+      ]),
+    );
+    check(
+      one(await agent.snapshot(), "Project").state.text === null,
+      "Explicitly private text stays out of agent snapshots",
+    );
+    const [privateFrame, display] = await Promise.all([
+      host.presentation.captureProtected(view, options),
+      host.presentation.capture(view, options),
+    ]);
+    const visible = new Uint8Array(display.pixels);
+    const protectedPixels = new Uint8Array(privateFrame.pixels);
+    const original = new Uint8Array(normal.pixels);
+    let hiddenPixels = 0;
+    for (let i = 0; i < protectedPixels.length; i += 4) {
+      if (
+        visible[i] === protectedPixels[i] &&
+        visible[i + 1] === protectedPixels[i + 1] &&
+        visible[i + 2] === protectedPixels[i + 2]
+      )
+        continue;
+      check(
+        protectedPixels[i] === 0 &&
+          protectedPixels[i + 1] === 0 &&
+          protectedPixels[i + 2] === 0 &&
+          protectedPixels[i + 3] === 255,
+        "Only opaque black replaces private pixels",
+      );
+      if (original[i] || original[i + 1] || original[i + 2]) hiddenPixels++;
+    }
+    check(
+      hiddenPixels > 1000 && hiddenPixels < 320 * 80,
+      "One private field is black, ordinary controls remain visible: " +
+        hiddenPixels,
+    );
+    successfulBatch(
+      await writer.batch([
+        write(writer, project, "GuiTextInput", { sensitive: false }),
+      ]),
+    );
+    const restored = await host.presentation.captureProtected(view, options);
+    check(
+      new Uint8Array(restored.pixels).every((v, i) => v === visible[i]),
+      "Privacy follows a field-only publication change",
+    );
     const ambiguous = await agent.act({
       steps: [{ target: { label: "Save" }, action: { kind: "press" } }],
     });

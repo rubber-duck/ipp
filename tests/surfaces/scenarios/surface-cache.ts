@@ -7,6 +7,7 @@ import {
   type RgbaFrame,
 } from "../../harness/images.js";
 import {
+  compareGlyphFrame,
   counters,
   SURFACE_CACHE_COUNTERS,
 } from "../../gui/retained/scenarios/retained-gui.js";
@@ -387,12 +388,28 @@ export async function exerciseSurfaceCache(driver: SurfaceCacheDriver) {
     arrival.record.paintedAtMs - pending.record.paintedAtMs < interval,
     `resource arrival waited for the refresh interval: ${JSON.stringify(arrival.record)}`,
   );
+  // The new font must appear immediately, even though its first paint uses
+  // analytic outlines. Compare the two rasters at the normal text tolerance.
+  const refined = await until(
+    "cache-refined",
+    (current) => current.repaints > arrival.record.repaints,
+    Math.ceil((interval * 2) / 16) + 60,
+  );
+  assert.ok(
+    refined.record.paintedAtMs - arrival.record.paintedAtMs >= interval - 1,
+  );
   await direct("direct-arrival", DISTANCE.band1);
-  // WebGL sizes glyph population from a fixed per-glyph estimate that covers
-  // the terminal's glyphs, so the arrival repaint already samples the atlas
-  // like direct presentation. Text still waiting for population would refine
-  // only at the refresh cadence.
-  comparisons.arrival = matched("direct-arrival", "cache-arrival");
+  const immediate = compareGlyphFrame(
+    "arrival",
+    driver.pixels("cache-arrival"),
+    driver.pixels("direct-arrival"),
+  );
+  assert.ok(
+    immediate.analyticTextPixels > 100 && immediate.withinTolerance,
+    JSON.stringify(immediate),
+  );
+  // Once refined the original, stricter matched-density comparison still holds.
+  comparisons.arrival = matched("direct-arrival", "cache-refined");
 
   // Continuous edits at the ordinary cap: no starvation and no excess.
   await call("setSurfaceCache", ["surface-terminal", TERMINAL_POLICY]);

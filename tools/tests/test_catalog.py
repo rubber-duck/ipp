@@ -36,9 +36,9 @@ class CatalogTests(unittest.TestCase):
                 jobs[current].append(line.strip())
         self.assertEqual(set(jobs), {"build", "deploy"})
         build = jobs["build"]
+        self.assertNotIn("python tools/ipp.py setup blender", build)
         self.assertTrue(any(line.startswith("timeout-minutes: ") for line in build))
         for step in (
-            "python tools/ipp.py setup blender",
             "run: python tools/ipp.py build gallery-site",
             "~/.cargo/registry/cache/",
             "target/wasm32-unknown-unknown/",

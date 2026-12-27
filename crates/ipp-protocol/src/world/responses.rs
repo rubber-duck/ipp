@@ -196,7 +196,7 @@ impl Writer {
             ResolvedValue::Output(value) => {
                 self.u8(u8::from(value.is_some()))?;
                 if let Some(value) = value {
-                    self.output_reference(value.into())?;
+                    self.output_reference(&value.into())?;
                 }
             }
             ResolvedValue::Dynamic(v) => self.bytes(&v.encode())?,
@@ -278,7 +278,10 @@ fn write_response(response: &Response, w: &mut Writer) -> Result<(), ProtocolErr
         response.body,
         ResponseBody::BatchAborted { .. }
             | ResponseBody::RuntimeFailure { .. }
-            | ResponseBody::LifecycleEvents(_)
+            | ResponseBody::PhysicsCallbacks(_)
+            | ResponseBody::PhysicsContactForces(_)
+            | ResponseBody::PhysicsTopology(_)
+            | ResponseBody::PhysicsCollisions(_)
             | ResponseBody::PlaybackEvents(_)
             | ResponseBody::RenderStateUpdatedEvent(_)
             | ResponseBody::Frame { .. }
@@ -339,11 +342,115 @@ fn write_response(response: &Response, w: &mut Writer) -> Result<(), ProtocolErr
             w.string(message)?;
         }
 
-        ResponseBody::LifecycleSubscription => w.u8(RESPONSE_LIFECYCLE_SUBSCRIPTION)?,
-        ResponseBody::LifecycleEvents(output) => w.lifecycle_output(output)?,
         ResponseBody::AnimationController(id) => {
             w.u8(RESPONSE_CONTROLLER)?;
             w.u64(id.map(|id| id.to_bits()).unwrap_or(0))?;
+        }
+        ResponseBody::PhysicsAction {
+            revision,
+            pieces,
+        } => {
+            w.u8(RESPONSE_PHYSICS_ACTION)?;
+            w.u32(*revision)?;
+            w.u32(*pieces)?;
+        }
+        ResponseBody::PhysicsCallbacks(events) => {
+            use ipp_core::systems::physics::PhysicsCallbackKind;
+
+            w.u8(RESPONSE_PHYSICS_CALLBACKS)?;
+            w.count(events.len(), crate::MAX_PHYSICS_COLLISIONS)?;
+            for e in events {
+                w.u8(e.substep)?;
+                w.u64(e.owner.to_bits())?;
+                w.u64(e.other.map_or(0, |id| id.to_bits()))?;
+                w.u8(match e.kind {
+                    PhysicsCallbackKind::BeforeStep => PHYSICS_CALLBACK_BEFORE_STEP,
+                    PhysicsCallbackKind::Contact => PHYSICS_CALLBACK_CONTACT,
+                    PhysicsCallbackKind::Intersection => PHYSICS_CALLBACK_INTERSECTION,
+                    PhysicsCallbackKind::Modify => PHYSICS_CALLBACK_MODIFY,
+                    PhysicsCallbackKind::AfterStep => PHYSICS_CALLBACK_AFTER_STEP,
+                })?;
+                w.f32(e.value)?;
+            }
+        }
+        ResponseBody::PhysicsContactForces(events) => {
+            w.u8(RESPONSE_PHYSICS_CONTACT_FORCES)?;
+            w.count(events.len(), crate::MAX_PHYSICS_COLLISIONS)?;
+            for e in events {
+                w.u8(e.substep)?;
+                for id in e.colliders {
+                    w.u64(id.to_bits())?;
+                }
+                for v in e.total_force {
+                    w.f32(v)?;
+                }
+                w.f32(e.total_magnitude)?;
+                for v in e.strongest_direction {
+                    w.f32(v)?;
+                }
+                w.f32(e.strongest_magnitude)?;
+            }
+        }
+        ResponseBody::PhysicsTopology(events) => {
+            w.u8(RESPONSE_PHYSICS_TOPOLOGY)?;
+            w.count(events.len(), crate::MAX_PHYSICS_COLLISIONS)?;
+            for e in events {
+                w.u8(e.substep)?;
+                w.u8(u8::from(e.remeshed))?;
+                w.u64(e.body.to_bits())?;
+                for v in [
+                    e.piece,
+                    e.revision,
+                    e.piece_count,
+                    e.particles,
+                    e.faces,
+                    e.torn_edges,
+                    e.torn_cells,
+                ] {
+                    w.u32(v)?;
+                }
+            }
+        }
+        ResponseBody::PhysicsCollisions(events) => {
+            w.u8(RESPONSE_PHYSICS_COLLISIONS)?;
+            w.count(events.len(), crate::MAX_PHYSICS_COLLISIONS)?;
+            for event in events {
+                w.u8(event.substep)?;
+                w.u64(event.colliders[0].to_bits())?;
+                w.u64(event.colliders[1].to_bits())?;
+                w.u8(u8::from(event.started)
+                    | (u8::from(event.sensor) << 1)
+                    | (u8::from(event.removed) << 2))?;
+            }
+        }
+        ResponseBody::PhysicsRead(result) => {
+            w.u8(RESPONSE_PHYSICS_READ)?;
+            w.string(result)?;
+        }
+        ResponseBody::PhysicsQuery(results) => {
+            w.u8(RESPONSE_PHYSICS_QUERY)?;
+            w.count(results.len(), crate::MAX_PHYSICS_QUERIES)?;
+            for hits in results {
+                w.count(hits.len(), crate::MAX_PHYSICS_QUERY_HITS)?;
+                for hit in hits {
+                    w.u64(hit.collider.to_bits())?;
+                    w.u8(hit.feature.0)?;
+                    w.u32(hit.feature.1)?;
+                    w.f32(hit.distance)?;
+                    w.u8(u8::from(hit.time_of_impact.is_some()))?;
+                    if let Some(time) = hit.time_of_impact {
+                        w.f32(time)?;
+                    }
+                    for vector in [hit.point, hit.normal] {
+                        w.u8(u8::from(vector.is_some()))?;
+                        if let Some(v) = vector {
+                            for coordinate in v {
+                                w.f32(coordinate)?;
+                            }
+                        }
+                    }
+                }
+            }
         }
         ResponseBody::PlaybackEvents(events) => {
             w.u8(RESPONSE_PLAYBACK)?;

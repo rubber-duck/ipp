@@ -184,12 +184,25 @@ def create_scene():
     bpy.context.view_layer.update()
 
 
+def large_rig():
+    rig = bpy.data.objects["fixture-rig"]
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    for index in range(298):
+        bone = rig.data.edit_bones.new(f"aaa-{index:03}")
+        bone.head, bone.tail = (0, 0, 0), (0, 0, 0.1)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+
+
 def apply_command(command):
     action = command["action"]
     cube = next(
         (obj for obj in bpy.data.objects if obj.get("ipp_id") == "fixture-cube"), None
     )
-    if action == "transform":
+    if action == "large_rig":
+        large_rig()
+    elif action == "transform":
         cube.location.x = float(command.get("x", 0.3))
     elif action == "rename":
         cube.name = command["name"]

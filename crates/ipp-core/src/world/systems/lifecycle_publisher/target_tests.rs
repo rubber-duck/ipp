@@ -82,10 +82,12 @@ fn records(output: &LifecycleWatchOutput) -> Vec<LifecycleWatchRecord> {
 
 fn member(output: &LifecycleWatchOutput, entity: u64) -> LifecycleWatchMember {
     output
-        .new_member(
-            LifecycleWatchTarget::Entity(EntityId::from_bits(entity)),
-            LifecycleWatchKinds::ENTITY_DELETED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity: EntityId::from_bits(entity),
+            component: 1,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap()
 }
 
@@ -134,16 +136,8 @@ fn large_sets_ignore_unrelated_churn_without_visiting_members_or_queuing_bytes()
         assert_eq!(output.traffic(), Some(LifecycleWatchTraffic::default()));
         assert_eq!(output.account().usage(), usage);
         assert!(records(&output).is_empty());
-        system.observe(
-            2,
-            &LifecycleObservation::Entity {
-                entity: EntityId::from_bits(1),
-                kind: EntityLifecycleKind::MetadataChanged,
-            },
-        );
-        assert_eq!(output.account().usage(), usage);
         system.observe(3, &deleted(1));
-        assert_eq!(system.target_work().recipient_visits, 2);
+        assert_eq!(system.target_work().recipient_visits, 1);
         assert_eq!(output.traffic().unwrap().queued_events, 1);
         assert_eq!(records(&output).len(), 1);
         system.release_session(7);
@@ -190,13 +184,19 @@ fn removal_preserves_handed_off_leases_and_acks_and_cannot_remove_readded_genera
     );
     assert!(matches!(
         records(&output).as_slice(),
-        [LifecycleWatchRecord {
-            body: LifecycleWatchRecordBody::Acknowledgement {
-                request: 2,
+        [
+            LifecycleWatchRecord {
+                body: LifecycleWatchRecordBody::Event { .. },
                 ..
             },
-            ..
-        }]
+            LifecycleWatchRecord {
+                body: LifecycleWatchRecordBody::Acknowledgement {
+                    request: 2,
+                    ..
+                },
+                ..
+            }
+        ]
     ));
     assert!(output.account().usage().bytes >= held);
     let second = member(&output, 1);
@@ -285,9 +285,7 @@ fn shared_target_index_lives_until_its_last_member_leaves_without_tombstones() {
             &prepare(&output, LifecycleMembershipAction::Remove, &[second], 3),
         );
         records(&output);
-        system.drain_events(7);
         assert_eq!(system.targets.counts(), (0, 0, 0));
-        assert!(system.sessions.is_empty());
     }
     let account = output.account().clone();
     output.close();
@@ -334,23 +332,8 @@ fn more_than_128_tracked_entities_deleted_in_one_frame_deliver_every_record_in_o
             )
             .unwrap();
     }
-    world
-        .enqueue_system_command(
-            LifecyclePublisherSystem::ID,
-            7,
-            LifecyclePublisherCommand::Subscribe {
-                subscription: 9,
-                filter: LifecycleFilter {
-                    components: false,
-                    assets: false,
-                    ..Default::default()
-                },
-            },
-        )
-        .unwrap();
     world.step(0.0).unwrap();
     assert_eq!(records(&output).len(), COUNT.div_ceil(47));
-    world.drain_system_events::<LifecyclePublisherOutput>(LifecyclePublisherSystem::ID, 7);
 
     world
         .enqueue(Batch {
@@ -391,23 +374,6 @@ fn more_than_128_tracked_entities_deleted_in_one_frame_deliver_every_record_in_o
     }
     assert!(members.iter().all(LifecycleWatchMember::is_active));
     assert_eq!(output.account().status(), OutputStatus::Open);
-
-    let published: Vec<_> = world
-        .drain_system_events::<LifecyclePublisherOutput>(LifecyclePublisherSystem::ID, 7)
-        .into_iter()
-        .flat_map(|LifecyclePublisherOutput(events)| events)
-        .map(|event| event.observation)
-        .collect();
-    assert_eq!(
-        published,
-        entities
-            .iter()
-            .map(|&entity| LifecycleObservation::Entity {
-                entity,
-                kind: EntityLifecycleKind::Deleted,
-            })
-            .collect::<Vec<_>>()
-    );
 }
 
 #[test]
@@ -555,10 +521,12 @@ fn real_ingress_freezes_baseline_before_later_replacement_and_fences_world_and_s
         .unwrap()
         .incarnation;
     let target = output
-        .new_member(
-            LifecycleWatchTarget::Component(entity, component),
-            LifecycleWatchKinds::COMPONENT_RETIRED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity,
+            component,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap();
     world
         .enqueue_system_command(
@@ -636,10 +604,12 @@ fn real_ingress_freezes_baseline_before_later_replacement_and_fences_world_and_s
     assert!(!target.is_active());
     assert!(
         output
-            .new_member(
-                LifecycleWatchTarget::Entity(entity),
-                LifecycleWatchKinds::ENTITY_DELETED
-            )
+            .new_member(LifecycleWatchTarget {
+                entity,
+                component: 1,
+                lifetime: true,
+                fields: Default::default()
+            })
             .is_err()
     );
     assert!(matches!(
@@ -680,10 +650,12 @@ fn more_than_129_entities_and_64_targets_mount_without_observing_creation_traffi
         .iter()
         .map(|(_, entity)| {
             output
-                .new_member(
-                    LifecycleWatchTarget::Component(*entity, ComponentValue::TRANSFORM),
-                    LifecycleWatchKinds::COMPONENT_RETIRED,
-                )
+                .new_member(LifecycleWatchTarget {
+                    entity: *entity,
+                    component: ComponentValue::TRANSFORM,
+                    lifetime: true,
+                    fields: Default::default(),
+                })
                 .unwrap()
         })
         .collect();
@@ -755,17 +727,13 @@ fn deleted_generation_never_follows_allocator_reuse_and_baselines_distinguish_ab
         .as_ref()
         .unwrap()[0]
         .1;
-    let entity_member = output
-        .new_member(
-            LifecycleWatchTarget::Entity(first),
-            LifecycleWatchKinds::ENTITY_DELETED,
-        )
-        .unwrap();
     let component_member = output
-        .new_member(
-            LifecycleWatchTarget::Component(first, ComponentValue::TRANSFORM),
-            LifecycleWatchKinds::COMPONENT_RETIRED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity: first,
+            component: ComponentValue::TRANSFORM,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap();
     world
         .enqueue_system_command(
@@ -774,14 +742,14 @@ fn deleted_generation_never_follows_allocator_reuse_and_baselines_distinguish_ab
             prepare(
                 &output,
                 LifecycleMembershipAction::Add,
-                &[entity_member.clone(), component_member.clone()],
+                std::slice::from_ref(&component_member),
                 1,
             ),
         )
         .unwrap();
     world.step(0.0).unwrap();
     assert!(
-        matches!(&records(&output)[0].body, LifecycleWatchRecordBody::Acknowledgement { result: LifecycleMembershipResult::Applied(baselines), .. } if baselines[1].lifetime == LifecycleTargetLifetime::Component { entity_live: true, incarnation: None })
+        matches!(&records(&output)[0].body, LifecycleWatchRecordBody::Acknowledgement { result: LifecycleMembershipResult::Applied(baselines), .. } if baselines[0].lifetime == LifecycleTargetLifetime::Component { entity_live: true, incarnation: None })
     );
     world
         .enqueue(Batch {
@@ -793,7 +761,7 @@ fn deleted_generation_never_follows_allocator_reuse_and_baselines_distinguish_ab
         .unwrap();
     world.step(0.0).unwrap();
     assert!(
-        matches!(&records(&output)[0].body, LifecycleWatchRecordBody::Event { member, .. } if *member == entity_member.id())
+        matches!(&records(&output)[0].body, LifecycleWatchRecordBody::Event { member, .. } if *member == component_member.id())
     );
     world
         .enqueue(Batch {
@@ -823,10 +791,12 @@ fn deleted_generation_never_follows_allocator_reuse_and_baselines_distinguish_ab
     world.step(0.0).unwrap();
     assert!(records(&output).is_empty());
     let absent = output
-        .new_member(
-            LifecycleWatchTarget::Component(first, ComponentValue::TRANSFORM),
-            LifecycleWatchKinds::COMPONENT_RETIRED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity: first,
+            component: ComponentValue::TRANSFORM,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap();
     world
         .enqueue_system_command(
@@ -1076,16 +1046,14 @@ fn world_incarnations_fence_reused_host_local_ids_and_drop_retires_tracking() {
 
 fn value_member(output: &LifecycleWatchOutput, entity: EntityId) -> LifecycleWatchMember {
     output
-        .new_member(
-            LifecycleWatchTarget::Value(
-                entity,
-                ComponentValue::SCALAR,
-                std::sync::Arc::from([
-                    std::mem::offset_of!(crate::components::Scalar, value) as u32
-                ]),
-            ),
-            LifecycleWatchKinds::VALUE_CHANGED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity,
+            component: ComponentValue::SCALAR,
+            lifetime: false,
+            fields: std::sync::Arc::from([
+                std::mem::offset_of!(crate::components::Scalar, value) as u32
+            ]),
+        })
         .unwrap()
 }
 

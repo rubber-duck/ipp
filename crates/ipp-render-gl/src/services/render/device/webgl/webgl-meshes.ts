@@ -19,6 +19,10 @@ export function createWebGlMeshes(
   device: WebGlCommands,
   shaders: WebGlPrograms,
   textures: ReadonlyMap<number, WebGLTexture>,
+  cameraEffects: {
+    readonly hdr: boolean;
+    readonly mirrorDepth: WebGLTexture | null;
+  },
 ) {
   const {
     invalidateSubmission,
@@ -32,7 +36,13 @@ export function createWebGlMeshes(
     wholeFloats,
     status,
   } = device;
-  const { programs, programInt, matrixUniform, vector3Uniform } = shaders;
+  const {
+    programs,
+    programInt,
+    parameterLocation,
+    matrixUniform,
+    vector3Uniform,
+  } = shaders;
   const meshes = new Map<number, WebGlRenderMesh>();
   let instanceCapacity = 0;
   function deleteMesh(mesh: WebGlRenderMesh): void {
@@ -182,8 +192,26 @@ export function createWebGlMeshes(
       useProgram(program.object);
       matrixUniform(program.mvp, mvpPointer >>> 0, 16);
       vector3Uniform(program.material, materialPointer >>> 0, 3);
+      programInt(
+        program,
+        parameterLocation(program, "u_ipp_hdr"),
+        cameraEffects.hdr ? 1 : 0,
+      );
+      programInt(
+        program,
+        parameterLocation(program, "u_ipp_mirror"),
+        cameraEffects.mirrorDepth ? 1 : 0,
+      );
+      matrixUniform(program.mvp, mvpPointer >>> 0, 16);
+      vector3Uniform(program.material, materialPointer >>> 0, 3);
       if (program.texture) {
-        const texture = textureId === 0 ? null : textures.get(textureId >>> 0);
+        // Camera depth uses the framework mesh sampler. Explicitly bind null
+        // on ordinary custom draws, even when the mirror branch is inactive.
+        // An integer atlas or an attached target can occupy unit 0 after a GUI draw.
+        const texture =
+          textureId === 0
+            ? cameraEffects.mirrorDepth
+            : textures.get(textureId >>> 0);
         if (texture === undefined)
           throw new Error("WebGL texture handle is stale");
         gl.activeTexture(gl.TEXTURE0);

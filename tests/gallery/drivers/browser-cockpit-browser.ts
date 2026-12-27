@@ -187,7 +187,7 @@ export function cockpitBrowserDriver(
         const center = await app.cockpitCoordinates(3, "cockpit-browser-page");
         const scale = image.width / app.page.viewportSize()!.width;
         counts = { blue: 0, green: 0, orange: 0, light: 0 };
-        // Interior of the projected page, excluding cockpit lamps and side panes.
+        // Interior of the projected page, clear of the panel border and its neighbours.
         for (
           let y = Math.max(0, Math.floor((center.y - 170) * scale));
           y < Math.min(image.height, (center.y + 170) * scale);

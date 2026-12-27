@@ -1,5 +1,7 @@
-/** Real generated Plot geometry proves the blended index order on both devices. */
+/** Real generated Plot geometry proves the blended index order across renderers. */
 import {
+  createRoot,
+  type ReactWorldRoot,
   Entity,
   ShaderAsset,
   VertexShader,
@@ -8,16 +10,50 @@ import {
   assetRef,
 } from "@ipp/react";
 import { check } from "../../harness/page/checks.js";
-import { patchPlot, type PlotGlassScene } from "../support/plot-glass-scene.js";
-import { plot3dView, readyPlot3d } from "../support/plot-3d-scene.js";
+import { patchPlot } from "../support/plot-glass-scene.js";
+import {
+  plot3dView,
+  readyPlot3d,
+  openPlot3d,
+  closePlot3d,
+  type Plot3dScene,
+} from "../support/plot-3d-scene.js";
 import { successfulBatch } from "../../../examples/demos/scenes/charts/shared/commands.js";
 import type { PlotCapture } from "../support/plot-capture.js";
 
-export async function assertPlotTriangleOrder(
-  scene: PlotGlassScene,
+/** Exercise ordering alone without requiring the full chart finish gallery. */
+export async function exercisePlotOrdering(
+  host: Plot3dScene["host"],
+  contract: Plot3dScene["contract"],
+  font: Uint8Array<ArrayBuffer>,
   capture: PlotCapture,
 ) {
-  const spatial = scene.spatial;
+  const spatial = await openPlot3d(
+    host,
+    contract,
+    font,
+    "ordering",
+    undefined,
+    { onlyChart: "grid-bars" },
+  );
+  try {
+    await readyPlot3d(spatial);
+    const root = createRoot(spatial.charts[0]!.client);
+    try {
+      return await assertPlotTriangleOrder(spatial, root, capture);
+    } finally {
+      await root.unmount();
+    }
+  } finally {
+    await closePlot3d(spatial);
+  }
+}
+
+export async function assertPlotTriangleOrder(
+  spatial: Plot3dScene,
+  root: ReactWorldRoot,
+  capture: PlotCapture,
+) {
   const chart = spatial.charts.find((item) => item.name === "grid-bars")!;
   const rows = (await plot3dView(spatial, chart.name)).rows;
   const near = rows[0]!.id,
@@ -107,7 +143,6 @@ export async function assertPlotTriangleOrder(
     bar_depth: 0.8,
   });
   await patchPlot(chart.client, chart.camera, "Camera", { ortho_height: 10 });
-  const root = scene.roots[spatial.charts.indexOf(chart) + 1]!;
   await root.render(
     <>
       <ShaderAsset id="ordering" recipe={{}} parameters={{}}>
@@ -140,20 +175,21 @@ export async function assertPlotTriangleOrder(
   await root.flush();
   await readyPlot3d(spatial);
   const results = [];
-  for (const reverse of [false, true]) {
+  for (const [label, reverse] of [
+    ["front", false],
+    ["back", true],
+    ["return", false],
+  ] as const) {
     await patchPlot(chart.client, chart.camera, "Transform", {
       x: 5,
       y: 2.5,
       z: reverse ? -8 : 18,
       qx: 0,
-      qy: reverse ? 1 : 0,
       qz: 0,
-      qw: reverse ? 0 : 1,
+      // Every field write validates the quaternion. Set the nonzero component first.
+      ...(reverse ? { qy: 1, qw: 0 } : { qw: 1, qy: 0 }),
     });
-    const image = await capture(
-      reverse ? "ordering-back" : "ordering-front",
-      chart.binding,
-    );
+    const image = await capture(`ordering-${label}`, chart.binding);
     // Both bars overlap here. The exact centre lies on two axis grid lines,
     // whose independent scene-depth drawing is not part of this blend probe.
     const offset =

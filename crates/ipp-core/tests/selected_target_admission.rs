@@ -363,7 +363,6 @@ fn scalar_constraints_require_selection_and_survive_private_restore() {
         .world
         .selected_systems
         .retain(|system| system != ConstraintSystem::ID.0);
-    snapshot.nodes[0].world.capacity_hints.systems.clear();
     let invalid = snapshot.encode(123, limits).unwrap();
     let count = host.world_ids().len();
     assert!(

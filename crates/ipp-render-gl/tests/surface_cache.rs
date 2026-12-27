@@ -398,9 +398,11 @@ fn warm_frames_composite_the_image_without_surface_work() {
         ),
         (1, 4 * 36 * 36)
     );
-    // Atlas population precedes the repaint, which precedes the main pass.
+    assert_eq!(take_events(&state), "BGEFC");
+    assert_eq!(cold.glyph_populates, 0);
+    let promoted = frame(&mut renderer, &mut host, world_id, 0.1);
     assert_eq!(take_events(&state), format!("B{TEXT}EFC"));
-    assert_eq!(cold.glyph_populates, 1);
+    assert_eq!(promoted.glyph_populates, 1);
 
     let draws = surface_draws(&state);
     for _ in 0..3 {
@@ -412,8 +414,8 @@ fn warm_frames_composite_the_image_without_surface_work() {
     }
 
     assert_eq!(surface_draws(&state), draws);
-    assert_eq!(state.cache_begins.get(), 1);
-    assert_eq!(state.cache_composites.get(), 4);
+    assert_eq!(state.cache_begins.get(), 2);
+    assert_eq!(state.cache_composites.get(), 5);
     assert!(!state.cache_target_bound.get());
     assert!(!state.atlas_target_bound.get());
 
@@ -424,8 +426,8 @@ fn warm_frames_composite_the_image_without_surface_work() {
     assert_eq!(diagnostic.presentation, SurfaceCachePresentation::Reused);
     assert_eq!(diagnostic.presentation.code(), 5);
     assert_eq!((diagnostic.band, diagnostic.size), (1, [32, 32]));
-    assert_eq!((diagnostic.repaints, diagnostic.reuses), (1, 3));
-    assert!((diagnostic.painted_at - 0.1).abs() < 1e-9);
+    assert_eq!((diagnostic.repaints, diagnostic.reuses), (2, 3));
+    assert!((diagnostic.painted_at - 0.2).abs() < 1e-9);
     assert_eq!(diagnostic.resident_bytes, 4 * 36 * 36);
 }
 
@@ -434,9 +436,10 @@ fn tiny_placement_reuses_and_larger_projected_demand_resizes() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, entity) = scene(&mut host);
     cache_policy(&mut host, entity, Some(BANDED));
-
-    // Five metres: projected demand selects 32×32 in band 2.
     frame(&mut renderer, &mut host, world_id, 0.1);
+
+    // Allow the lower refresh rate at five metres to refine the initial image.
+    frame(&mut renderer, &mut host, world_id, 0.5);
     assert_eq!(diagnostics(&renderer, world_id)[0].size, [32, 32]);
     let revisions_before = canvas_revisions(&host, entity);
 
@@ -1165,6 +1168,10 @@ fn published_paint_revisions_rebuild_retained_boxes_exactly_when_paint_changes()
     let cold = frame(&mut renderer, &mut host, world_id, 0.01);
     assert!(cold.gui_rebuilds > 0, "{cold:?}");
     assert_eq!(work(&cold), [0, 0, 1, 0, 0]);
+    assert_eq!(
+        frame(&mut renderer, &mut host, world_id, 0.01).glyph_populates,
+        1
+    );
     let paint = canvas_revisions(&host, panel).0;
     assert_ne!(paint, 0);
     for _ in 0..3 {
@@ -1260,6 +1267,7 @@ fn culled_surfaces_skip_repaints_and_refresh_stale_content_on_return() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, entity) = scene(&mut host);
     cache_policy(&mut host, entity, Some(ALWAYS));
+    frame(&mut renderer, &mut host, world_id, 0.1);
 
     frame(&mut renderer, &mut host, world_id, 0.1);
     let begins = state.cache_begins.get();
@@ -1364,7 +1372,7 @@ fn allocation_and_repaint_failures_fall_back_directly_and_recover() {
     *state.fail_cache_create.borrow_mut() = Some(RenderError::RenderDevice("injected".into()));
     let failed = frame(&mut renderer, &mut host, world_id, 0.1);
     assert_eq!(work(&failed), [0, 0, 1, 1, 0], "{failed:?}");
-    assert_eq!(take_events(&state), format!("F{TEXT}"));
+    assert_eq!(take_events(&state), "FG");
     assert_eq!(
         presentation(&renderer, world_id),
         SurfaceCachePresentation::Fallback
@@ -1411,6 +1419,8 @@ fn a_repaint_without_gui_storage_presents_directly_and_recovers() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, entity) = scene(&mut host);
     cache_policy(&mut host, entity, Some(ALWAYS));
+    frame(&mut renderer, &mut host, world_id, 0.1);
+    take_events(&state);
 
     // The repaint cannot write the Surface's retained storage: the image would lack
     // that work, so it is released and the Surface draws its text analytically.
@@ -1418,10 +1428,10 @@ fn a_repaint_without_gui_storage_presents_directly_and_recovers() {
         .fail_gui_batch_write
         .replace(Some(RenderError::RenderDevice("out of memory".into())));
     let failed = frame(&mut renderer, &mut host, world_id, 0.1);
-    assert_eq!(work(&failed), [0, 0, 1, 1, 1], "{failed:?}");
+    assert_eq!(work(&failed), [0, 0, 1, 1, 0], "{failed:?}");
     assert_eq!(take_events(&state), "BGEFG");
-    // One for the abandoned repaint and one for the direct draw.
-    assert_eq!(failed.failed_draw_calls, 2);
+    // The failed write is reported once. The direct draw uses analytic fallback.
+    assert_eq!(failed.failed_draw_calls, 1);
     assert_eq!(state.cache_targets_live.get(), 0);
     assert_eq!(
         presentation(&renderer, world_id),
@@ -1758,6 +1768,8 @@ fn mixed_cached_and_direct_surfaces_keep_painter_order() {
 
     take_events(&state);
     frame(&mut renderer, &mut host, world_id, 0.1);
+    assert_eq!(take_events(&state), "BGEFCG");
+    frame(&mut renderer, &mut host, world_id, 0.1);
     // The far image repaints before the frame; the main pass composites it
     // behind the nearer direct Surface.
     assert_eq!(take_events(&state), format!("B{TEXT}EFC{TEXT}"));
@@ -1769,7 +1781,7 @@ fn mixed_cached_and_direct_surfaces_keep_painter_order() {
     move_surface(&mut host, near, -6.0);
     move_surface(&mut host, far, 0.0);
     frame(&mut renderer, &mut host, world_id, 0.1);
-    assert_eq!(take_events(&state), format!("B{TEXT}EF{TEXT}C"));
+    assert_eq!(take_events(&state), format!("BGEF{TEXT}C"));
 }
 
 #[test]
@@ -1779,15 +1791,17 @@ fn text_drawn_analytically_under_the_population_bound_refines_at_the_refresh_cap
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, entity) =
         text_run_scene(&mut host, glyph_font(count, 1000, 1.0), &ids);
-    // A sub-glyph budget makes one entry of progress on the first repaint.
+    // A sub-glyph budget makes one entry of progress on the first reuse.
     renderer.set_glyph_population_budget_ms(f64::MIN_POSITIVE);
     state.cache_limit.set(4096);
     cache_policy(&mut host, entity, Some(ALWAYS));
 
-    // The first repaint populates up to the bound and draws the run analytically.
+    // The first repaint draws the run analytically.
     let cold = frame(&mut renderer, &mut host, world_id, 0.1);
     assert_eq!(work(&cold), [1, 0, 0, 0, 1], "{cold:?}");
-    assert_eq!(cold.glyph_populates, 1);
+    assert_eq!(cold.glyph_populates, 0);
+    let limited = frame(&mut renderer, &mut host, world_id, 0.0);
+    assert_eq!(limited.glyph_populates, 1);
     assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     // The reused image keeps queueing its missing entries, which the next frame
@@ -1922,7 +1936,7 @@ fn a_saturated_population_queue_refines_cached_text_only_at_the_refresh_cap() {
     // The first repaint draws the cached text analytically behind a full queue.
     let cold = frame(&mut renderer, &mut host, world_id, DT);
     assert_eq!(work(&cold)[0], 1, "{cold:?}");
-    assert_eq!(cold.glyph_populates, 1);
+    assert_eq!(cold.glyph_populates, 0);
     let events = take_events(&state);
     assert_eq!(events, "GGGGEBGEFCC", "{cold:?}");
 

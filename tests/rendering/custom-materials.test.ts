@@ -113,6 +113,82 @@ test("custom materials use named instance values, property writes, fallback, lin
         const initial = await capture("instances");
         await rgb(initial.left, [0, 255, 0]);
         await rgb(initial.right, [255, 0, 0]);
+        // The left cube's front face reflects along +X, just above its
+        // surface. The red cube stands slightly proud of it, across the gap.
+        await call("update", [
+          "camera",
+          "Camera",
+          { projection: 1, reflections: 1 },
+        ]);
+        await call("update", ["right", "Transform", { z: 0.065 }]);
+        await call("select", [
+          {
+            parameters: {},
+            backends: {
+              "glsl-es-300": {
+                fragment: `vec4 materialFragment() {
+            ippSetReflection(vec3(1., 0., 1.02), 0., 0.75);
+            return vec4(0., 0., 0., 1.);
+          }`,
+              },
+            },
+          },
+        ]);
+        const reflected = await capture("screen-space-reflection");
+        assert.ok(
+          reflected.left[0]! > 100 && reflected.left[1]! < 10,
+          String(reflected.left),
+        );
+        await call("update", ["camera", "Camera", { reflections: 0 }]);
+        const dark = await capture("no-reflection");
+        await rgb(dark.left, [0, 0, 0]);
+
+        // Bloom reaches the unoccupied gap. Device restoration must recreate
+        // all scratch attachments and programs without retaining old pixels.
+        await call("select", [
+          {
+            parameters: {},
+            backends: {
+              "glsl-es-300": {
+                fragment: `vec4 materialFragment() {
+            ippSetEmission(vec3(0., 4., 0.));
+            return vec4(0., 0., 0., 1.);
+          }`,
+              },
+            },
+          },
+        ]);
+        await call("update", [
+          "camera",
+          "Camera",
+          { bloom: 1.5, reflections: 1 },
+        ]);
+        const glow = await capture("camera-bloom");
+        assert.ok(glow.center[1]! > dark.center[1]! + 5, String(glow.center));
+        await call("recoverContext");
+        await capture("camera-recovered");
+        await sameFrame("camera-recovered", "camera-bloom");
+        // Switching to bloom alone can replace the textured depth target
+        // with a multisample renderbuffer. Resolve before measuring spill.
+        await call("update", ["camera", "Camera", { reflections: 0 }]);
+        const bloomOnly = await capture("bloom-only");
+        assert.ok(
+          bloomOnly.center[1]! > dark.center[1]! + 5,
+          String(bloomOnly.center),
+        );
+        await call("recoverContext");
+        await capture("bloom-recovered");
+        await sameFrame("bloom-recovered", "bloom-only");
+        await call("update", [
+          "camera",
+          "Camera",
+          { projection: 0, bloom: 0, reflections: 0 },
+        ]);
+        await call("update", ["right", "Transform", { z: 0 }]);
+        await call("select", [tintShader]);
+        await capture("direct-after-effects");
+        await sameFrame("direct-after-effects", "instances");
+
         await call("select", [
           {
             parameters: {},

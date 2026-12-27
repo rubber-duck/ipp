@@ -65,34 +65,24 @@ impl DataBindingSystem {
 /// Construct an independent binding evaluator for each selected World.
 pub struct DataBindingSystemFactory;
 
-impl SystemFactory for DataBindingSystemFactory {
-    fn id(&self) -> SystemId {
-        DataBindingSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    DataBindingSystemFactory for DataBindingSystem {
+        capabilities {
+            components [BUFFER_DATA_SOURCE_BINDING, STREAMING_DATA_SOURCE_BINDING];
+        }
 
-    fn capabilities(&self) -> SystemCapabilities {
-        SystemCapabilities::new(
-            [
-                C::BUFFER_DATA_SOURCE_BINDING,
-                C::STREAMING_DATA_SOURCE_BINDING,
-            ],
-            [],
-        )
-    }
+        dependencies: &[
+            SystemDependency::Required(crate::systems::asset_dependencies::AssetDependencySystem::ID),
+            SystemDependency::After(crate::systems::animation::AnimationSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::Required(SystemId("ipp.asset-dependencies")),
-            SystemDependency::After(SystemId("ipp.animation")),
-        ]
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(DataBindingSystem::default()))
+        create(self, _context) => DataBindingSystem::default()
     }
 }
 
 impl System for DataBindingSystem {
+    operation_hooks!(Before);
+
     fn before_operation(
         &mut self,
         context: &mut SystemOperationContext<'_>,

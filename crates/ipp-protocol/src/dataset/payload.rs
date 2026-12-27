@@ -11,19 +11,11 @@ pub(super) fn text(reader: &mut Reader<'_>, max: usize) -> Result<String, Protoc
         .map_err(|_| ProtocolError::Malformed("dataset UTF-8"))
 }
 
-pub(super) fn kind(reader: &mut Reader<'_>) -> Result<DataSourceKind, ProtocolError> {
-    match reader.u8()? {
-        DATASET_KIND_BUFFER => Ok(DataSourceKind::Buffer),
-        DATASET_KIND_STREAMING => Ok(DataSourceKind::Streaming),
-        tag => Err(ProtocolError::Unsupported(tag)),
+wire_enum! {
+    pub(super) dataset_kind: DataSourceKind {
+        DATASET_KIND_BUFFER => Buffer;
+        DATASET_KIND_STREAMING => Streaming;
     }
-}
-
-pub(super) fn write_kind(writer: &mut Writer, kind: DataSourceKind) -> Result<(), ProtocolError> {
-    writer.u8(match kind {
-        DataSourceKind::Buffer => DATASET_KIND_BUFFER,
-        DataSourceKind::Streaming => DATASET_KIND_STREAMING,
-    })
 }
 
 pub(super) fn schema(reader: &mut Reader<'_>) -> Result<DataSchema, ProtocolError> {
@@ -159,6 +151,45 @@ fn rows(reader: &mut Reader<'_>) -> Result<Vec<Vec<DynamicValue>>, ProtocolError
     Ok(rows)
 }
 
+fn write_rows(writer: &mut Writer, rows: &[Vec<DynamicValue>]) -> Result<(), ProtocolError> {
+    writer.count(rows.len(), UPDATE_BYTES / 4)?;
+
+    for row in rows {
+        write_values(writer, row)?;
+    }
+
+    Ok(())
+}
+
+wire_enum! {
+    data_delta: DataDelta {
+        DATASET_DELTA_APPEND => Append { rows: [rows, write_rows] };
+        DATASET_DELTA_INSERT => Insert { index: delta_index, rows: [rows, write_rows] };
+        DATASET_DELTA_EDIT => Edit { row: data_row_id, values: [values, write_values] };
+        DATASET_DELTA_REMOVE => Remove { row: data_row_id };
+    }
+}
+
+impl Reader<'_> {
+    fn delta_index(&mut self) -> Result<usize, ProtocolError> {
+        Ok(usize::try_from(self.u64()?).unwrap_or(usize::MAX))
+    }
+
+    fn data_row_id(&mut self) -> Result<DataRowId, ProtocolError> {
+        Ok(DataRowId(self.u64()?))
+    }
+}
+
+impl Writer {
+    fn delta_index(&mut self, index: &usize) -> Result<(), ProtocolError> {
+        self.u64(*index as u64)
+    }
+
+    fn data_row_id(&mut self, row: &DataRowId) -> Result<(), ProtocolError> {
+        self.u64(row.0)
+    }
+}
+
 /// Decode complete transport representation, without prevalidating domain deltas.
 /// Collection allocations are bounded by both declared limits and remaining input.
 pub fn decode_update(bytes: &[u8]) -> Result<Vec<DataDelta>, ProtocolError> {
@@ -178,24 +209,9 @@ pub fn decode_update(bytes: &[u8]) -> Result<Vec<DataDelta>, ProtocolError> {
         .try_reserve_exact(count)
         .map_err(|_| ProtocolError::Limit("dataset allocation"))?;
     for _ in 0..count {
-        deltas.push(match reader.u8()? {
-            DATASET_DELTA_APPEND => DataDelta::Append {
-                rows: rows(&mut reader)?,
-            },
-            DATASET_DELTA_INSERT => DataDelta::Insert {
-                index: usize::try_from(reader.u64()?).unwrap_or(usize::MAX),
-                rows: rows(&mut reader)?,
-            },
-            DATASET_DELTA_EDIT => DataDelta::Edit {
-                row: DataRowId(reader.u64()?),
-                values: values(&mut reader)?,
-            },
-            DATASET_DELTA_REMOVE => DataDelta::Remove {
-                row: DataRowId(reader.u64()?),
-            },
-            tag => return Err(ProtocolError::Unsupported(tag)),
-        });
+        deltas.push(reader.data_delta()?);
     }
+
     if reader.at != bytes.len() {
         return Err(ProtocolError::Malformed("dataset update trailing bytes"));
     }
@@ -207,44 +223,8 @@ pub fn encode_update(deltas: &[DataDelta]) -> Result<Vec<u8>, ProtocolError> {
     let mut writer = Writer::new(Vec::new());
     writer.count(deltas.len(), DELTAS)?;
     for delta in deltas {
-        let rows = match delta {
-            DataDelta::Append {
-                rows,
-            } => {
-                writer.u8(DATASET_DELTA_APPEND)?;
-                Some(rows)
-            }
-            DataDelta::Insert {
-                index,
-                rows,
-            } => {
-                writer.u8(DATASET_DELTA_INSERT)?;
-                writer.u64(*index as u64)?;
-                Some(rows)
-            }
-            DataDelta::Edit {
-                row,
-                values,
-            } => {
-                writer.u8(DATASET_DELTA_EDIT)?;
-                writer.u64(row.0)?;
-                write_values(&mut writer, values)?;
-                None
-            }
-            DataDelta::Remove {
-                row,
-            } => {
-                writer.u8(DATASET_DELTA_REMOVE)?;
-                writer.u64(row.0)?;
-                None
-            }
-        };
-        if let Some(rows) = rows {
-            writer.count(rows.len(), UPDATE_BYTES / 4)?;
-            for row in rows {
-                write_values(&mut writer, row)?;
-            }
-        }
+        writer.data_delta(delta)?;
     }
+
     Ok(writer.0)
 }

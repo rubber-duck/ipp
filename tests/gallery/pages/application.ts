@@ -1,5 +1,6 @@
 /** Observations of the public application; all input uses the real browser adapter. */
 import type { DemoApplication } from "../../../examples/demos/application.js";
+import { constrainPanel } from "../support/panel-scroll.js";
 import { applicationFonts } from "../support/application-fonts.js";
 import type { IppCanvasHandle } from "@ipp/react/web";
 import { capturedImage } from "../../harness/page/presentation.js";
@@ -118,42 +119,18 @@ export async function inspect() {
   return application().sceneClient!.inspect();
 }
 
-/** Observe the robot's actual projected control hits, independently of camera math. */
-export async function platformerControls() {
-  await settle();
-  const app = application();
-  const world = (app.controller as { movementWorld?: WorldReference })
-    .movementWorld;
-  if (!world) throw new Error("Robot movement World is not ready");
-  const client = await canvas().host.openWorld(world);
+export async function constrainControlPanel() {
+  const panel = (await cockpitGeometry()).panels[0]!;
+  const client = await canvas().host.openWorld(panel.world);
   try {
-    const panel = await client.inspect();
-    const feedback = await client.inspectPage({ collection: "guiPointers" });
-    const hovered = new Set(
-      feedback.guiPointers
-        ?.filter((record) => record.state.hovered)
-        .map((record) => record.target.entity),
-    );
-    return {
-      scene: await app.sceneClient!.inspect(),
-      panel,
-      options: app.options,
-      componentIds: Object.fromEntries(
-        Object.entries(client.components).map(([name, descriptor]) => [
-          name,
-          descriptor!.id,
-        ]),
-      ),
-      hovered: panel.entities
-        .filter((entity) => hovered.has(entity.id))
-        .map((entity) => entity.metadata.symbolicId),
-    };
+    // This test ends with the short panel. Closing the page retires its World.
+    await constrainPanel(client, 0, 320);
   } finally {
     await client.close();
   }
+  await settle();
 }
 
-/** Projected widget input uses evaluated scene and Canvas geometry, including the rotor. */
 export async function cockpitGeometry() {
   await settle();
   const app = application();
@@ -213,7 +190,7 @@ export async function options(patch: Readonly<Record<string, unknown>>) {
   await settle();
 }
 
-/** Browser pane state without opening six extra Canvas observation sessions. */
+/** Browser pane state without observing every Canvas World. */
 export async function cockpitBrowserState() {
   await settle();
   const snapshot = (await application().inspect()) as { panels: Inspection[] };
@@ -377,7 +354,7 @@ export async function cockpitInputDiagnostics() {
     panels: readonly { index: number; world: WorldReference }[];
   };
   const pointers = await Promise.all(
-    controller.panels.slice(0, 6).map(async ({ index, world }) => {
+    controller.panels.map(async ({ index, world }) => {
       const client = await canvas().host.openWorld(world);
       try {
         const records = (

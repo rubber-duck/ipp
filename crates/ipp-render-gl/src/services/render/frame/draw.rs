@@ -368,6 +368,7 @@ impl<D: RenderDevice> RenderService<D> {
                 .or_default()
                 .prepare(world, items, &customs, &frustum, shadow_capacity)?
         };
+        let mut effects = false;
         let result = (|| {
             #[cfg(feature = "instrumentation")]
             let _trace = ipp_core::profiling::CpuTraceScope::new("RenderService.submit");
@@ -397,17 +398,65 @@ impl<D: RenderDevice> RenderService<D> {
                 &view_projection,
             );
             self.append_projected_draws(&mut scratch.draws, &world.surfaces, &view_projection);
-            let mut draws = scratch
-                .draws
+            let projection = &world.camera.projection;
+            if projection.bloom > 0.0 || projection.reflections > 0.0 {
+                effects = self.device.borrow_mut().begin_camera_effects(
+                    projection,
+                    &view_projection,
+                    &BACKGROUND,
+                )?;
+            }
+
+            // Preserve the sorted transparent stream, including Surface patches
+            // and particle groups. Mirrors reuse this publication and its poses.
+            let reflect = effects && projection.reflections > 0.0;
+            let split = if reflect {
+                scratch.draws.partition_point(|draw| draw.phase < 2)
+            } else {
+                scratch.draws.len()
+            };
+            let (opaque, blended) = scratch.draws.split_at(split);
+            let resolve = |draw: &super::scratch::RenderDraw| {
+                draw.index
+                    .resolve(items, debug, &world.surfaces, &plot_planes)
+            };
+            let mirrored = blended.iter().map(resolve).filter(|draw| {
+                let Item::Visual(item) = draw else {
+                    return false;
+                };
+
+                item.particle.is_none()
+                    && item.custom_material
+                    && item
+                        .published
+                        .custom
+                        .as_ref()
+                        .is_some_and(|m| m.reflection_y.is_some())
+                    && customs.contains_key(&item.custom_material_key())
+            });
+            let mut draws = opaque
                 .iter()
-                .map(|draw| {
-                    draw.index
-                        .resolve(items, debug, &world.surfaces, &plot_planes)
-                })
+                .map(resolve)
+                .chain(reflect.then_some(Item::BeginPlanarReflections))
+                .chain(mirrored)
+                .chain(reflect.then_some(Item::ResolveReflections))
+                .chain(blended.iter().map(resolve))
                 .peekable();
-            // Particle batching consumes lookahead entries.
+
+            // Pass boundaries interrupt lookahead just like a change of material.
+            let mut mirror = false;
             while let Some(item) = draws.next() {
                 let item = match item {
+                    Item::BeginPlanarReflections => {
+                        self.device.borrow_mut().begin_planar_reflections()?;
+                        mirror = true;
+                        continue;
+                    }
+                    Item::ResolveReflections => {
+                        self.device.borrow_mut().resolve_reflections()?;
+                        mirror = false;
+                        continue;
+                    }
                     Item::Visual(item) => item,
                     Item::Debug(item) => {
                         self.device.borrow_mut().set_instances(&[])?;
@@ -491,22 +540,25 @@ impl<D: RenderDevice> RenderService<D> {
                 self.device.borrow_mut().set_instances(instances)?;
                 let model = prepared_model(item);
                 let instance_count = instances.len().max(1) as u32;
-                if !custom.is_some_and(|m| m.custom_vertex && !m.material.conservative_bounds) && {
-                    if item.particle.is_some() {
-                        !super::particles::visible(world, item, instances, &frustum)
-                    } else {
-                        !draw_lighting.map_or_else(
-                            || {
-                                if lighting.batched {
-                                    lighting.visibility.matches(item.entity, 0)
-                                } else {
-                                    world.visible(item.entity, &frustum)
-                                }
-                            },
-                            |draw| draw.visible,
-                        )
+                if !mirror
+                    && !custom.is_some_and(|m| m.custom_vertex && !m.material.conservative_bounds)
+                    && {
+                        if item.particle.is_some() {
+                            !super::particles::visible(world, item, instances, &frustum)
+                        } else {
+                            !draw_lighting.map_or_else(
+                                || {
+                                    if lighting.batched {
+                                        lighting.visibility.matches(item.entity, 0)
+                                    } else {
+                                        world.visible(item.entity, &frustum)
+                                    }
+                                },
+                                |draw| draw.visible,
+                            )
+                        }
                     }
-                } {
+                {
                     continue;
                 }
                 let derived = if let Some((target, mesh)) = item.derived {
@@ -522,9 +574,8 @@ impl<D: RenderDevice> RenderService<D> {
                         mesh.mesh_index,
                     )?;
                     stats.uploaded(uploaded);
-                    let transparent = custom.is_some_and(|m| m.material.alpha_mode == 2)
-                        || mesh.geometry.meshes[mesh.mesh_index].color[3] < 1.0;
-                    let projection = transparent.then(|| math::multiply(view_projection, *model));
+                    let projection = super::draw_order::blended(item, custom)
+                        .then(|| math::multiply(view_projection, *model));
                     stats.uploaded(self.generated_meshes.order(
                         (
                             item.entity.world,
@@ -598,10 +649,31 @@ impl<D: RenderDevice> RenderService<D> {
                     {
                         self.device.borrow_mut().bind_shadow(program, map, frame)?;
                     }
+                    let mut clip = view_projection;
+                    if mirror {
+                        let local = item
+                            .published
+                            .custom
+                            .as_ref()
+                            .and_then(|m| m.reflection_y)
+                            .expect("filtered planar material");
+                        let y = model[13] + model[5] * local;
+                        if !y.is_finite() {
+                            continue;
+                        }
+
+                        // Postmultiply by reflection about World Y = y. This
+                        // preserves authored vertex deformation and reverses winding.
+                        for row in 0..4 {
+                            clip[12 + row] += 2.0 * y * clip[4 + row];
+                            clip[4 + row] = -clip[4 + row];
+                        }
+                        self.device.borrow_mut().set_reflection_plane(program, y)?;
+                    }
                     self.device.borrow_mut().draw(
                         program,
                         &gpu,
-                        &math::multiply(view_projection, *model),
+                        &math::multiply(clip, *model),
                         &[1.0; 3],
                         target_gpu
                             .as_deref()
@@ -706,13 +778,20 @@ impl<D: RenderDevice> RenderService<D> {
 
             Ok(stats)
         })();
+        let finish = if effects {
+            self.device.borrow_mut().end_camera_effects(result.is_ok())
+        } else {
+            Ok(())
+        };
+
         self.light_selections
             .get_mut(&world.selection)
             .expect("prepared lighting")
             .recycle(lighting);
         self.custom_materials = customs;
-        result
+        result.and_then(|stats| finish.map(|()| stats))
     }
+
     fn draw_debug(
         &mut self,
         world: &RenderScene<'_>,

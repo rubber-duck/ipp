@@ -64,7 +64,7 @@ const observation = (tick: number, initial = false) => ({
   initial,
 });
 
-function asyncChanges() {
+function asyncChanges(latestChange = false) {
   const pending: {
     value: number;
     resolve(): void;
@@ -75,6 +75,7 @@ function asyncChanges() {
   let intent = 0;
   const options = (): ValueSynchronizationOptions<number> => ({
     value: intent,
+    latestChange,
     defaultValue: 0,
     same: Object.is,
     onChange: (value) =>
@@ -104,6 +105,52 @@ function asyncChanges() {
     },
   };
 }
+
+test("slow sliders show every native position but deliver only the latest pending sample", async () => {
+  const f = asyncChanges(true);
+  for (const [i, value] of [0.2, 0.4, 0.8, 0.1].entries())
+    f.state.observe(value, observation(i + 1));
+  assert.deepEqual(
+    f.pending.map((p) => p.value),
+    [0.2],
+  );
+  assert.equal(f.state.getSnapshot().value, 0.1);
+  f.configure(0.2);
+  f.pending[0]!.resolve();
+  await Promise.resolve();
+  await f.state.synchronize();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(
+    f.pending.map((p) => p.value),
+    [0.2, 0.1],
+  );
+  f.configure(0.1);
+  f.pending[1]!.resolve();
+  await Promise.resolve();
+  assert.equal(f.state.getSnapshot().pending, false);
+});
+
+test("a refused slider sample releases the latest, and an external reset cancels a pending drag", async () => {
+  const f = asyncChanges(true);
+  f.state.observe(0.2, observation(1));
+  f.state.observe(0.5, observation(2));
+  f.pending[0]!.reject(new Error("refused"));
+  await Promise.resolve();
+  assert.deepEqual(
+    f.pending.map((p) => p.value),
+    [0.2, 0.5],
+  );
+  assert.equal(f.errors.length, 1);
+  f.state.observe(0.8, observation(3));
+  f.configure(-1);
+  f.pending[1]!.resolve();
+  await Promise.resolve();
+  assert.deepEqual(
+    f.pending.map((p) => p.value),
+    [0.2, 0.5],
+  );
+  assert.equal(f.state.getSnapshot().pending, false);
+});
 
 test("async accepted drag samples keep flowing and older completions cannot restore stale props", async () => {
   const f = asyncChanges();

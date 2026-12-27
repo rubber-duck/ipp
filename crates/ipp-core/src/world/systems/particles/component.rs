@@ -4,23 +4,27 @@ use crate::{
     components::schema::{ComponentLifecycle, same_text},
     services::asset_management::{AssetDemandSelection, validate_source},
 };
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// ParticleEmitter authored settings.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct ParticleEmitter {
     /// Emit new particles; disabling drains existing particles.
+    #[default_value(true)]
     pub enabled: bool,
     /// Deterministic birth seed.
+    #[default_value(1)]
     pub seed: u32,
     /// Change this value to restart the live simulation.
     pub restart: u32,
     /// Maximum simultaneously living particles; excess births are discarded.
+    #[default_value(10000)]
     pub capacity: u32,
     /// Births per second.
+    #[default_value(10.0)]
     pub rate: f32,
     /// Emission duration in seconds; zero is continuous.
     pub duration: f32,
@@ -37,22 +41,28 @@ pub struct ParticleEmitter {
     /// Emission mesh variant.
     pub variant: u32,
     /// Box half extent or sphere radius along X.
+    #[default_value(1.0)]
     pub extent_x: f32,
     /// Box half extent along Y.
+    #[default_value(1.0)]
     pub extent_y: f32,
     /// Box half extent along Z.
+    #[default_value(1.0)]
     pub extent_z: f32,
     /// Maximum lifetime in seconds.
+    #[default_value(2.0)]
     pub lifetime: f32,
     /// Fractional lifetime randomness, zero through one.
     pub lifetime_random: f32,
     /// Initial speed along local +Y or face normal.
+    #[default_value(1.0)]
     pub speed: f32,
     /// Fractional speed randomness.
     pub speed_random: f32,
     /// Cone half angle in radians, zero through pi.
     pub spread: f32,
     /// Initial uniform size.
+    #[default_value(0.1)]
     pub size: f32,
     /// Fractional size randomness.
     pub size_random: f32,
@@ -71,42 +81,6 @@ pub struct ParticleEmitter {
     /// Private evaluated state, reconstructed after replacement or load.
     #[schema(ignore)]
     pub runtime: ParticleRuntimeState,
-}
-
-impl Default for ParticleEmitter {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            seed: 1,
-            restart: 0,
-            capacity: 10000,
-            rate: 10.0,
-            duration: 0.0,
-            delay: 0.0,
-            burst: 0,
-            space: 0,
-            shape: 0,
-            source: Arc::default(),
-            variant: 0,
-            extent_x: 1.0,
-            extent_y: 1.0,
-            extent_z: 1.0,
-            lifetime: 2.0,
-            lifetime_random: 0.0,
-            speed: 1.0,
-            speed_random: 0.0,
-            spread: 0.0,
-            size: 0.1,
-            size_random: 0.0,
-            rotation_random: 0.0,
-            spin: 0.0,
-            acceleration_x: 0.0,
-            acceleration_y: 0.0,
-            acceleration_z: 0.0,
-            drag: 0.0,
-            runtime: Default::default(),
-        }
-    }
 }
 
 impl ComponentLifecycle for ParticleEmitter {
@@ -192,7 +166,7 @@ impl ComponentLifecycle for ParticleEmitter {
 
 /// ParticlePlayback authored settings.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, Default)]
 pub struct ParticlePlayback {
     /// Immutable IPPC particle cache.
     pub source: Arc<str>,
@@ -203,17 +177,6 @@ pub struct ParticlePlayback {
     /// Private evaluated state, reconstructed after replacement or load.
     #[schema(ignore)]
     pub runtime: ParticleRuntimeState,
-}
-
-impl Default for ParticlePlayback {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            time: 0.0,
-            runtime: Default::default(),
-        }
-    }
 }
 
 impl ComponentLifecycle for ParticlePlayback {
@@ -244,23 +207,7 @@ impl ComponentLifecycle for ParticlePlayback {
         }
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 15,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::services::asset_management::AssetTypeId(15),
-                &self.source,
-                self.variant,
-            ));
-        }
-    }
+    crate::components::lifecycle::asset_fields!(super::PARTICLE_CACHE_TYPE => source, variant);
 
     fn validate(&self) -> Result<(), ErrorReason> {
         validate_source(&self.source)?;
@@ -273,23 +220,28 @@ impl ComponentLifecycle for ParticlePlayback {
 
 /// ParticleSprite authored settings.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct ParticleSprite {
     /// Optional RGB sprite texture; radial opacity is procedural.
     pub source: Arc<str>,
     /// Texture variant.
     pub variant: u32,
     /// Linear red tint.
+    #[default_value(1.0)]
     pub r: f32,
     /// Linear green tint.
+    #[default_value(1.0)]
     pub g: f32,
     /// Linear blue tint.
+    #[default_value(1.0)]
     pub b: f32,
     /// Opacity at birth.
+    #[default_value(1.0)]
     pub opacity: f32,
     /// Opacity at death.
     pub end_opacity: f32,
     /// Size multiplier at death.
+    #[default_value(1.0)]
     pub end_size: f32,
     /// Straight alpha=0, additive=1.
     pub blend: u32,
@@ -297,45 +249,12 @@ pub struct ParticleSprite {
     pub alignment: u32,
 }
 
-impl Default for ParticleSprite {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            opacity: 1.0,
-            end_opacity: 0.0,
-            end_size: 1.0,
-            blend: 0,
-            alignment: 0,
-        }
-    }
-}
-
 impl ComponentLifecycle for ParticleSprite {
     fn required_components() -> &'static [u16] {
         &[crate::ComponentValue::BOUNDING_GEOMETRY]
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 2,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::services::asset_management::AssetTypeId(2),
-                &self.source,
-                self.variant,
-            ));
-        }
-    }
+    crate::components::lifecycle::asset_fields!(crate::TEXTURE_TYPE => source, variant);
 
     fn validate(&self) -> Result<(), ErrorReason> {
         validate_source(&self.source)?;
@@ -380,23 +299,7 @@ impl ComponentLifecycle for ParticleMesh {
         &[crate::ComponentValue::BOUNDING_GEOMETRY]
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 1,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::services::asset_management::AssetTypeId(1),
-                &self.source,
-                self.variant,
-            ));
-        }
-    }
+    crate::components::lifecycle::asset_fields!(crate::MESH_TYPE => source, variant);
 
     fn validate(&self) -> Result<(), ErrorReason> {
         validate_source(&self.source)?;

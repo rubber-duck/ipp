@@ -5,9 +5,8 @@ use support::task_scheduler::HostTaskTestDriver;
 
 use ipp_core::systems::{
     System, SystemCapabilities, SystemCapability, SystemCommitContext, SystemDependency,
-    SystemDependencyBinding, SystemFactories, SystemFactory, SystemId, SystemInitContext,
-    SystemInitError, SystemScheduleError, SystemTeardownContext, SystemUpdateContext,
-    compiled_system_factories,
+    SystemDependencyBinding, SystemFactory, SystemId, SystemInitContext, SystemInitError,
+    SystemScheduleError, SystemTeardownContext, SystemUpdateContext, compiled_system_factories,
 };
 use ipp_core::{
     Batch, Command, ComponentValue, EntityRef, ErrorReason, HostRuntime, WorldConstructionError,
@@ -327,14 +326,13 @@ fn invalid_limits_and_unknown_factories_do_not_initialize_anything() {
 }
 
 #[test]
-fn selected_worlds_admit_only_supported_components_and_keep_selection_out_of_hints() {
+fn selected_worlds_admit_only_supported_components() {
     let mut host = crate::support::task_scheduler::host();
     let empty = host
         .create_world_with_options(WorldLimits::default(), WorldCreateOptions::new([]))
         .unwrap();
     let mut world = host.world_mut(empty).unwrap();
     assert!(world.manifest().systems().is_empty());
-    assert!(world.capacity_hints().systems.is_empty());
     assert!(!world.manifest().supports_component(ComponentValue::SCALAR));
     assert!(
         !world
@@ -343,15 +341,6 @@ fn selected_worlds_admit_only_supported_components_and_keep_selection_out_of_hin
     );
     assert_eq!(
         world.enqueue_system_command(ipp_core::systems::animation::AnimationSystem::ID, 0, (),),
-        Err(ErrorReason::UnsupportedDependency)
-    );
-    assert_eq!(
-        world.enqueue_system_command_batch_with_reply(
-            ipp_core::systems::animation::AnimationSystem::ID,
-            0,
-            1,
-            vec![()],
-        ),
         Err(ErrorReason::UnsupportedDependency)
     );
     world
@@ -585,7 +574,7 @@ fn complete_factory_graph_validation_precedes_initialization() {
     use SystemDependency::{After, Required};
     let events = SystemTrace::default();
     let build = |entries: Vec<Arc<RecordingSystemFactory>>| {
-        SystemFactories::new(
+        HostRuntime::with_system_factories(
             entries
                 .into_iter()
                 .map(|entry| entry as Arc<dyn SystemFactory>)
@@ -628,11 +617,12 @@ fn complete_factory_graph_validation_precedes_initialization() {
     ])
     .unwrap();
     assert_eq!(
-        valid.ids().collect::<Vec<_>>(),
+        valid.system_ids().collect::<Vec<_>>(),
         ["independent", "root", "first", "last"].map(SystemId)
     );
     assert!(events.lock().unwrap().is_empty());
 }
+
 #[test]
 fn bindings_are_scoped_to_the_declaring_dependent_even_inside_one_world() {
     let events = SystemTrace::default();
@@ -728,33 +718,31 @@ fn presence_alone_does_not_grant_dependency_access() {
     assert_eq!(host.world_ids().len(), 0);
 }
 
-struct IncorrectBuiltinFactory(SystemId);
-
-impl SystemFactory for IncorrectBuiltinFactory {
-    fn id(&self) -> SystemId {
-        self.0
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(
-            ipp_core::systems::hierarchy::HierarchySystem::default(),
-        ))
-    }
-}
-
 #[test]
-fn builtin_instances_cannot_be_hidden_under_an_extension_identity() {
-    let mut host = host(vec![Arc::new(IncorrectBuiltinFactory(SystemId(
-        "aliased-builtin",
-    )))]);
+fn the_builtin_catalog_binds_world_attachments_and_rejects_unregistered_identities() {
+    use ipp_core::systems::world_attachment::WorldAttachmentSystem;
+    let mut host = ipp_core::HostRuntime::new();
+    let all: Vec<_> = host.system_ids().collect();
+    let id = host.create_world(Default::default(), &all).unwrap();
+    let world = host.world_mut(id).unwrap();
+    assert!(
+        world
+            .system::<WorldAttachmentSystem>(WorldAttachmentSystem::ID)
+            .is_some()
+    );
+    assert!(
+        world
+            .system::<WorldAttachmentSystem>(ipp_core::systems::hierarchy::HierarchySystem::ID)
+            .is_none()
+    );
+    drop(world);
     assert!(matches!(
         host.create_world(Default::default(), &[SystemId("aliased-builtin")]),
-        Err(WorldConstructionError::Initialization {
-            error: SystemInitError::AuthoringSystemType(SystemId("aliased-builtin")),
-            ..
-        })
+        Err(WorldConstructionError::Systems(
+            SystemScheduleError::Unknown(SystemId("aliased-builtin"))
+        ))
     ));
-    assert_eq!(host.world_ids().len(), 0);
+    assert_eq!(host.world_ids().len(), 1);
 }
 
 #[test]

@@ -40,6 +40,31 @@ fn receive(
 }
 
 #[test]
+fn bulk_read_ids_that_resemble_batch_pages_route_identically_on_both_paths() {
+    for predecode in [false, true] {
+        let mut host = Host::<TestHostServices>::new().unwrap();
+        open(&mut host, 1);
+        for id in [1, 1 << 32] {
+            let descriptor = host
+                .publish_connection_bytes(1, Arc::new(vec![17]))
+                .unwrap();
+            let bytes = wire(1, id, descriptor.reference.read, 0, 0, false);
+            assert_eq!(ipp_protocol::world::is_batch_page(&bytes), id == 1 << 32);
+            if predecode {
+                host.receive_connection_message(1, HostConnectionMessage::decode(bytes))
+                    .unwrap();
+            } else {
+                host.receive_connection(1, &bytes).unwrap();
+            }
+            host.progress_resources().unwrap();
+            let reply = host.take_connection_response(1).unwrap();
+            assert_eq!(reply[12..20], id.to_le_bytes());
+            assert_eq!(reply[42..], [17]);
+        }
+    }
+}
+
+#[test]
 fn independent_recipient_leases_retain_final_bytes_until_consumed_eof_and_physical_delivery() {
     let mut host = Host::<TestHostServices>::new().unwrap();
     open(&mut host, 1);

@@ -31,6 +31,8 @@ pub struct PublishedCustomMaterial {
     pub casts_shadows: bool,
     /// Whether the producer promises bounds enclose custom deformation.
     pub conservative_bounds: bool,
+    /// Optional local Y coordinate of a horizontal reflection plane.
+    pub reflection_y: Option<f32>,
     /// Owned effective named inputs, including exact resource identities.
     pub properties: BTreeMap<std::sync::Arc<str>, PublishedMaterialProperty>,
 }
@@ -129,6 +131,7 @@ pub(crate) fn publish_custom_material(
         published.receives_shadows = value.receives_shadows;
         published.casts_shadows = value.casts_shadows;
         published.conservative_bounds = value.conservative_bounds;
+        published.reflection_y = value.reflect_planar.then_some(value.reflection_y);
     }
 }
 

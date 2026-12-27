@@ -86,19 +86,12 @@ test("cockpit resolution choices return to previous values in both skins", {
       await app.call("options", {
         carousel: 0,
         surface: "flat",
-        lightsPlaying: false,
-        atmospherePlaying: false,
-        scanning: false,
       });
       const press = async (id: string) => {
         const point = await app.cockpitCoordinates(0, id);
         await app.page.touchscreen.tap(point.x, point.y);
         await app.settle();
       };
-      await press("cockpit-control-tab/gui");
-      await press("cockpit-control-tab/scene");
-      await app.cockpitCoordinates(0, "cockpit-illumination/slider");
-      await press("cockpit-control-tab/gui");
       await press("cockpit-next");
       await app.waitForOption("carousel", 1);
       // Keep the first pane in view while its Previous button is enabled.

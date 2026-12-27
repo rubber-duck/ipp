@@ -17,7 +17,7 @@ impl HostServices for NativeHostServices {
 
     fn initialize(
         host: &mut HostRuntime,
-        _schedulers: &ipp_host_session::services::task_scheduler::TaskSchedulers,
+        schedulers: &ipp_host_session::services::task_scheduler::TaskSchedulers,
     ) -> Result<Self, String> {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -27,6 +27,12 @@ impl HostServices for NativeHostServices {
         host.set_identity_namespace(namespace.max(1))?;
         host.register_stream_resource_provider("ipp")
             .map_err(|error| error.to_string())?;
+        if let Some(root) = std::env::var_os("IPP_RESOURCE_PROVIDER_ROOT") {
+            let prefix = std::env::var("IPP_RESOURCE_PROVIDER_PREFIX")
+                .unwrap_or_else(|_| "provider://".into());
+            let source = super::io::NativeResourceProvider::new(&prefix, root, schedulers.io())?;
+            host.io_mut().register(&prefix, source)?;
+        }
         Ok(Self {
             pending: VecDeque::new(),
             input: Default::default(),

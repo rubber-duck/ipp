@@ -1,4 +1,5 @@
-use std::{collections::BTreeMap, fmt::Write};
+use ipp_render_scene::material::{record_count, varying_declarations};
+use std::fmt::Write;
 
 use ipp_core::{
     HostRuntime, WorldPublicationId,
@@ -6,7 +7,7 @@ use ipp_core::{
         ipp_shader::{IppShaderTarget, lower},
         shader::{ShaderDefinition, ShaderParameterKind as Kind},
     },
-    systems::render::{PublishedCustomMaterial, PublishedMaterialProperty},
+    systems::render::PublishedCustomMaterial,
 };
 
 use crate::{
@@ -110,45 +111,6 @@ pub(super) fn compile(device: &Device, definition: &ShaderDefinition) -> Result<
     device.material_program(&(macro_definitions + &body), recipe & 16 != 0)
 }
 
-fn varying_declarations<'a>(
-    source: &'a str,
-    qualifier: &str,
-) -> Result<(String, BTreeMap<&'a str, &'a str>), String> {
-    let mut result = String::new();
-    let mut varyings = BTreeMap::new();
-    for line in source.lines() {
-        let mut words = line.split_ascii_whitespace();
-        if words.next() == Some(qualifier) {
-            let ty = words.next().ok_or("Missing material varying type")?;
-            let name = words
-                .next()
-                .and_then(|name| name.strip_suffix(';'))
-                .ok_or("Invalid material varying declaration")?;
-            let mut characters = name.chars();
-            if !characters
-                .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-                || !characters.all(|value| value.is_ascii_alphanumeric() || value == '_')
-                || varyings.insert(name, ty).is_some()
-            {
-                return Err("Invalid or repeated material varying name".into());
-            }
-        } else {
-            writeln!(result, "{line}").unwrap();
-        }
-    }
-    Ok((result, varyings))
-}
-
-fn record_count(kind: Kind) -> usize {
-    match kind {
-        Kind::Mat2 => 2,
-        Kind::Mat3 => 3,
-        Kind::Mat4 => 4,
-        _ => 1,
-    }
-}
-
 fn numeric(kind: Kind, slot: usize) -> (&'static str, String) {
     let floats = format!("as_type<float4>(parameters[{slot}])");
     match kind {
@@ -190,77 +152,40 @@ impl<'a> CustomDraw<'a> {
         attributes: u32,
     ) -> Option<Self> {
         let shader = asset::<MetalShader>(host, publication, material.shader?.to_u64())?;
-        let definition = shader.definition();
-        if definition.is_paint()
-            || definition.required_attributes & attributes != definition.required_attributes
-        {
-            return None;
-        }
-        let features = definition.recipe.features;
-        let casts_shadows = material.casts_shadows && material.alpha_mode != 2;
-        if (casts_shadows && features & 16 == 0) || material.receives_light != (features & 8 != 0) {
-            return None;
-        }
-        let program = shader.program()?;
-        let mut values = Vec::new();
-        let mut textures = Vec::new();
-        for (name, kind) in &definition.parameters {
-            match material.properties.get(name.as_str())? {
-                PublishedMaterialProperty::Resource(Some(key)) if *kind == Kind::Texture2D => {
-                    textures.push(
-                        asset::<MetalTexture>(host, publication, key.to_u64())?
-                            .texture
-                            .as_ref()?,
-                    );
-                }
-                PublishedMaterialProperty::Value(value)
-                    if Kind::from_value(value).ok()? == *kind =>
-                {
-                    if let Some(floats) = value.floats() {
-                        let count = record_count(*kind);
-                        for column in floats.chunks(floats.len() / count) {
-                            let mut record = [0; 4];
-                            for (output, input) in record.iter_mut().zip(column) {
-                                *output = input.to_bits();
-                            }
-                            values.push(record);
-                        }
-                    } else {
-                        let word = match value {
-                            ipp_core::DynamicValue::I32(value) => *value as u32,
-                            ipp_core::DynamicValue::U32(value) => *value,
-                            ipp_core::DynamicValue::Bool(value) => u32::from(*value),
-                            _ => return None,
-                        };
-                        values.push([word, 0, 0, 0]);
-                    }
-                }
-                _ => return None,
-            }
-        }
+        let program = shader.gpu.as_ref()?;
+        // A Metal material program includes every pass declared by its recipe.
+        let parameters = ipp_render_scene::material::resolve(
+            &shader.source,
+            material,
+            attributes,
+            true,
+            Vec::new(),
+            |key| MetalTexture::allocation(host, publication, key.to_u64()),
+        )?;
         let effects = [
             f32::from(material.receives_shadows),
             f32::from(material.receives_light),
             material.alpha_mode as f32,
             material.alpha_cutoff,
         ];
-        let blend = if material.alpha_mode == 2 {
+        let blend = if parameters.blended {
             Blend::Alpha
         } else {
             Blend::Opaque
         };
         Some(Self {
             program,
-            values,
-            textures,
+            values: parameters.values,
+            textures: parameters.textures,
             blend,
-            casts_shadows,
+            casts_shadows: parameters.casts_shadows,
             effects,
         })
     }
 
     pub(super) fn matches(&self, other: &Self) -> bool {
         std::ptr::eq(self.program, other.program)
+            && self.effects == other.effects
             && self.values == other.values
             && self.textures.len() == other.textures.len()
             && self

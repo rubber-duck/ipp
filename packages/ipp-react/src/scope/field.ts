@@ -129,13 +129,10 @@ export function useField(
           scope.client.watchLifecycle!(
             [
               {
-                target: {
-                  kind: "value",
-                  entity: target,
-                  component: descriptor.id,
-                  fields: [offset],
-                },
-                kinds: 128,
+                kind: "value",
+                entity: target,
+                component: descriptor.id,
+                fields: [offset],
               },
             ],
             (event) => {

@@ -113,6 +113,44 @@ fn create_and_open(
 }
 
 #[test]
+fn world_discovery_resumes_after_removed_cursor_and_stops_at_page_boundary() {
+    let mut host = Host::<TestHostServices>::new().unwrap();
+    open(&mut host, 1);
+    for _ in 0..64 {
+        host.runtime.create_world(Default::default(), &[]).unwrap();
+    }
+
+    let catalog = host.runtime.list_worlds();
+    let page = |host: &mut Host<TestHostServices>, after| {
+        let HostResponseBody::Worlds {
+            worlds,
+            next,
+        } = control(
+            host,
+            1,
+            HostRequestBody::ListWorlds {
+                after,
+            },
+        )
+        else {
+            panic!("expected World page");
+        };
+        (worlds, next)
+    };
+    let (first, next) = page(&mut host, 0);
+    assert_eq!(first, catalog[..32]);
+    let cursor = first.last().unwrap().id;
+    assert_eq!(next, cursor.0);
+    assert_eq!(host.world_descriptor(cursor).unwrap(), catalog[31]);
+    host.runtime.destroy_world(cursor);
+    assert!(host.world_descriptor(cursor).is_err());
+    let (second, next) = page(&mut host, next);
+    assert_eq!(second, catalog[32..]);
+    assert_eq!(next, 0);
+    assert_eq!(page(&mut host, u64::MAX), (vec![], 0));
+}
+
+#[test]
 fn closing_peer_session_preserves_originating_save_and_world_lifetime() {
     let mut host = Host::<TestHostServices>::new().unwrap();
     open(&mut host, 1);

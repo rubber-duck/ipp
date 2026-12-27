@@ -3,7 +3,7 @@
 use super::schedule::SystemInstance;
 use super::{System, SystemId, SystemInitError};
 use crate::world::{WorldEntityState, WorldSimulationState};
-use std::{any::Any, collections::BTreeSet, marker::PhantomData};
+use std::{any::Any, marker::PhantomData};
 
 /// A typed slot resolved by a factory, usable only by that dependent in its World.
 /// It neither borrows nor retains either system between callbacks.
@@ -20,6 +20,16 @@ impl<T: System> Copy for SystemDependencyBinding<T> {}
 impl<T: System> Clone for SystemDependencyBinding<T> {
     fn clone(&self) -> Self {
         *self
+    }
+}
+
+impl<T: System> SystemDependencyBinding<T> {
+    pub(in crate::world) fn resolve(self, world: usize, before: &[SystemInstance]) -> Option<&T> {
+        if self.world != world || self.dependent != before.len() {
+            return None;
+        }
+        let system: &dyn Any = before.get(self.slot)?.system.as_ref();
+        system.downcast_ref()
     }
 }
 
@@ -104,10 +114,6 @@ pub struct SystemInitContext<'a> {
     pub io: &'a mut crate::services::io::IoService,
     /// Temporarily borrowed Host typed datasets.
     pub data: &'a mut crate::services::data::DataService,
-    /// Resolved World-owned reservations for the system being constructed.
-    pub capacity_hints: &'a crate::WorldSystemCapacityHints,
-    pub(in crate::world) identity: usize,
-    pub(in crate::world) dependent: usize,
     pub(in crate::world) declared_dependencies: &'a [usize],
     pub(in crate::world) instances: &'a [SystemInstance],
     /// The unpublished World; construction cannot advance its time.
@@ -133,20 +139,28 @@ impl SystemInitContext<'_> {
             return Err(SystemInitError::DependencyType(id));
         }
         Ok(SystemDependencyBinding {
-            world: self.identity,
-            dependent: self.dependent,
+            world: self.world.world.identity,
+            dependent: self.instances.len(),
             slot: predecessor,
             marker: PhantomData,
         })
     }
 
+    /// An absent optional predecessor is valid. A different implementation is an error.
+    pub(in crate::world) fn optional_dependency<T: System>(
+        &self,
+        id: SystemId,
+    ) -> Result<Option<SystemDependencyBinding<T>>, SystemInitError> {
+        match self.dependency(id) {
+            Ok(binding) => Ok(Some(binding)),
+            Err(SystemInitError::UnavailableDependency(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Inspect the initialized predecessor while constructing dependent state.
     pub fn get<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&T> {
-        if binding.world != self.identity || binding.dependent != self.dependent {
-            return None;
-        }
-        let any: &dyn Any = self.instances.get(binding.slot)?.system.as_ref();
-        any.downcast_ref()
+        binding.resolve(self.world.world.identity, self.instances)
     }
 
     /// Borrow the Host's shared catalog during initialization.
@@ -162,7 +176,6 @@ pub struct SystemUpdateContext<'a, 'host> {
     /// Scoped world operations. Recursive time advancement is rejected.
     pub world: SystemRuntimeAccess<'a>,
     pub(in crate::world) dt: &'host f64,
-    pub(in crate::world) dependent: usize,
 }
 
 impl SystemUpdateContext<'_, '_> {
@@ -171,58 +184,9 @@ impl SystemUpdateContext<'_, '_> {
         *self.dt
     }
 
-    /// Split component storage, declared System reads and concrete Host services.
-    /// All returned borrows must end before this context dispatches a lifecycle mutation.
-    pub fn inputs(&mut self) -> (SystemEcsAccess<'_>, super::SystemParameterInputs<'_>, f64) {
-        let inputs = super::SystemParameterInputs {
-            dependencies: SystemDependencies {
-                identity: self.world.world.identity,
-                dependent: self.dependent,
-                instances: self.world.instances.before,
-                trailing: None,
-            },
-            io: Some(self.world.io),
-            data: Some(self.world.data),
-            assets: Some(self.world.asset_acquisition),
-        };
-        (
-            SystemEcsAccess {
-                world: self.world.world,
-            },
-            inputs,
-            *self.dt,
-        )
-    }
-
-    /// Borrow a declared predecessor until this read ends, without cloning state.
+    /// Borrow a declared predecessor until this read ends.
     pub fn dependency<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&T> {
-        if binding.world != self.world.world.identity || binding.dependent != self.dependent {
-            return None;
-        }
-        let instance = self.world.instances.before.get(binding.slot)?;
-        let any: &dyn Any = instance.system.as_ref();
-        any.downcast_ref()
-    }
-}
-
-/// Generic component access, independent of current-System and service borrows.
-pub struct SystemEcsAccess<'a> {
-    pub(in crate::world) world: &'a mut WorldSimulationState,
-}
-
-impl SystemEcsAccess<'_> {
-    /// Identity of the independently owned World.
-    pub fn id(&self) -> crate::WorldId {
-        self.world.id
-    }
-
-    /// Observe current stored components under evaluation order.
-    pub fn inspect_effective(&self, entity: crate::EntityId) -> Option<crate::EntitySnapshot> {
-        SystemWorldView {
-            world: self.world,
-            authored: &self.world.state,
-        }
-        .inspect_effective(entity)
+        self.world.dependency(binding)
     }
 }
 
@@ -285,12 +249,13 @@ impl SystemCommitContext<'_> {
             .staged
             .changed
             .get(&(entity, component))
-            .copied()
+            .map(|change| change.previous)
             .unwrap_or(after);
         before.is_some() && before == after
     }
 
     /// Queue restoration without dropping any occupied storage during invalidation.
+    #[cfg(any(test, feature = "checked-invariants", feature = "instrumentation"))]
     pub fn restore_evaluated_component(
         &mut self,
         entity: crate::EntityId,
@@ -331,8 +296,6 @@ pub struct SystemTeardownContext<'a> {
     pub data: &'a mut crate::services::data::DataService,
     /// The ECS remains live until all systems finish teardown.
     pub world: SystemWorldView<'a>,
-    pub(in crate::world) identity: usize,
-    pub(in crate::world) dependent: usize,
     pub(in crate::world) instances: &'a [SystemInstance],
     pub(in crate::world) assets:
         &'a mut crate::services::asset_management::service::AssetManagementService,
@@ -341,11 +304,7 @@ pub struct SystemTeardownContext<'a> {
 impl SystemTeardownContext<'_> {
     /// Earlier dependencies remain live until their dependents have shut down.
     pub fn dependency<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&T> {
-        if binding.world != self.identity || binding.dependent != self.dependent {
-            return None;
-        }
-        let any: &dyn Any = self.instances.get(binding.slot)?.system.as_ref();
-        any.downcast_ref()
+        binding.resolve(self.world.world.identity, self.instances)
     }
 
     /// Borrow shared services while releasing world-local usage.
@@ -369,8 +328,8 @@ impl SystemAssetContext<'_> {
         self.tick
     }
 
-    /// Consumer-scoped client observation; every System still receives the raw transition.
     /// Queue a restoration until every World finishes its resource invalidation handlers.
+    #[cfg(any(test, feature = "checked-invariants", feature = "instrumentation"))]
     pub fn restore_evaluated_component(
         &mut self,
         entity: crate::EntityId,
@@ -412,7 +371,6 @@ pub struct SystemRuntimeAccess<'a> {
     pub(in crate::world) instances: crate::world::context::SystemInstanceAccess<'a>,
     pub(in crate::world) asset_acquisition:
         &'a mut crate::services::asset_management::AssetManagementService,
-    pub(in crate::world) io: &'a mut crate::services::io::IoService,
     pub(in crate::world) data: &'a mut crate::services::data::DataService,
     pub(in crate::world) web_content: &'a mut crate::services::web_content::WebContentService,
     pub(in crate::world) topology: &'a mut crate::host::attachments::topology::HostTopology,
@@ -461,13 +419,7 @@ impl SystemRuntimeAccess<'_> {
 
     /// Borrow a declared predecessor during command, lifecycle or restoration work.
     pub fn dependency<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&T> {
-        if binding.world != self.world.identity || binding.dependent != self.instances.before.len()
-        {
-            return None;
-        }
-        let instance = self.instances.before.get(binding.slot)?;
-        let any: &dyn Any = instance.system.as_ref();
-        any.downcast_ref()
+        binding.resolve(self.world.identity, self.instances.before)
     }
 
     /// Identity of the independently owned World supplying component storage.
@@ -477,57 +429,21 @@ impl SystemRuntimeAccess<'_> {
 
     /// Owned observation of one live entity with no retained component reference.
     pub fn inspect_effective(&self, entity: crate::EntityId) -> Option<crate::EntitySnapshot> {
-        SystemWorldView {
-            world: self.world,
-            authored: &self.world.state,
-        }
-        .inspect_effective(entity)
+        self.view().inspect_effective(entity)
+    }
+
+    /// Allows core test probes to exercise release barriers from inside the update phase.
+    #[cfg(feature = "checked-invariants")]
+    pub fn asset_resources_mut(
+        &mut self,
+    ) -> &mut crate::services::asset_management::AssetManagementService {
+        self.asset_acquisition
     }
 
     /// Borrow immutable Host resource data during this callback.
     pub fn asset_resources(&self) -> &crate::services::asset_management::AssetManagementService {
         self.asset_acquisition
     }
-}
-
-/// Borrowed predecessor view with bindings validated once during construction.
-pub struct SystemDependencies<'a> {
-    pub(in crate::world) identity: usize,
-    pub(in crate::world) dependent: usize,
-    pub(in crate::world) instances: &'a [SystemInstance],
-    pub(in crate::world) trailing: Option<(&'a dyn System, &'a [SystemInstance])>,
-}
-
-impl<'a> SystemDependencies<'a> {
-    /// Resolve a private, World-scoped typed handle without rebuilding a lookup.
-    pub fn get<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&'a T> {
-        if binding.world != self.identity || binding.dependent != self.dependent {
-            return None;
-        }
-        let value: &dyn Any = if let Some(instance) = self.instances.get(binding.slot) {
-            instance.system.as_ref()
-        } else {
-            let (current, after) = self.trailing?;
-            if binding.slot == self.instances.len() {
-                current
-            } else {
-                after
-                    .get(binding.slot.checked_sub(self.instances.len() + 1)?)?
-                    .system
-                    .as_ref()
-            }
-        };
-        value.downcast_ref()
-    }
-}
-
-/// Conservative operation-local releases, discovered before any mutation callback.
-#[derive(Default)]
-pub struct OperationImpact {
-    /// Ordinary and subsystem-owned entities this operation can delete.
-    pub deleted_entities: BTreeSet<crate::EntityId>,
-    /// Producer components this operation can remove without deleting their entity.
-    pub removed_components: BTreeSet<(crate::EntityId, u16)>,
 }
 
 /// Immutable authoring state at the next ordered operation boundary.
@@ -578,7 +494,6 @@ pub struct SystemOperationContext<'a> {
     pub(in crate::world) aliases: &'a mut crate::world::EntityAliases,
     pub(in crate::world) data: &'a crate::services::data::DataService,
     pub(in crate::world) assets: &'a mut crate::services::asset_management::AssetManagementService,
-    pub(in crate::world) dependencies: SystemDependencies<'a>,
     pub(in crate::world) topology: &'a mut crate::host::attachments::topology::HostTopology,
     pub(in crate::world) frame_context: Option<&'a crate::WorldFrameContext>,
 }
@@ -601,7 +516,7 @@ impl SystemOperationContext<'_> {
 
     /// Components touched by this operation, independently of accumulated observations.
     pub fn changed_components(&self) -> impl Iterator<Item = (crate::EntityId, u16)> + '_ {
-        self.staged.operation_components.iter().copied()
+        self.staged.operation_components.keys().copied()
     }
 
     /// Links touched by this operation, independently of earlier batch operations.
@@ -631,11 +546,6 @@ impl SystemOperationContext<'_> {
         reference: &crate::EntityRef,
     ) -> Result<crate::EntityId, crate::ErrorReason> {
         self.staged.resolve(reference, self.aliases)
-    }
-
-    /// Borrow a declared predecessor until this operation read ends.
-    pub fn dependency<T: System>(&self, binding: SystemDependencyBinding<T>) -> Option<&T> {
-        self.dependencies.get(binding)
     }
 
     /// Current staged authoring identities with old occupied storage still live.

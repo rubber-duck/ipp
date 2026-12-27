@@ -214,8 +214,8 @@ impl AnimationSystem {
         }
         // Numeric playback time edits preserve readiness. Source replacement
         // must prepare the new particle cache even when the component survives.
-        for (&key, value) in context.staged.prepared.iter() {
-            if let ComponentValue::ParticlePlayback(next) = value
+        for (&key, change) in context.staged.changed.iter() {
+            if let Some(ComponentValue::ParticlePlayback(next)) = &change.candidate
                 && context
                     .world_data
                     .components
@@ -396,7 +396,7 @@ impl AnimationSystem {
         }
         self.state.affected_controllers = affected;
         for ((entity, _), value) in restorations {
-            context.restore_evaluated_component(entity, value);
+            context.cleanup.push((entity, value));
         }
     }
 }
@@ -407,10 +407,8 @@ fn target_retained(
 ) -> bool {
     context
         .staged
-        .entities
-        .get(&identity.entity)
-        .and_then(|record| record.input(identity.property.component_target()))
-        .is_some_and(|input| input.incarnation == identity.incarnation)
+        .component_incarnation(identity.entity, identity.property.component_target())
+        == Some(identity.incarnation)
 }
 
 /// Subtract one contribution from its component's staged value; a replaced or

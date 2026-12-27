@@ -1,3 +1,12 @@
+import type {
+  PhysicsSceneQuery,
+  PhysicsContactForce,
+  PhysicsCallbackSample,
+  PhysicsTopologyEvent,
+  PhysicsCollision,
+  PhysicsQueryResult,
+} from "./physics-types.js";
+export type * from "./physics-types.js";
 import type { DynamicValue } from "./dynamic-properties.js";
 import type { RootBinding } from "./host-presentation.js";
 import type {
@@ -24,50 +33,20 @@ export type {
   ShaderParameterKind,
   ShaderDefinition,
 } from "./dynamic-properties.js";
-/** Exact optional identities narrow their domain; omitted domain flags default to true. */
-export interface LifecycleFilter {
-  entities?: boolean;
-  components?: boolean;
-  assets?: boolean;
-  entity?: bigint;
-  component?: number;
-  asset?: bigint;
-}
 export type LifecycleObservation =
   | {
       kind: "entity";
       entity: bigint;
-      change: "created" | "metadataChanged" | "deleted";
+      change: "deleted";
     }
   | {
       kind: "component";
       entity: bigint;
       component: number;
-      change: "inserted" | "updated" | "replaced" | "removed";
+      change: "inserted" | "replaced" | "removed";
       previousIncarnation: bigint | null;
       incarnation: bigint | null;
-    }
-  | {
-      kind: "asset";
-      change: "statusChanged" | "graphicsInvalidated" | "removed";
-      resource: AssetResourceSnapshot;
     };
-export interface LifecyclePublication {
-  subscription: bigint;
-  /** Monotonic World sequence; matching filters can leave gaps. */
-  sequence: bigint;
-  /** Boundary where this effect was applied, possibly before the delivery frame. */
-  tick: bigint;
-  observation: LifecycleObservation;
-}
-export type LifecycleNotification = EventEnvelope & {
-  kind: "change";
-} & LifecyclePublication;
-export interface LifecycleSubscription {
-  readonly id: bigint;
-  /** Releases queued and future observations at an ordered World boundary. */
-  unsubscribe(): Promise<void>;
-}
 
 /**
  * Target-independent public values shared by generated clients and session handling.
@@ -453,13 +432,17 @@ export type RequestBody =
   | { kind: "lifecycleWatch"; control: LifecycleWatchRequest }
   | { kind: "lifecycleDiagnostics"; query: LifecycleDiagnosticQuery }
   | { kind: "guiObservation"; control: GuiObservationRequest }
-  | {
-      kind: "subscribeLifecycle";
-      subscription: bigint;
-      filter: LifecycleFilter;
-    }
-  | { kind: "unsubscribeLifecycle"; subscription: bigint }
   | { kind: "command"; command: SystemCommand }
+  | {
+      kind: "physicsAction";
+      body: bigint;
+      edit: import("./physics-types.js").PhysicsEdit;
+    }
+  | {
+      kind: "physicsRead";
+      requests: readonly import("./physics-types.js").PhysicsRead[];
+    }
+  | { kind: "physicsQuery"; queries: readonly PhysicsSceneQuery[] }
   | { kind: "query"; query: SystemQuery }
   | { kind: "attachmentReceipt"; receipt: bigint; release: boolean }
   | {
@@ -656,9 +639,14 @@ export type ResponseBody =
   | { kind: "lifecycleDiagnostics"; sample: LifecycleDiagnosticSample }
   | { kind: "guiObservation"; record: GuiObservationRecord }
   | ({ kind: "runtimeFailure" } & RuntimeFailure)
-  | { kind: "lifecycleSubscription" }
-  | { kind: "lifecycleEvents"; events: LifecyclePublication[] }
   | { kind: "animationController"; id: bigint | null }
+  | { kind: "physicsRead"; results: readonly unknown[] }
+  | { kind: "physicsQuery"; results: PhysicsQueryResult["results"] }
+  | { kind: "physicsAction"; revision: number; pieceCount: number }
+  | { kind: "physicsCallbacks"; events: readonly PhysicsCallbackSample[] }
+  | { kind: "physicsContactForces"; events: readonly PhysicsContactForce[] }
+  | { kind: "physicsTopology"; events: readonly PhysicsTopologyEvent[] }
+  | { kind: "physicsCollisions"; events: readonly PhysicsCollision[] }
   | { kind: "playback"; events: readonly AnimationPlaybackEventPayload[] }
   | {
       kind: "event";

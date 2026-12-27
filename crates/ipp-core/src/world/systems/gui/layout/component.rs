@@ -1,27 +1,31 @@
 use crate::ErrorReason;
 use crate::components::schema::ComponentLifecycle;
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
 /// Constraint layout on one ordinary entity; structure is exclusively core ordered links.
 /// Padding reduces measurement constraints and offsets content. Automatic
 /// containers normally fill bounded axes; fitted axes include padding once
 /// around measured content. Explicit outer extents retain the existing box rules.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiLayout {
     /// Layout operation: leaf 0, row 1, column 2, stack 3, padding 4, align 5, sized box 6.
     pub kind: u32,
     /// Explicit logical width, or -1 for intrinsic/container sizing.
+    #[default_value(-1.0)]
     pub width: f32,
     /// Explicit logical height, or -1 for intrinsic/container sizing.
+    #[default_value(-1.0)]
     pub height: f32,
     /// Minimum logical width.
     pub min_width: f32,
     /// Minimum logical height.
     pub min_height: f32,
     /// Maximum logical width, or -1 for unbounded.
+    #[default_value(-1.0)]
     pub max_width: f32,
     /// Maximum logical height, or -1 for unbounded.
+    #[default_value(-1.0)]
     pub max_height: f32,
     /// Share of remaining row/column space; zero selects intrinsic measurement.
     pub flex: f32,
@@ -29,10 +33,13 @@ pub struct GuiLayout {
     pub gap: f32,
     /// Default cross-axis alignment for row/column children in -1..=1; 2 selects start.
     /// A child's explicit alignment takes precedence.
+    #[default_value(2.0)]
     pub align_items: f32,
     /// Horizontal alignment in -1..=1; 2 selects the container's default.
+    #[default_value(2.0)]
     pub align_x: f32,
     /// Vertical alignment in -1..=1; 2 selects the container's default.
+    #[default_value(2.0)]
     pub align_y: f32,
     /// Top inner logical inset.
     pub padding_top: f32,
@@ -57,38 +64,8 @@ pub struct GuiLayout {
     /// Fit measured content and padding when height is automatic, within its bounds.
     pub fit_height: bool,
     /// Visible fraction of the settled height. Children keep their natural size.
+    #[default_value(1.0)]
     pub height_fraction: f32,
-}
-
-impl Default for GuiLayout {
-    fn default() -> Self {
-        Self {
-            kind: 0,
-            width: -1.0,
-            height: -1.0,
-            min_width: 0.0,
-            min_height: 0.0,
-            max_width: -1.0,
-            max_height: -1.0,
-            flex: 0.0,
-            gap: 0.0,
-            align_items: 2.0,
-            align_x: 2.0,
-            align_y: 2.0,
-            padding_top: 0.0,
-            padding_right: 0.0,
-            padding_bottom: 0.0,
-            padding_left: 0.0,
-            margin_top: 0.0,
-            margin_right: 0.0,
-            margin_bottom: 0.0,
-            margin_left: 0.0,
-            clip: false,
-            fit_width: false,
-            fit_height: false,
-            height_fraction: 1.0,
-        }
-    }
 }
 
 impl GuiLayout {
@@ -158,7 +135,7 @@ impl GuiLayout {
 /// before, and Escape closes the topmost overlay of the focused control's
 /// canvas that is not manual. The input router documents these rules.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiOverlay {
     /// Side of the parent's box the overlay sits beside: bottom 0, top 1,
     /// right 2, left 3, or centred over it 4. Against the canvas, the edge
@@ -169,26 +146,16 @@ pub struct GuiOverlay {
     pub align: u32,
     /// Who opens and closes it besides client writes of its visible field:
     /// manual 0, light 1, modal 2 or hint 3.
+    #[default_value(Self::MODE_MANUAL)]
     pub mode: u32,
     /// Priority band: popup 1, dialog 2 or notification 3. Structural and
     /// independent of mode; a nested overlay inherits at least its owner's band.
+    #[default_value(Self::BAND_POPUP)]
     pub band: u32,
     /// Share the background contour and paint coordinates with an adjacent, aligned anchor.
     /// This joins the optical surface without changing layout, hits or layering.
     /// Non-touching or differently scaled boxes retain independent paint bounds.
     pub join_anchor: bool,
-}
-
-impl Default for GuiOverlay {
-    fn default() -> Self {
-        Self {
-            side: 0,
-            align: 0,
-            mode: Self::MODE_MANUAL,
-            band: Self::BAND_POPUP,
-            join_anchor: false,
-        }
-    }
 }
 
 impl GuiOverlay {

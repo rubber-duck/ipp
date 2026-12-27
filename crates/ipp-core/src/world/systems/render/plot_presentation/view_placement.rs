@@ -1,13 +1,54 @@
 //! Selected-camera stations over retained Cartesian paint. Bases and increasing
 //! data coordinates never reflect; composed chart depth chooses enclosure sides.
 
-use super::ScenePlotPlane;
 use super::math::point;
-use crate::ErrorReason;
-use crate::systems::plot::{PlotPlanePlacement, PlotPreparedGeometry};
+use super::{RenderEntity, ScenePlotPlane, plane_facing};
+use crate::systems::plot::{
+    PlotPlaneLayout, PlotPlanePlacement, PlotPreparedGeometry, PlotPublishedChart,
+    PlotPublishedPlane,
+};
+use crate::{ErrorReason, WorldPublication};
 use crate::{WorldRef, WorldViewport, systems::canvas::CanvasTarget};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
+
+impl<'a> ScenePlotPlane<'a> {
+    /// Attach the correct chart paint and face an already composed plane toward the Camera.
+    pub fn from_chart(
+        source: &WorldPublication,
+        chart: &'a PlotPublishedChart,
+        plane: &'a PlotPublishedPlane,
+        chart_model: [f32; 16],
+        plane_model: [f32; 16],
+        camera: [f32; 16],
+    ) -> Result<Self, ErrorReason> {
+        let placed = model(plane_model, chart_model, camera, plane.placement)?;
+        let paint = match (plane.layout, plane.placement) {
+            (PlotPlaneLayout::Callout, _) => chart.callout_paint.as_ref(),
+            (
+                PlotPlaneLayout::None,
+                PlotPlanePlacement::Axis {
+                    ..
+                },
+            ) => chart.axis_paint.as_ref(),
+            _ => None,
+        };
+        Ok(Self {
+            entity: RenderEntity {
+                world: source.world,
+                entity: chart.target.entity,
+                incarnation: chart.target.incarnation,
+            },
+            target: chart.target,
+            publication: source.id,
+            model: plane_facing::model(placed, plane.facing, camera)?,
+            chart_model,
+            paint,
+            geometry: &chart.geometry,
+            plane,
+        })
+    }
+}
 
 // Composed f32 rotations can put the same edge-on view on either side of zero.
 // Classify directions, not world distances: this angular tie band is invariant

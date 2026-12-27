@@ -1,11 +1,12 @@
 //! Message, page and collection bounds shared by the protocol lanes.
 
+pub use ipp_core::systems::physics::{MAX_PHYSICS_QUERIES, MAX_PHYSICS_QUERY_HITS};
+
+/// Maximum number of collision edges per reliable output page.
+pub const MAX_PHYSICS_COLLISIONS: usize = 256;
+
 /// Maximum complete application message, before decoding or allocation.
 pub const MAX_MESSAGE_BYTES: usize = 1_048_576;
-
-/// Most lifecycle publications in one response; a session's drained observations span as
-/// many responses as they need.
-pub const MAX_LIFECYCLE_PUBLICATIONS: usize = 128;
 
 /// Maximum commands in one batch page; larger batches span several pages.
 ///

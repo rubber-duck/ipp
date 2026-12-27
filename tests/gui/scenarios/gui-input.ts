@@ -129,13 +129,10 @@ async function recordEffects(client: GuiTestClient): Promise<EffectLog> {
         await client.watchLifecycle(
           [
             {
-              target: {
-                kind: "value",
-                entity,
-                component: descriptor.id,
-                fields,
-              },
-              kinds: 128,
+              kind: "value",
+              entity,
+              component: descriptor.id,
+              fields,
             },
           ],
           (event) => {

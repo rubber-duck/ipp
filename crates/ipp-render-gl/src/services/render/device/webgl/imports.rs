@@ -294,6 +294,22 @@ unsafe extern "C" {
 
     pub(super) fn viewport_limit(axis: u32) -> u32;
 
+    pub(super) fn begin_camera_effects(
+        bloom: f32,
+        reflections: f32,
+        view_projection: *const f32,
+        inverse: *const f32,
+        clear: *const f32,
+    ) -> u32;
+
+    pub(super) fn begin_planar_reflections() -> u32;
+
+    pub(super) fn set_reflection_plane(program: u32, height: f32) -> u32;
+
+    pub(super) fn resolve_reflections() -> u32;
+
+    pub(super) fn end_camera_effects(present: u32) -> u32;
+
     pub(super) fn clear_depth() -> u32;
 
     pub(super) fn end_frame(check: u32) -> u32;

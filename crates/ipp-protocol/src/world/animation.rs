@@ -1,6 +1,52 @@
 use crate::codec::{ProtocolError, Reader, Writer};
 use crate::contract::wire_manifest::*;
-use ipp_core::{EntityId, systems::animation::*};
+use ipp_core::systems::animation::*;
+
+wire_enum! {
+    motion_mode: AnimationMotionMode {
+        ANIMATION_MOTION_HOLD => Hold;
+        ANIMATION_MOTION_SPRING => Spring { target: f64, frequency: f64, damping: f64 };
+        ANIMATION_MOTION_DECAY => Decay { friction: f64 };
+    }
+    invalid "animation motion mode";
+}
+
+wire_record! {
+    pub(super) controller_description: AnimationControllerDescription {
+        speed: f32, looping: boolean, drivers: [list animation_driver; u32::MAX as usize],
+    }
+}
+
+wire_record! {
+    animation_driver: AnimationDriverDescription {
+        source: text,
+        variant: u32,
+        track: u32,
+        target: entity_id,
+        property: animation_target,
+        entity_bindings: [list entity_id; MAX_ANIMATION_ENTITY_BINDINGS as usize],
+        weight: f32,
+        additive: boolean,
+        reference_time: f32,
+        repeat: boolean,
+    }
+}
+
+wire_enum! {
+    animation_target: AnimationTrackTarget {
+        ANIMATION_TARGET_ENTITY_LINK => EntityLink;
+        ANIMATION_TARGET_DYNAMIC => DynamicProperty { component: u16, name: string };
+        ANIMATION_TARGET_PROPERTY => AnimationProperty(animation_property);
+        ANIMATION_TARGET_JOINTS => Joints([list u32; crate::MAX_ANIMATION_TARGET_INDICES]);
+    }
+    invalid "animation target kind";
+}
+
+wire_record! {
+    animation_property: AnimationProperty {
+        component: u16, offsets: [list u32; crate::MAX_ANIMATION_TARGET_INDICES],
+    }
+}
 
 impl Reader<'_> {
     pub(super) fn controller_id(&mut self) -> Result<AnimationControllerId, ProtocolError> {
@@ -41,21 +87,6 @@ impl Reader<'_> {
         })
     }
 
-    fn motion_mode(&mut self) -> Result<AnimationMotionMode, ProtocolError> {
-        Ok(match self.u8()? {
-            ANIMATION_MOTION_HOLD => AnimationMotionMode::Hold,
-            ANIMATION_MOTION_SPRING => AnimationMotionMode::Spring {
-                target: self.f64()?,
-                frequency: self.f64()?,
-                damping: self.f64()?,
-            },
-            ANIMATION_MOTION_DECAY => AnimationMotionMode::Decay {
-                friction: self.f64()?,
-            },
-            _ => return Err(ProtocolError::Malformed("animation motion mode")),
-        })
-    }
-
     fn motion_control(&mut self) -> Result<AnimationMotionControl, ProtocolError> {
         let mode = self.motion_mode()?;
         let min = self.f64()?;
@@ -76,65 +107,6 @@ impl Reader<'_> {
             .validate()
             .map_err(|_| ProtocolError::Malformed("animation motion"))?;
         Ok(value)
-    }
-
-    pub(super) fn controller_description(
-        &mut self,
-    ) -> Result<AnimationControllerDescription, ProtocolError> {
-        let speed = self.f32()?;
-        let looping = self.boolean()?;
-        let n = self.u32()?;
-        let mut drivers = Vec::new();
-        for _ in 0..n {
-            let source = self.text()?;
-            let variant = self.u32()?;
-            let track = self.u32()?;
-            let target = EntityId::from_bits(self.u64()?);
-            let kind = self.u8()?;
-            let property = match kind {
-                ANIMATION_TARGET_ENTITY_LINK => AnimationTrackTarget::EntityLink,
-                ANIMATION_TARGET_DYNAMIC => AnimationTrackTarget::DynamicProperty {
-                    component: self.u16()?,
-                    name: self.string()?,
-                },
-                ANIMATION_TARGET_PROPERTY => {
-                    let component = self.u16()?;
-                    let count = self.count(crate::MAX_ANIMATION_TARGET_INDICES)?;
-                    let offsets = (0..count).map(|_| self.u32()).collect::<Result<_, _>>()?;
-                    AnimationTrackTarget::AnimationProperty(AnimationProperty {
-                        component,
-                        offsets,
-                    })
-                }
-                ANIMATION_TARGET_JOINTS => {
-                    let count = self.count(crate::MAX_ANIMATION_TARGET_INDICES)?;
-                    let indices = (0..count).map(|_| self.u32()).collect::<Result<_, _>>()?;
-                    AnimationTrackTarget::Joints(indices)
-                }
-                _ => return Err(ProtocolError::Malformed("animation target kind")),
-            };
-            let binding_count = self.count(MAX_ANIMATION_ENTITY_BINDINGS as usize)?;
-            let entity_bindings = (0..binding_count)
-                .map(|_| Ok(EntityId::from_bits(self.u64()?)))
-                .collect::<Result<Vec<_>, ProtocolError>>()?;
-            drivers.push(AnimationDriverDescription {
-                source,
-                variant,
-                track,
-                target,
-                property,
-                entity_bindings,
-                weight: self.f32()?,
-                additive: self.boolean()?,
-                reference_time: self.f32()?,
-                repeat: self.boolean()?,
-            });
-        }
-        Ok(AnimationControllerDescription {
-            drivers,
-            speed,
-            looping,
-        })
     }
 
     pub(super) fn controller_transition(
@@ -203,7 +175,7 @@ impl Writer {
             None => self.u8(OPTION_NONE)?,
             Some(motion) => {
                 self.u8(OPTION_SOME)?;
-                self.motion_mode(motion.mode)?;
+                self.motion_mode(&motion.mode)?;
                 self.f64(motion.min)?;
                 self.f64(motion.max)?;
                 self.finite_f64(motion.velocity)?;
@@ -221,86 +193,12 @@ impl Writer {
         }))?;
         self.u8(u8::from(transition.pending))
     }
-
-    fn motion_mode(&mut self, mode: AnimationMotionMode) -> Result<(), ProtocolError> {
-        match mode {
-            AnimationMotionMode::Hold => self.u8(ANIMATION_MOTION_HOLD),
-            AnimationMotionMode::Spring {
-                target,
-                frequency,
-                damping,
-            } => {
-                self.u8(ANIMATION_MOTION_SPRING)?;
-                self.f64(target)?;
-                self.f64(frequency)?;
-                self.f64(damping)
-            }
-            AnimationMotionMode::Decay {
-                friction,
-            } => {
-                self.u8(ANIMATION_MOTION_DECAY)?;
-                self.f64(friction)
-            }
-        }
-    }
-
-    fn controller_description(
-        &mut self,
-        description: &AnimationControllerDescription,
-    ) -> Result<(), ProtocolError> {
-        self.f32(description.speed)?;
-        self.u8(u8::from(description.looping))?;
-        self.count(description.drivers.len(), u32::MAX as usize)?;
-        for driver in &description.drivers {
-            self.string(&driver.source)?;
-            self.u32(driver.variant)?;
-            self.u32(driver.track)?;
-            self.u64(driver.target.to_bits())?;
-            match &driver.property {
-                AnimationTrackTarget::EntityLink => self.u8(ANIMATION_TARGET_ENTITY_LINK)?,
-                AnimationTrackTarget::DynamicProperty {
-                    component,
-                    name,
-                } => {
-                    self.u8(ANIMATION_TARGET_DYNAMIC)?;
-                    self.u16(*component)?;
-                    self.string(name)?;
-                }
-                AnimationTrackTarget::AnimationProperty(property) => {
-                    self.u8(ANIMATION_TARGET_PROPERTY)?;
-                    self.u16(property.component)?;
-                    self.count(property.offsets.len(), crate::MAX_ANIMATION_TARGET_INDICES)?;
-                    for index in &property.offsets {
-                        self.u32(*index)?;
-                    }
-                }
-                AnimationTrackTarget::Joints(indices) => {
-                    self.u8(ANIMATION_TARGET_JOINTS)?;
-                    self.count(indices.len(), crate::MAX_ANIMATION_TARGET_INDICES)?;
-                    for index in indices {
-                        self.u32(*index)?;
-                    }
-                }
-            }
-            self.count(
-                driver.entity_bindings.len(),
-                MAX_ANIMATION_ENTITY_BINDINGS as usize,
-            )?;
-            for entity in &driver.entity_bindings {
-                self.u64(entity.to_bits())?;
-            }
-            self.f32(driver.weight)?;
-            self.u8(u8::from(driver.additive))?;
-            self.f32(driver.reference_time)?;
-            self.u8(u8::from(driver.repeat))?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ipp_core::EntityId;
 
     #[test]
     fn controller_descriptions_round_trip_more_than_256_drivers() {

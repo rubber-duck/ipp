@@ -11,9 +11,10 @@ Crates enforce ownership/platform isolation. Related systems stay modules; share
 | `ipp-core` | Headless state, lifecycle, evaluation and logical assets |
 | `ipp-protocol` | Hello and contract exchange, generated codecs and snapshot encoding |
 | `ipp-host-session` | Host task execution, shared queues, frame dispatch, correlation and responses |
+| `ipp-resource-provider` | Versioned byte-only ABI shared by native provider Hosts and implementations |
 | `ipp-render-gl` | WebGL/GLES rendering and GPU resources |
 | `ipp-render-metal` | Native Metal rendering and GPU resources |
-| `ipp-render-scene` | Shared native renderer preparation from immutable publications |
+| `ipp-render-scene` | Shared renderer preparation from immutable publications |
 | `ipp-render-webgpu` | WebGPU rendering and GPU resources |
 | `ipp-webgpu-host` | Native WebGPU comparison distribution |
 | `ipp-metal-host` | The macOS and iOS Metal distributions of the native server |
@@ -42,9 +43,13 @@ Cargo features exist only for the instrumentation axis (`instrumentation`), the 
 
 Measure artifact size per host distribution without default size ceilings. Keep it down through shared implementation and demand-driven resources; size measurements never select capabilities at compile time. Runtime resource isolation budgets, when explicitly configured for a World or attached child World, are a separate policy from distribution size and require their own resource accounting and enforcement design.
 
+Native resource providers may ship as separately compiled shared libraries loaded on demand. This is a Host/provider packaging boundary, not a World capability selection or a Cargo feature. The native Host depends on the narrow provider ABI rather than linking the implementation; static Hosts can use the same implementation directly. The [native provider loader](../../crates/ipp-server/src/services/io/native_provider/README.md) preserves immutable revisions across reloads. Applications own provider implementations and their source assets.
+
 ## Compile-time generation
 
 Follow [target compatibility](protocol-and-schema.md#build-compatibility): explicit registry membership/identities, target-compiled derives and executed-target export. Discovery/macro/linker order never assigns identity; host macro execution never determines target layout. Instrumentation never changes schema identity. Compiler parsers, generation/test tooling and native context shims stay outside runtime/browser dependencies as applicable.
+
+The headless Physics System uses the single-threaded, single-precision Rapier 3D solver in core across native and WASM builds. Its FEM implementation is compiled for both targets and selected per soft body. Enabling FEM adds solver code without adding crates to the dependency graph. The pinned serialization feature supplies Rapier’s material state representation for mesh refinement, including plastic deformation. It adds the serde_arrays dependency and enables serialization implementations on existing math dependencies. World selection controls allocation and evaluation. Physics descriptors are validated before constructing Rapier objects.
 
 ## Third-party dependency policy
 

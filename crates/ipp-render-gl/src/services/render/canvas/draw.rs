@@ -8,6 +8,7 @@ use super::layering::{CanvasChild, CanvasLayering, canvas_attachment};
 use super::scene::{CanvasScene, effective_clip};
 use crate::{RenderDevice, RenderError, RenderService};
 use ipp_core::systems::canvas::{CanvasClip, CanvasPaintEntry, CanvasPrimitive};
+use ipp_render_scene::screen_damage::CanvasInputs;
 
 /// One draw of a Canvas frame on the plane of its layer, the last field.
 #[derive(Clone)]
@@ -46,7 +47,18 @@ impl<'a> PrimitiveScene<'a> {
     }
 }
 
+/// Ranges into the current batch storage. Replacing the storage also
+/// discards these ranges. Never retain analytic fallbacks or child draws.
+pub(in crate::services::render) struct PreparedGui {
+    inputs: CanvasInputs,
+    mvp: [f32; 16],
+    viewport: ipp_core::WorldViewport,
+    atlas_generation: u64,
+    ops: Vec<SurfaceOp>,
+}
+
 pub(in crate::services::render) struct CanvasDrawFrame<'a> {
+    replayed: bool,
     scene: CanvasScene<'a>,
     polygon: Option<Vec<[f32; 2]>>,
     mvp: [f32; 16],
@@ -147,7 +159,7 @@ impl<D: RenderDevice> RenderService<D> {
                         .entry(frame.scene.canvas.selection)
                         .or_default()
                         .drawn(frame.scene.canvas.paint_revision, frame.clip, frame.opacity);
-                    self.finish_canvas(frame.scene.canvas.selection);
+                    self.finish_canvas(frame.scene.canvas.selection, frame.replayed);
                     self.inclusions
                         .record(frame.scene.canvas.selection, frame.scene.publication.id);
                     self.inclusions.active.stale_image |= frame.stale_parent;
@@ -310,7 +322,7 @@ impl<D: RenderDevice> RenderService<D> {
             .font_curve_demand
             .entry(scene.canvas.selection)
             .or_insert_with(|| (0, super::super::assets::font_curves::FontCurveDemand::new()));
-        demand.publish(
+        let unchanged = demand.publish(
             scene
                 .canvas
                 .entries
@@ -327,6 +339,9 @@ impl<D: RenderDevice> RenderService<D> {
             self.glyph_atlas.frame(),
         )?;
         *revision = scene.canvas.paint_revision;
+        if !unchanged && let Some(cache) = self.gui_batch_cache.get_mut(&scene.canvas.selection) {
+            cache.prepared = None;
+        }
         Ok(())
     }
 
@@ -356,42 +371,80 @@ impl<D: RenderDevice> RenderService<D> {
                 opacity,
             );
         self.prepare_canvas_font_curves(&scene)?;
-        if self.analytic_surface.is_none() {
-            self.prepare_glyph_demand(&scene, mvp, layering, viewport, clip, paint);
-            self.populate_glyph_misses(&scene)?;
-        }
         let mut ops = self.surface_ops.pop().unwrap_or_default();
         ops.clear();
-        self.prepare_gui_work(&scene, paint, &mut ops, stats, clip)?;
-        // The operations already follow logical painter order. Stable sorting
-        // moves only separated planes; depth ties retain their interleaving.
-        if ops
-            .iter()
-            .any(|op| scene.canvas.layer_offset(op.layer()).is_none())
-        {
-            return Err(RenderError::UnavailableOutput);
+        if self.analytic_surface.is_none() {
+            self.glyph_atlas.begin_publication();
         }
-        if layering.spacing != 0.0 {
-            let depth = |op: &SurfaceOp| {
-                layering.view_depth(
-                    scene
-                        .canvas
-                        .layer_offset(op.layer())
-                        .expect("validated current plane"),
-                )
-            };
-            self.surface_sorted.clear();
-            self.surface_sorted.extend(ops.iter().cloned().enumerate());
-            self.surface_sorted
-                .sort_unstable_by(|(left_index, left), (right_index, right)| {
-                    depth(right)
-                        .total_cmp(&depth(left))
-                        .then_with(|| left_index.cmp(right_index))
+        let eligible = self.analytic_surface.is_none()
+            && paint.reusable
+            && layering.spacing == 0.
+            && scene.canvas.paints.is_empty();
+        let prepared = self
+            .gui_batch_cache
+            .get(&scene.canvas.selection)
+            .and_then(|cache| cache.prepared.as_ref())
+            .filter(|p| {
+                eligible
+                    && p.mvp == mvp
+                    && p.viewport == viewport
+                    && p.atlas_generation == self.glyph_atlas.residency_generation()
+                    && p.inputs.unchanged(scene.canvas)
+            });
+        let replayed = prepared.is_some();
+        if let Some(prepared) = prepared {
+            ops.extend_from_slice(&prepared.ops);
+        } else {
+            if self.analytic_surface.is_none() {
+                self.prepare_glyph_demand(&scene, mvp, layering, viewport, clip, paint);
+                self.populate_glyph_misses(&scene)?;
+            }
+            self.prepare_gui_work(&scene, paint, &mut ops, stats, clip)?;
+            // The operations already follow logical painter order. Stable sorting
+            // moves only separated planes; depth ties retain their interleaving.
+            if ops
+                .iter()
+                .any(|op| scene.canvas.layer_offset(op.layer()).is_none())
+            {
+                return Err(RenderError::UnavailableOutput);
+            }
+            if layering.spacing != 0.0 {
+                let depth = |op: &SurfaceOp| {
+                    layering.view_depth(
+                        scene
+                            .canvas
+                            .layer_offset(op.layer())
+                            .expect("validated current plane"),
+                    )
+                };
+                self.surface_sorted.clear();
+                self.surface_sorted.extend(ops.iter().cloned().enumerate());
+                self.surface_sorted
+                    .sort_unstable_by(|(left_index, left), (right_index, right)| {
+                        depth(right)
+                            .total_cmp(&depth(left))
+                            .then_with(|| left_index.cmp(right_index))
+                    });
+                ops.clear();
+                ops.extend(self.surface_sorted.drain(..).map(|(_, op)| op));
+            }
+            if eligible
+                && !self.surface_gui_unretained
+                && !ops.is_empty()
+                && ops.iter().all(|op| matches!(op, SurfaceOp::Gui(..)))
+                && let Some(cache) = self.gui_batch_cache.get_mut(&scene.canvas.selection)
+            {
+                cache.prepared = Some(PreparedGui {
+                    inputs: CanvasInputs::new(scene.canvas),
+                    mvp,
+                    viewport,
+                    atlas_generation: self.glyph_atlas.residency_generation(),
+                    ops: ops.clone(),
                 });
-            ops.clear();
-            ops.extend(self.surface_sorted.drain(..).map(|(_, op)| op));
+            }
         }
         Ok(CanvasDrawFrame {
+            replayed,
             polygon: None,
             scene,
             mvp,
@@ -1186,7 +1239,6 @@ impl<D: RenderDevice> RenderService<D> {
             .glyph_batch_cache
             .entry(scene.canvas.selection)
             .or_default();
-        atlas.begin_publication();
         cache.begin_publication();
         for (index, entry) in scene.canvas.entries.iter().enumerate() {
             let CanvasPaintEntry::Primitive {
@@ -1303,15 +1355,7 @@ impl<D: RenderDevice> RenderService<D> {
             None,
         );
 
-        struct PlannedGlyph<D: RenderDevice> {
-            key: super::super::retained::glyph_atlas::GlyphKey,
-            page: usize,
-            atlas: std::rc::Rc<super::super::assets::font_curves::FontCurveAtlas<D>>,
-            range: super::super::device::SurfacePathDescriptor,
-            bounds: [f32; 4],
-            placement: [f32; 4],
-            clip: [f32; 4],
-        }
+        use ipp_render_scene::glyph_atlas::{GlyphDraw, GlyphRaster};
 
         if self.surface_program.is_none() {
             self.surface_program = Some(self.device.borrow_mut().create_program(
@@ -1344,41 +1388,9 @@ impl<D: RenderDevice> RenderService<D> {
                 continue;
             };
 
-            // Align to full texels and include an antialias texel inside the slot. UV
-            // bounds and placed geometry then describe the same area.
-            let scale = f32::from(key.resolution_band) / data.font.units_per_em() as f32;
-            let raster_bounds = [
-                ((bounds[0] * scale).floor() - 1.0) / scale,
-                ((bounds[1] * scale).floor() - 1.0) / scale,
-                ((bounds[2] * scale).ceil() + 1.0) / scale,
-                ((bounds[3] * scale).ceil() + 1.0) / scale,
-            ];
-            let px_w = ((raster_bounds[2] - raster_bounds[0]) * scale).round() as u32;
-            let px_h = ((raster_bounds[3] - raster_bounds[1]) * scale).round() as u32;
-
-            match self
-                .glyph_atlas
-                .allocate_slot(key, px_w, px_h, raster_bounds)
-            {
-                Ok(([slot_x, slot_y], page, _)) => planned.push(PlannedGlyph {
-                    key,
-                    page,
-                    atlas,
-                    range,
-                    bounds,
-                    placement: [
-                        slot_x as f32 - raster_bounds[0] * scale,
-                        slot_y as f32 - raster_bounds[1] * scale,
-                        scale,
-                        scale,
-                    ],
-                    clip: [
-                        slot_x as f32,
-                        slot_y as f32,
-                        (slot_x + px_w) as f32,
-                        (slot_y + px_h) as f32,
-                    ],
-                }),
+            let raster = GlyphRaster::new(key, bounds, data.font.units_per_em());
+            match raster.plan(&mut self.glyph_atlas, &(), (atlas, range, bounds)) {
+                Ok(draw) => planned.push(draw),
                 Err(error) => {
                     if let Err(lost) = self.glyph_population_failed(key, error) {
                         for glyph in &planned {
@@ -1393,9 +1405,6 @@ impl<D: RenderDevice> RenderService<D> {
         if planned.is_empty() {
             return Ok(());
         }
-
-        // Stable: glyphs keep their queue order within each page.
-        planned.sort_by_key(|glyph| glyph.page);
 
         let started = self.device.borrow_mut().set_surface_double_sided(true);
         if let Err(error) = started {
@@ -1429,44 +1438,37 @@ impl<D: RenderDevice> RenderService<D> {
         let program = self.surface_program.as_ref().unwrap();
         let mut outcomes = Vec::with_capacity(planned.len());
         let mut lost = false;
-        let mut bound_page = None;
 
-        for glyph in &planned {
-            // Consecutive pages switch targets; the host target is saved only once.
-            if bound_page
-                .as_ref()
-                .is_none_or(|(page, _)| *page != glyph.page)
-            {
-                let begun = match self.glyph_atlas.page_handle(glyph.page) {
-                    Some(handle) => self.device.borrow_mut().begin_glyph_atlas_page(handle),
-                    None => Err(RenderError::RenderDevice("glyph atlas page missing".into())),
-                };
-                bound_page = Some((glyph.page, begun));
-            }
-
-            let begun = bound_page.as_ref().map(|(_, begun)| begun.clone());
-            let drawn = begun.unwrap_or(Ok(())).and_then(|()| {
-                upload_intersection(
-                    self.analytic_surface.as_ref(),
-                    &mut *self.device.borrow_mut(),
-                    program,
-                )?;
-                self.device.borrow_mut().draw_surface_path(
-                    program,
-                    glyph.atlas.path(),
-                    &glyph.bounds,
-                    glyph.range,
-                    &atlas_mvp,
-                    &glyph.placement,
-                    &glyph.clip,
-                    &color,
-                    0,
-                )
-            });
-            lost |= drawn == Err(RenderError::ContextLost);
-            outcomes.push(drawn);
-            if lost {
-                break;
+        'pages: for (page, group) in GlyphDraw::by_page(&mut planned) {
+            let begun = match self.glyph_atlas.page_handle(page) {
+                Some(handle) => self.device.borrow_mut().begin_glyph_atlas_page(handle),
+                None => Err(RenderError::RenderDevice("glyph atlas page missing".into())),
+            };
+            for glyph in group {
+                let (atlas, range, bounds) = &glyph.path;
+                let drawn = begun.clone().and_then(|()| {
+                    upload_intersection(
+                        self.analytic_surface.as_ref(),
+                        &mut *self.device.borrow_mut(),
+                        program,
+                    )?;
+                    self.device.borrow_mut().draw_surface_path(
+                        program,
+                        atlas.path(),
+                        bounds,
+                        *range,
+                        &atlas_mvp,
+                        &glyph.placement(),
+                        &glyph.rect,
+                        &color,
+                        0,
+                    )
+                });
+                lost |= drawn == Err(RenderError::ContextLost);
+                outcomes.push(drawn);
+                if lost {
+                    break 'pages;
+                }
             }
         }
 
@@ -1519,17 +1521,17 @@ impl<D: RenderDevice> RenderService<D> {
         Ok(())
     }
 
-    fn finish_canvas(&mut self, output: ipp_core::OutputRef) {
+    fn finish_canvas(&mut self, output: ipp_core::OutputRef, replayed: bool) {
         let live = &self.canvas_surface_submission;
         let submitted = super::super::retained::surface_paint::RetainedSurfaceSubmission {
             live,
             submitted: live,
         };
         if let Some(cache) = self.gui_batch_cache.get_mut(&output) {
-            cache.finish_frame(Some(&submitted));
+            cache.finish_frame((!replayed).then_some(&submitted));
         }
         if let Some(cache) = self.analytic_glyphs.get_mut(&output) {
-            cache.finish_frame(Some(&submitted));
+            cache.finish_frame((!replayed).then_some(&submitted));
         }
     }
 

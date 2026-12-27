@@ -315,7 +315,9 @@ impl<'a> GeometryReadAccess<'a> {
             {
                 return Ok(GeometryProgram::Dynamic);
             }
-            if self.world.components.skin(index).is_some() {
+            if self.world.components.skin(index).is_some()
+                || self.world.components.physics_soft_skin(index).is_some()
+            {
                 return Ok(GeometryProgram::Dynamic);
             }
             if self.world.components.mesh_pose(index).is_some() {
@@ -644,7 +646,9 @@ impl<'a> GeometryReadAccess<'a> {
                 })
             })
         };
-        if self.world.components.skin(index).is_some() {
+        if self.world.components.skin(index).is_some()
+            || self.world.components.physics_soft_skin(index).is_some()
+        {
             let palette = crate::systems::skinning::palette(self.world, entity)
                 .ok_or(ErrorReason::GeometryUnavailable)?;
             let mut bounds: Option<[[f64; 3]; 2]> = None;

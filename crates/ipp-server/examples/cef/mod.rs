@@ -6,6 +6,13 @@ mod provider;
 pub(crate) use provider::CefProvider;
 
 /// Explicit installation and permitted local page root, supplied by the launcher.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "The GLES host rejects CEF setup before reading the paths on this platform"
+    )
+)]
 pub(crate) struct CefSetup {
     pub engine: std::path::PathBuf,
     pub root: std::path::PathBuf,

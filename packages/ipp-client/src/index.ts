@@ -13,6 +13,7 @@ export type {
   CameraWorldClient,
   CanvasWorldClient,
   PickingWorldClient,
+  PhysicsWorldClient,
   RenderWorldClient,
   GuiWorldClient,
   ConnectOptions,

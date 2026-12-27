@@ -12,18 +12,11 @@ import {
   useGuiKit,
 } from "@ipp/react/gui-kit";
 import type {
-  GalleryAssets,
   GalleryOptions,
   GallerySceneContext,
   GallerySceneControlsProps,
 } from "../../shared/scene.js";
 import { SceneChoice, sceneActions } from "../../shared/control-panel.js";
-import {
-  InstrumentAssets,
-  PulseInstrument,
-  RadarInstrument,
-  type InstrumentContract,
-} from "./instruments.js";
 import { COCKPIT_SCREEN_TITLES, type CockpitOptions } from "./options.js";
 import {
   ControlScreen,
@@ -50,7 +43,6 @@ export function CockpitPane({
   contract,
   monitor,
   application,
-  initialTab,
   navigation,
   startTerminal,
   browserHost,
@@ -66,7 +58,6 @@ export function CockpitPane({
   contract: FrameRateContract;
   monitor?: GalleryDiagnosticsMonitor | undefined;
   application?: GallerySceneContext["application"];
-  initialTab?: "scene" | "gui" | undefined;
   navigation?: CockpitNavigationSource | undefined;
 }) {
   const kit = useGuiKit();
@@ -102,7 +93,6 @@ export function CockpitPane({
               state={state}
               update={update}
               application={application}
-              initialTab={initialTab}
               navigation={navigation}
             />
           ) : index === 1 ? (
@@ -139,47 +129,6 @@ export function CockpitPane({
   );
 }
 
-export function DashboardInstrument({
-  width,
-  height,
-  radar,
-  contract,
-  assets,
-  state,
-  report,
-}: {
-  width: number;
-  height: number;
-  radar: boolean;
-  contract: InstrumentContract;
-  assets: GalleryAssets;
-  state: CockpitOptions;
-  report(error: unknown): void;
-}) {
-  return (
-    <>
-      <InstrumentAssets contract={contract} />
-      {radar ? (
-        <RadarInstrument
-          state={state}
-          width={width}
-          height={height}
-          report={report}
-        />
-      ) : (
-        <PulseInstrument
-          state={state}
-          assets={assets}
-          contract={contract}
-          width={width}
-          height={height}
-          report={report}
-        />
-      )}
-    </>
-  );
-}
-
 export function CockpitControls(props: GallerySceneControlsProps) {
   const { navigation } = props.mount.controller as {
     navigation: CockpitNavigationSource;
@@ -189,7 +138,7 @@ export function CockpitControls(props: GallerySceneControlsProps) {
   return (
     <Column>
       <TextLine
-        text="Drag the bridge background left or right to look around. Reset view faces forward. Scene and display controls live on the first screen."
+        text="Drag a panel header or scroll to switch screens. Drag the background to look around."
         tone="neutral"
         size="small"
       />

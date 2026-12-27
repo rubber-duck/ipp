@@ -1,6 +1,5 @@
 //! Paint-ordered solid drawing layers over shared quadratic contours.
 
-use super::quadratic::Decoder;
 use crate::ErrorReason;
 use crate::services::asset_management::{
     Asset, AssetLoader, AssetTypeId, AsyncAssetLoader, IoReader,
@@ -61,53 +60,7 @@ impl DrawingAsset {
 
     /// Validate and decode one complete IPPD version 1 payload.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        if bytes.len() < 48 || &bytes[..4] != b"IPPD" {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let mut decoder = Decoder::new(bytes, 4);
-        if decoder.u32()? != 1 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let view_box = decoder.bounds()?;
-        let bounds = decoder.bounds()?;
-        let quadratic_tolerance = decoder.f32()?;
-        if quadratic_tolerance <= 0.0 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let layer_count = decoder.u32()?;
-        if layer_count as usize > decoder.remaining() / 12 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let mut layers = Vec::new();
-        layers
-            .try_reserve_exact(layer_count as usize)
-            .map_err(|_| ErrorReason::Capacity)?;
-        for _ in 0..layer_count {
-            let color: [u8; 4] = decoder.take(4)?.try_into().unwrap();
-            let fill_rule = match decoder.u8()? {
-                0 => FillRule::NonZero,
-                1 => FillRule::EvenOdd,
-                _ => return Err(ErrorReason::InvalidAsset),
-            };
-            if decoder.take(3)? != [0, 0, 0] {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            let contour_count = decoder.u32()?;
-            layers.push(DrawingLayer {
-                color,
-                fill_rule,
-                contours: decoder.contours(contour_count)?,
-            });
-        }
-        if decoder.position() != bytes.len() {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        Ok(Self {
-            view_box,
-            bounds,
-            quadratic_tolerance,
-            layers,
-        })
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 

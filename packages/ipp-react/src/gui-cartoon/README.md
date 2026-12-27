@@ -4,7 +4,7 @@ Cartoon gives the native GUI kit inked edges, opaque blueberry panels and two-to
 
 The chart skin uses a blue engineering grid, cream axis labels and opaque legend cards. Spatial bars stack square-cornered crates with small individual turns, unequal plank widths and cleated lids. Only the end crate adjusts to the value, with fixed-height rails around its resizable side panel. Short ends read as a single board. Each stack uses its legend colour and ends at the measured value. A cream pencil stroke picks out the Cartesian axes. Planar bars and histogram bins stack square wooden crates with a small sideways offset per layer. The fitted end keeps its fixed-width rails, and very short values appear as one plank. Planar lines use the solid series paint. Height surfaces catch the light on individual facets. The gallery uses the skin’s optional paper paint for its Canvas sheet and base material for the tile under each spatial plot. These sheets supply their own printed grid. Spatial wall guides and axis labels remain visible.
 
-The [KayKit Platformer](https://kaylousberg.com/game-assets/platformer), [Forest Nature](https://kaylousberg.com/game-assets/forest-nature-pack) and [Dungeon Remastered](https://kaylousberg.com/game-assets/dungeon-remastered) covers informed the silhouette, lettering weight and separation of light faces from dark edges. The skin uses original native paint recipes.
+The skin uses native paint recipes with bold silhouettes, heavy lettering and dark edges around light faces.
 
 ```tsx
 import { cartoonSkin, CartoonTitle } from "@ipp/react/gui-cartoon";

@@ -36,7 +36,6 @@ import { BatchIdentities } from "./command-pages.js";
 import {
   HostWireReader,
   HostWireWriter,
-  type WorldCapacityHintsPatch,
   type WorldCreateOptions,
   type WorldDescriptor,
   type WorldManifest,
@@ -46,8 +45,6 @@ import {
 } from "./host-protocol.js";
 
 export type {
-  WorldCapacityHints,
-  WorldCapacityHintsPatch,
   WorldCreateOptions,
   WorldDescriptor,
   WorldManifest,
@@ -323,7 +320,6 @@ export abstract class HostClientBase<T extends Client> {
         const selected = options?.selectedSystems;
         if (selected === undefined) throw new WorldSelectionRequiredError();
         writer.string(options.symbolicId ?? "");
-        writer.hints(options.capacityHints);
         writer.u8(1);
         if (
           selected.length > 1024 ||
@@ -512,24 +508,6 @@ export abstract class HostClientBase<T extends Client> {
         throw error;
       });
     return attachment.closing;
-  }
-
-  async setCapacityHints(
-    session: bigint,
-    hints: WorldCapacityHintsPatch,
-  ): Promise<WorldDescriptor> {
-    const reader = await this.request(
-      this.hostTag("HOST_REQUEST_SET_CAPACITY_HINTS"),
-      (writer) => {
-        writer.u64(session);
-        writer.hints(hints);
-      },
-    );
-    this.expect(reader, this.hostTag("HOST_RESPONSE_WORLD"));
-    const descriptor = reader.world();
-    reader.end();
-    this.updateDescriptor(descriptor);
-    return descriptor;
   }
 
   /** Used by IppClient.connect… convenience: closing that World also closes this Host. */

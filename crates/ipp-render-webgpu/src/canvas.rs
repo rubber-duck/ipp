@@ -1,16 +1,18 @@
 //! Prepare and batch compatible adjacent Canvas draws in publication order.
 use crate::{
+    assets::WebGpuTexture,
     canvas_device::{CanvasPipeline, CanvasProgram},
     device::Graphics,
-    paths::{Path, PathCache},
-    shaders::PaintParameters,
+    paths::PathCache,
+    shaders::Program,
 };
 use ipp_core::{
     HostRuntime,
-    services::asset_management::formats::{drawing::DrawingAsset, font::FontAsset},
-    systems::canvas::{CanvasAffine, CanvasClip, CanvasPrimitive, CanvasShapeFill, CanvasSpace},
+    systems::canvas::{CanvasPrimitive, CanvasSpace},
 };
+use ipp_render_scene::assets::AuthoredPaint;
 use ipp_render_scene::canvas::*;
+use ipp_render_scene::canvas_primitives::Coverage;
 use std::rc::Rc;
 
 pub(super) enum CanvasBinding<'a> {
@@ -46,8 +48,10 @@ pub(super) struct Draws {
     pub vertices: Vec<CanvasVertex>,
     pub records: Vec<[f32; 4]>,
     pub runs: Vec<Run>,
+    pub bundle_boundary: usize,
     pub failed: u32,
     pub mask_pixels: u32,
+    pub target_size: Option<[u32; 2]>,
 }
 
 pub(super) struct CanvasPass<'a, 'b> {
@@ -65,13 +69,7 @@ impl CanvasPass<'_, '_> {
         image: CanvasBinding<'_>,
         extent: [f32; 2],
     ) {
-        let paint = CanvasPaint {
-            tint: [1.0, 1.0, 1.0, placement.opacity],
-            bounds: [0.0, 0.0, extent[0], extent[1]],
-            options: [0.0, 2.0, 0.0, 0.0],
-            clip: [-f32::MAX, -f32::MAX, f32::MAX, f32::MAX],
-            ..Default::default()
-        };
+        let paint = CanvasPaint::image(placement, extent);
         self.draw(placement, &paint, Some(image), None);
     }
 
@@ -88,338 +86,83 @@ impl CanvasPass<'_, '_> {
             device,
             paths,
         } = assets;
-        let style = primitive.style();
-        let mut style = *style;
-        style.opacity *= placement.opacity;
-        if style.opacity <= 0.0 || style.scale.contains(&0.0) {
-            return;
+        let failed = ipp_render_scene::canvas_primitives::PrimitivePass {
+            host,
+            device,
+            paths,
+            projection: self.projection,
+            target_size: self.plot_target.or(self.draws.target_size),
         }
-
-        let Some(placement) = placement.clipped(space, style.clip) else {
-            return;
-        };
-
-        #[cfg(target_arch = "wasm32")]
-        let web_binding;
-        let mut authored = None;
-        let resolve = |target| {
-            crate::shaders::AuthoredPaint::resolve(
-                host,
-                sources.publication(),
-                sources.paint(target)?,
-            )
-        };
-        let (size, mut paint, image) = match primitive {
-            CanvasPrimitive::Box {
-                size,
-                corner_radius,
-                border_width,
-                border_color,
-                fill,
-                glow,
-                shape,
-                ..
-            } => {
-                let scale = style.scale.map(f32::abs);
-                let size = [size[0] * scale[0], size[1] * scale[1]];
-                let mut paint = box_paint(
-                    &style,
-                    size,
-                    *corner_radius,
-                    *border_width,
-                    *border_color,
-                    *fill,
-                    *shape,
-                );
-                if let CanvasShapeFill::Paint {
-                    color,
-                    paint: target,
-                    data,
-                    bounds,
-                } = fill
-                {
-                    authored = resolve(*target);
-                    if authored.is_some() {
-                        let [x, y, w, h] =
-                            bounds.unwrap_or([0.0, 0.0, size[0] / scale[0], size[1] / scale[1]]);
-                        let mut input = style;
-                        input.opacity = 1.0;
-                        paint.fill[0] = tint(&input, *color);
-                        paint.options[0] += 5.0;
-                        paint.paint_origin_scale = [x * scale[0], y * scale[1], scale[0], scale[1]];
-                        paint.paint_size_opacity = [w, h, style.opacity, 1.0];
-                        paint.paint_data = *data;
+        .draw(
+            sources,
+            placement,
+            space,
+            primitive,
+            |paint| AuthoredPaint::resolve(host, sources.publication(), paint, Program::canvas),
+            |placement, paint, path, authored| {
+                #[cfg(target_arch = "wasm32")]
+                let web_binding;
+                let image = match primitive {
+                    CanvasPrimitive::Bitmap {
+                        bitmap,
+                        ..
+                    } => {
+                        let Some(texture) =
+                            WebGpuTexture::allocation(host, sources.publication(), bitmap.to_u64())
+                        else {
+                            self.draws.failed += 1;
+                            return;
+                        };
+                        Some(CanvasBinding::Bitmap(&texture.1))
                     }
-                }
-                if let Some(glow) = glow {
-                    let length = scale[0].max(scale[1]);
-                    paint.glow = [
-                        0.0,
-                        glow.inner_radius * length,
-                        glow.radius * length,
-                        glow.falloff,
-                    ];
-                    paint.glow_color = tint(&style, glow.color);
-                    paint.glow_color[3] *= glow.intensity;
-                }
-                (size, paint, None)
-            }
-            CanvasPrimitive::Bitmap {
-                bitmap,
-                size,
-                ..
-            } => {
-                let Some(texture) = crate::scene::resource::<crate::assets::WebGpuTexture>(
-                    host,
-                    sources.publication(),
-                    bitmap.to_u64(),
-                )
-                .and_then(|image| image.texture.as_ref()) else {
-                    self.draws.failed += 1;
-                    return;
-                };
-                let size = [
-                    size[0] * style.scale[0].abs(),
-                    size[1] * style.scale[1].abs(),
-                ];
-                let paint = CanvasPaint {
-                    tint: tint(&style, [1.0; 4]),
-                    bounds: [0.0, 0.0, size[0], size[1]],
-                    options: [0.0, 1.0, 0.0, 0.0],
-                    ..Default::default()
-                };
-                (size, paint, Some(CanvasBinding::Bitmap(&texture.1)))
-            }
-            CanvasPrimitive::Glyphs {
-                font,
-                font_size,
-                glyphs,
-                ..
-            } => {
-                let Some(data) = decoded::<FontAsset>(host, sources.publication(), *font) else {
-                    self.draws.failed += 1;
-                    return;
-                };
-                let unit = *font_size / data.units_per_em() as f32;
-                for glyph in glyphs.iter() {
-                    let Some(outline) = data.glyph(glyph.glyph_id) else {
-                        continue;
-                    };
-                    let path = match paths.glyph(device, *font, glyph.glyph_id, &outline.contours) {
-                        Ok(Some(path)) => path,
-                        Ok(None) => continue,
-                        Err(_) => {
-                            self.draws.failed += 1;
-                            continue;
+                    #[cfg(target_arch = "wasm32")]
+                    CanvasPrimitive::Html {
+                        image,
+                        ..
+                    } => {
+                        let Some(id) = image else {
+                            return;
+                        };
+                        if host
+                            .publication_web_image(sources.publication(), *id)
+                            .is_none()
+                        {
+                            return;
                         }
-                    };
-
-                    let origin = std::array::from_fn(|i| {
-                        style.position[i] + style.scale[i] * glyph.position[i]
-                    });
-                    let scale = [unit * style.scale[0], -unit * style.scale[1]];
-                    let local = CanvasAffine::axis_aligned(origin, scale);
-                    let color = style.glyph_tint(glyph);
-                    self.draw_path(
-                        &placement,
-                        style.clip,
-                        local,
-                        path,
-                        [color[0], color[1], color[2], color[3] * style.opacity],
-                        None,
-                    );
-                }
-                return;
-            }
-            CanvasPrimitive::Drawing {
-                drawing,
-                ..
-            } => {
-                let Some(data) = decoded::<DrawingAsset>(host, sources.publication(), *drawing)
-                else {
-                    self.draws.failed += 1;
-                    return;
-                };
-                let local =
-                    CanvasAffine::axis_aligned(style.position, [style.scale[0], -style.scale[1]]);
-                for (i, layer) in data.layers().iter().enumerate() {
-                    let path = match paths.drawing(device, *drawing, i as u32, layer) {
-                        Ok(Some(path)) => path,
-                        Ok(None) => continue,
-                        Err(_) => {
+                        let Some(binding) = device.web_images.borrow().binding(*id) else {
                             self.draws.failed += 1;
-                            continue;
+                            return;
+                        };
+                        web_binding = binding;
+                        Some(CanvasBinding::Bitmap(&web_binding))
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    CanvasPrimitive::Html {
+                        image,
+                        ..
+                    } => {
+                        if image.is_some() {
+                            self.draws.failed += 1;
                         }
-                    };
-
-                    let [r, g, b, a] = layer.color.map(|v| f32::from(v) / 255.0);
-                    self.draw_path(
-                        &placement,
-                        style.clip,
-                        local,
-                        path,
-                        tint(&style, [linear(r), linear(g), linear(b), a]),
-                        None,
-                    );
-                }
-                return;
-            }
-            CanvasPrimitive::Path {
-                path,
-                paint,
-                ..
-            } => {
-                let custom = paint.and_then(resolve);
-                let path = match paths.plot(device, path) {
-                    Ok(Some(path)) => path,
-                    Ok(None) => return,
-                    Err(_) => {
-                        self.draws.failed += 1;
                         return;
                     }
+                    _ => path.map(|coverage| match coverage {
+                        Coverage::Path(path) => CanvasBinding::Path {
+                            buffer: &path.buffer,
+                            start: path.start,
+                        },
+                        Coverage::Glyph(_, texture) => CanvasBinding::Bitmap(texture),
+                    }),
                 };
-
-                let mut input = style;
-                if custom.is_some() {
-                    input.opacity = 1.0;
-                }
-                let local = CanvasAffine::axis_aligned(style.position, style.scale);
-                self.draw_path(
-                    &placement,
-                    style.clip,
-                    local,
-                    path,
-                    tint(&input, [1.0; 4]),
-                    custom
-                        .as_ref()
-                        .map(|paint| (paint.parameters(), style.opacity)),
+                self.draw(
+                    placement,
+                    paint,
+                    image,
+                    authored.map(AuthoredPaint::parameters),
                 );
-                return;
-            }
-            #[cfg(target_arch = "wasm32")]
-            CanvasPrimitive::Html {
-                image,
-                size,
-                ..
-            } => {
-                let Some(id) = image else {
-                    return;
-                };
-                if host
-                    .publication_web_image(sources.publication(), *id)
-                    .is_none()
-                {
-                    return;
-                }
-                let Some(binding) = device.web_images.borrow().binding(*id) else {
-                    self.draws.failed += 1;
-                    return;
-                };
-                web_binding = binding;
-                let size = [
-                    size[0] * style.scale[0].abs(),
-                    size[1] * style.scale[1].abs(),
-                ];
-                let paint = CanvasPaint {
-                    tint: tint(&style, [1.; 4]),
-                    bounds: [0., 0., size[0], size[1]],
-                    options: [0., 1., 0., 0.],
-                    ..Default::default()
-                };
-                (size, paint, Some(CanvasBinding::Bitmap(&web_binding)))
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            CanvasPrimitive::Html {
-                image,
-                ..
-            } => {
-                if image.is_some() {
-                    self.draws.failed += 1;
-                }
-                return;
-            }
-        };
-        if size.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-            return;
-        }
-
-        let local = CanvasAffine::axis_aligned(style.position, style.scale.map(f32::signum));
-        let affine = placement.affine.compose(local);
-        paint.clip = local
-            .inverse()
-            .expect("signs are nonzero")
-            .bounds(style.clip);
-
-        // Derivatives in the fragment cover the analytic contour and its glow.
-        let margin = if image.is_some() {
-            0.0
-        } else {
-            paint.glow[2].max(0.0) + 2.0
-        };
-        let content = corners([-margin, -margin, size[0] + margin, size[1] + margin])
-            .map(|point| affine.point(point));
-        let polygon = intersect(placement.polygon, &content);
-        let placement = CanvasPlacement {
-            affine,
-            polygon,
-            opacity: placement.opacity,
-        };
-        self.draw(
-            &placement,
-            &paint,
-            image,
-            authored
-                .as_ref()
-                .map(crate::shaders::AuthoredPaint::parameters),
+            },
         );
-    }
-
-    fn draw_path(
-        &mut self,
-        placement: &CanvasPlacement,
-        clip: CanvasClip,
-        local: CanvasAffine,
-        path: &Path,
-        color: [f32; 4],
-        custom: Option<(PaintParameters<'_>, f32)>,
-    ) {
-        let Some(inverse) = local.inverse() else {
-            return;
-        };
-        let affine = placement.affine.compose(local);
-        let clip = inverse.bounds(clip);
-        let [l, t, r, b] = path.bounds;
-        let margin = ((r - l).max(b - t) / 16.0).max(1.0);
-        let [mx, my] = self
-            .plot_target
-            .and_then(|size| plane_pixel_extent(self.projection, affine, size))
-            .map_or([margin; 2], |pixel| pixel.map(|v| v.min(margin)));
-        let content = corners([l - mx, t - my, r + mx, b + my]).map(|point| affine.point(point));
-        let polygon = intersect(placement.polygon.clone(), &content);
-        let placement = CanvasPlacement {
-            affine,
-            polygon,
-            opacity: placement.opacity,
-        };
-        let mut paint = CanvasPaint {
-            tint: color,
-            clip,
-            options: [0.0, path.mode, 0.0, path.radius],
-            ..Default::default()
-        };
-        if let Some((_, opacity)) = &custom {
-            paint.paint_origin_scale = [l, t, 1.0, 1.0];
-            paint.paint_size_opacity = [r - l, b - t, *opacity, 1.0];
-        }
-        self.draw(
-            &placement,
-            &paint,
-            Some(CanvasBinding::Path {
-                buffer: &path.buffer,
-                start: path.start,
-            }),
-            custom.map(|(parameters, _)| parameters),
-        );
+        self.draws.failed = self.draws.failed.saturating_add(failed);
     }
 
     fn draw(
@@ -427,7 +170,7 @@ impl CanvasPass<'_, '_> {
         placement: &CanvasPlacement,
         paint: &CanvasPaint,
         image: Option<CanvasBinding<'_>>,
-        custom: Option<PaintParameters<'_>>,
+        custom: Option<ipp_render_scene::assets::PaintParameters<'_, Rc<CanvasProgram>>>,
     ) {
         if placement.polygon.len() < 3 {
             return;
@@ -458,6 +201,11 @@ impl CanvasPass<'_, '_> {
                 });
             }
             Some(primitive)
+        } else if custom.is_none()
+            && let Some([a, b, c, d]) = self.projection.unlit_quad(placement, inverse)
+        {
+            self.draws.vertices.extend_from_slice(&[a, b, c, a, c, d]);
+            None
         } else {
             self.projection
                 .triangulate(placement, inverse, &mut self.draws.vertices);
@@ -539,7 +287,8 @@ impl CanvasPass<'_, '_> {
         let masked = rect.is_some();
         let program = custom.map(|c| c.program);
         let end = self.draws.vertices.len() as u32;
-        if let Some(run) = self.draws.runs.last_mut()
+        if self.draws.runs.len() > self.draws.bundle_boundary
+            && let Some(run) = self.draws.runs.last_mut()
             && run.masked == masked
             && run.pipeline == pipeline
             && run.path.as_ref().zip(path).is_none_or(|(a, b)| a == b)

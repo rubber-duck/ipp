@@ -546,7 +546,7 @@ async function textInputTarget(
 ): Promise<GuiTarget> {
   const component = client.components.GuiTextInput!.id;
   const watch = await client.watchLifecycle(
-    [{ target: { kind: "component", entity, component }, kinds: 8 }],
+    [{ kind: "component", entity, component }],
     () => {},
   );
   const lifetime = watch.baselines[0]?.lifetime;

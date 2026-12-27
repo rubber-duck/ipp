@@ -1,28 +1,21 @@
 //! Per-entity mesh, material and texture declarations.
 
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 use std::sync::Arc;
 
 /// Opaque, single-sided linear-light RGB factor.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct UnlitMaterial {
     /// Linear red factor in 0..=1.
+    #[default_value(1.0)]
     pub r: f32,
     /// Linear green factor in 0..=1.
+    #[default_value(1.0)]
     pub g: f32,
     /// Linear blue factor in 0..=1.
+    #[default_value(1.0)]
     pub b: f32,
-}
-
-impl Default for UnlitMaterial {
-    fn default() -> Self {
-        Self {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-        }
-    }
 }
 
 impl crate::components::schema::ComponentLifecycle for UnlitMaterial {
@@ -53,41 +46,7 @@ impl crate::components::schema::ComponentLifecycle for MeshInstance {
         &[crate::ComponentValue::BOUNDING_GEOMETRY]
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 1,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn validate_field(&self, offset: u32) -> Result<(), crate::ErrorReason> {
-        if offset == std::mem::offset_of!(Self, source) as u32 {
-            crate::services::asset_management::validate_source(&self.source)?;
-        }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), crate::ErrorReason> {
-        crate::services::asset_management::validate_source(&self.source)
-    }
-
-    fn resource_demand(
-        &self,
-        demand: &mut std::collections::BTreeSet<
-            crate::services::asset_management::AssetDemandSelection,
-        >,
-    ) {
-        if !self.source.is_empty() {
-            demand.insert(
-                crate::services::asset_management::AssetDemandSelection::new(
-                    crate::AssetResourceKind::Mesh,
-                    &self.source,
-                    self.variant,
-                ),
-            );
-        }
-    }
+    crate::components::lifecycle::asset_fields!(validate crate::MESH_TYPE);
 }
 
 /// Legacy base-color texture selection; prefer `BaseColorTexture`.
@@ -102,41 +61,7 @@ pub struct UnlitTexture {
 }
 
 impl crate::components::schema::ComponentLifecycle for UnlitTexture {
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 2,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn validate_field(&self, offset: u32) -> Result<(), crate::ErrorReason> {
-        if offset == std::mem::offset_of!(Self, source) as u32 {
-            crate::services::asset_management::validate_source(&self.source)?;
-        }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), crate::ErrorReason> {
-        crate::services::asset_management::validate_source(&self.source)
-    }
-
-    fn resource_demand(
-        &self,
-        demand: &mut std::collections::BTreeSet<
-            crate::services::asset_management::AssetDemandSelection,
-        >,
-    ) {
-        if !self.source.is_empty() {
-            demand.insert(
-                crate::services::asset_management::AssetDemandSelection::new(
-                    crate::AssetResourceKind::Texture,
-                    &self.source,
-                    self.variant,
-                ),
-            );
-        }
-    }
+    crate::components::lifecycle::asset_fields!(validate crate::TEXTURE_TYPE);
 }
 
 /// Optional immutable base-color image for either PBR or unlit shading.
@@ -150,39 +75,5 @@ pub struct BaseColorTexture {
 }
 
 impl crate::components::schema::ComponentLifecycle for BaseColorTexture {
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 2,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn validate_field(&self, offset: u32) -> Result<(), crate::ErrorReason> {
-        if offset == std::mem::offset_of!(Self, source) as u32 {
-            crate::services::asset_management::validate_source(&self.source)?;
-        }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), crate::ErrorReason> {
-        crate::services::asset_management::validate_source(&self.source)
-    }
-
-    fn resource_demand(
-        &self,
-        demand: &mut std::collections::BTreeSet<
-            crate::services::asset_management::AssetDemandSelection,
-        >,
-    ) {
-        if !self.source.is_empty() {
-            demand.insert(
-                crate::services::asset_management::AssetDemandSelection::new(
-                    crate::AssetResourceKind::Texture,
-                    &self.source,
-                    self.variant,
-                ),
-            );
-        }
-    }
+    crate::components::lifecycle::asset_fields!(validate crate::TEXTURE_TYPE);
 }

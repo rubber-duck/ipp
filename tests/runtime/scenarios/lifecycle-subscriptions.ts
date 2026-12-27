@@ -1,7 +1,8 @@
 import type {
   Client,
-  LifecycleNotification,
-  LifecyclePublication,
+  LifecycleWatchEvent,
+  LifecycleTargetEvent,
+  AssetResourceSnapshot,
   SpatialWorldClient,
   HostClientBase,
 } from "@ipp/client";
@@ -19,8 +20,33 @@ import {
 } from "../../fixtures/system-selections.js";
 import { check } from "../../harness/page/checks.js";
 
-function changes(events: LifecycleNotification[]): LifecyclePublication[] {
-  return events.flatMap((event) => (event.kind === "change" ? [event] : []));
+function changes(events: LifecycleWatchEvent[]): LifecycleTargetEvent[] {
+  return events.filter(
+    (event): event is LifecycleTargetEvent => event.kind === "event",
+  );
+}
+
+function insert(client: Client, id: bigint, value = 1) {
+  const scalar = client.components.Scalar!;
+  return {
+    kind: "insertComponent" as const,
+    entity: { kind: "handle" as const, id },
+    component: scalar.id,
+    fields: [
+      {
+        offset: scalar.fields.value!.offset,
+        value: { kind: "f32" as const, value },
+      },
+    ],
+  };
+}
+
+function target(client: Client, entity: bigint) {
+  return {
+    kind: "component" as const,
+    entity,
+    component: client.components.Scalar!.id,
+  };
 }
 
 async function barrier(client: Client): Promise<void> {
@@ -39,199 +65,93 @@ export async function lifecycleSubscriptions(
     offset: scalar.fields.value!.offset,
     value: { kind: "f32" as const, value },
   });
-  const events: LifecycleNotification[] = [];
-  const subscription = await client.subscribeLifecycle(
-    { assets: false },
+  const events: LifecycleWatchEvent[] = [];
+  const fields = [scalar.fields.value.offset];
+  const id = aliasId(
+    successfulBatch(await client.batch([createEntity(1, "lifecycle-scalar")])),
+    1,
+  );
+  const watch = await client.watchLifecycle(
+    [{ ...target(client, id), fields }],
     (event) => events.push(event),
   );
-  const ids: bigint[] = [];
   try {
-    const created = successfulBatch(
-      await client.batch([
-        createEntity(1, "lifecycle-scalar"),
-        {
-          kind: "insertComponent",
-          entity: { kind: "alias", alias: 1 },
-          component: scalar.id,
-          fields: [field(1)],
-        },
-      ]),
+    const lifetime = watch.baselines[0]!.lifetime;
+    check(
+      lifetime.kind === "component" &&
+        lifetime.entityLive &&
+        lifetime.incarnation === null,
+      "Missing component must have a live owner",
     );
-    const id = aliasId(created, 1);
-    ids.push(id);
+    successfulBatch(await client.batch([insert(client, id)]));
     await barrier(client);
-    const initial = changes(events).filter(
-      (event) =>
-        event.observation.kind !== "asset" && event.observation.entity === id,
-    );
+    const inserted = changes(events)[0]?.observation;
     check(
-      initial.length === 2,
-      "Create/insert must publish exactly their applied transitions",
-    );
-    check(
-      initial[0]!.observation.kind === "entity" &&
-        initial[0]!.observation.change === "created",
-      "Entity creation precedes component insertion",
-    );
-    const inserted = initial[1]!.observation;
-    check(
-      inserted.kind === "component" &&
+      inserted?.kind === "component" &&
         inserted.change === "inserted" &&
         inserted.previousIncarnation === null &&
         inserted.incarnation !== null,
-      "Insertion identifies its fresh incarnation",
+      "Missing insertion identity",
     );
-    const originalIncarnation = inserted.incarnation;
-    const beforeNoop = events.length;
-    successfulBatch(
-      await client.batch([
-        {
-          kind: "setField",
-          entity: { kind: "handle", id },
-          component: scalar.id,
-          field: field(1),
-        },
-        {
-          kind: "setMetadata",
-          entity: { kind: "handle", id },
-          metadata: { symbolicId: "lifecycle-scalar", classes: [] },
-        },
-      ]),
-    );
+    const before = events.length;
+    const write = (value: number) => ({
+      kind: "setField" as const,
+      entity: { kind: "handle" as const, id },
+      component: scalar.id,
+      field: field(value),
+    });
+    successfulBatch(await client.batch([write(1)]));
     await barrier(client);
-    check(
-      events.length === beforeNoop,
-      "Unchanged writes and autonomous frames must publish nothing",
-    );
-
+    check(events.length === before, "Unchanged fields produced records");
     const failed = await client.batch([
-      {
-        kind: "setField",
-        entity: { kind: "handle", id },
-        component: scalar.id,
-        field: field(2),
-      },
-      {
-        kind: "delete",
-        entity: { kind: "handle", id: 0xffff_ffff_ffff_ffffn },
-      },
+      write(2),
+      write(3),
+      { ...write(4), entity: { kind: "handle", id: 0xffff_ffffn } },
     ]);
-    check(
-      !failed.ok && failed.error.operation === 1,
-      "Fixture must retain a write before failed deletion",
-    );
+    check(!failed.ok, "Stale handle accepted");
     await barrier(client);
-    const updated = changes(events).at(-1)!.observation;
+    const latest = events.at(-1);
     check(
-      updated.kind === "component" &&
-        updated.change === "updated" &&
-        updated.incarnation === originalIncarnation,
-      "Partial failure preserves the committed change event",
-    );
-
-    const filtered: LifecycleNotification[] = [];
-    const exact = await client.subscribeLifecycle(
-      { entities: false, assets: false, entity: id, component: scalar.id },
-      (event) => filtered.push(event),
+      events.length === before + 1 &&
+        latest?.kind === "value" &&
+        latest.values?.[0]?.value === 3,
+      "A failed suffix lost the applied prefix or exposed intermediate field writes",
     );
     successfulBatch(
       await client.batch([
-        {
-          kind: "insertComponent",
-          entity: { kind: "handle", id },
-          component: scalar.id,
-          fields: [field(3)],
-        },
-        {
-          kind: "setMetadata",
-          entity: { kind: "handle", id },
-          metadata: { symbolicId: "lifecycle-renamed", classes: ["changed"] },
-        },
+        insert(client, id, 4),
+        { kind: "delete", entity: { kind: "handle", id } },
       ]),
     );
     await barrier(client);
-    const replacement = changes(filtered);
-    check(
-      replacement.length === 1,
-      "Exact component filters omit entity metadata",
+    // Entity retirement is recorded by the delete command. Its component
+    // transitions follow in component order at the same operation boundary.
+    const transitions = changes(events);
+    const [, replacement, deleted, removed] = transitions.map(
+      (event) => event.observation,
     );
-    const replaced = replacement[0]!.observation;
     check(
-      replaced.kind === "component" &&
-        replaced.change === "replaced" &&
-        replaced.previousIncarnation === originalIncarnation &&
-        replaced.incarnation !== originalIncarnation,
-      "Replacement identifies old and new incarnations",
-    );
-    await exact.unsubscribe();
-    successfulBatch(
-      await client.batch([
-        {
-          kind: "removeComponent",
-          entity: { kind: "handle", id },
-          component: scalar.id,
-        },
-      ]),
-    );
-    await barrier(client);
-    check(filtered.length === 1, "Unsubscription releases future observations");
-    const removed = changes(events).at(-1)!.observation;
-    check(
-      removed.kind === "component" &&
+      transitions.length === 4 &&
+        replacement?.kind === "component" &&
+        replacement.change === "replaced" &&
+        replacement.previousIncarnation === inserted.incarnation &&
+        replacement.incarnation !== null &&
+        replacement.incarnation !== inserted.incarnation &&
+        deleted?.kind === "entity" &&
+        deleted.change === "deleted" &&
+        removed?.kind === "component" &&
         removed.change === "removed" &&
+        removed.previousIncarnation === replacement.incarnation &&
         removed.incarnation === null,
-      "Removal withdraws effective incarnation",
+      "Expected insertion, replacement, entity deletion and component removal in order",
     );
-    successfulBatch(
-      await client.batch([{ kind: "delete", entity: { kind: "handle", id } }]),
-    );
-    ids.pop();
-    await barrier(client);
-    check(
-      changes(events).at(-1)!.observation.change === "deleted",
-      "Entity deletion publishes its dead identity",
-    );
-    const sequences = changes(events).map((event) => event.sequence);
-    check(
-      sequences.every(
-        (value, index) => index === 0 || value > sequences[index - 1]!,
-      ),
-      "Observations preserve World mutation order",
-    );
-    check(
-      events.every(
-        (event) => event.session === client.session && event.requestId === 0n,
-      ),
-      "Event delivery is session scoped and uncorrelated",
-    );
-    await subscription.unsubscribe();
-    const beforeRelease = events.length;
-    const final = successfulBatch(
-      await client.batch([createEntity(2, "after-lifecycle-release")]),
-    );
-    ids.push(aliasId(final, 2));
-    await barrier(client);
-    check(
-      events.length === beforeRelease,
-      "Released subscription receives no new entities",
-    );
-    await record("lifecycle.subscriptions", { events, filtered, failed });
-    return {
-      observations: sequences.length,
-      partialFailure: failed.ok === false,
-    };
+    await record("lifecycle.watches", { events, failed });
+    return { observations: events.length };
   } finally {
-    await subscription.unsubscribe();
-    if (ids.length)
-      successfulBatch(
-        await client.batch(
-          ids.map((id) => ({ kind: "delete", entity: { kind: "handle", id } })),
-        ),
-      );
+    await watch.remove();
   }
 }
 
-/** Real acquisition, retirement and reacquisition use the generic lifecycle subscription. */
 export async function assetLifecycleSubscriptions(
   client: SpatialWorldClient,
   record: DriverConnectOptions["record"],
@@ -239,10 +159,9 @@ export async function assetLifecycleSubscriptions(
   const mesh = client.components.MeshInstance;
   check(mesh?.fields.source, "MeshInstance contract required");
   const source = "ipp://mesh/cube?width=1.25&height=1&length=1";
-  const events: LifecycleNotification[] = [];
-  const subscription = await client.subscribeLifecycle(
-    { entities: false, components: false, assets: true },
-    (event) => events.push(event),
+  const events: AssetResourceSnapshot[] = [];
+  const unsubscribe = client.onResourceChange((resource) =>
+    events.push(resource),
   );
   const ids: bigint[] = [];
   const create = async (name: string, source: string) => {
@@ -266,10 +185,6 @@ export async function assetLifecycleSubscriptions(
     ids.push(id);
     return id;
   };
-  const assets = () =>
-    changes(events).flatMap((event) =>
-      event.observation.kind === "asset" ? [event.observation] : [],
-    );
   const awaitAsset = async (
     source: string,
     status: "loaded" | "failed",
@@ -277,87 +192,54 @@ export async function assetLifecycleSubscriptions(
   ) => {
     for (let attempt = 0; attempt < 120; attempt++) {
       await barrier(client);
-      const event = assets()
+      const event = events
         .slice(after)
-        .find(
-          (event) =>
-            event.resource.source === source &&
-            event.resource.status === status,
-        );
-      if (event) return event.resource;
+        .find((event) => event.source === source && event.status === status);
+      if (event) return event;
     }
     throw new Error(`Subscribed resource did not reach ${status}: ${source}`);
   };
   try {
     const first = await create("lifecycle-asset", source);
     const resource = await awaitAsset(source, "loaded");
-    const exactEvents: LifecycleNotification[] = [];
-    const exact = await client.subscribeLifecycle(
-      { entities: false, components: false, assets: true, asset: resource.id },
-      (event) => exactEvents.push(event),
+    successfulBatch(
+      await client.batch([
+        { kind: "delete", entity: { kind: "handle", id: first } },
+      ]),
     );
-    try {
-      successfulBatch(
-        await client.batch([
-          { kind: "delete", entity: { kind: "handle", id: first } },
-        ]),
-      );
-      ids.splice(ids.indexOf(first), 1);
-      await barrier(client);
-      const retirement = changes(exactEvents).flatMap((event) =>
-        event.observation.kind === "asset" ? [event.observation] : [],
-      );
-      await record("lifecycle.asset-retirement", {
-        events,
-        exactEvents,
-        resource,
-      });
-      check(
-        retirement.some(
-          (event) =>
-            event.change === "removed" && event.resource.id === resource.id,
-        ),
-        "Last consumer release publishes resource identity retirement",
-      );
-      const beforeReload = assets().length;
-      await create("lifecycle-reacquired", source);
-      const replacement = await awaitAsset(source, "loaded", beforeReload);
-      check(
-        replacement.id !== resource.id,
-        "Reacquisition after retirement uses a fresh generational identity",
-      );
-      check(
-        changes(exactEvents).length === retirement.length,
-        "An exact resource filter never retargets reused storage",
-      );
-      const failedSource = "ipp://mesh/not-a-recipe";
-      await create("lifecycle-unavailable", failedSource);
-      const failed = await awaitAsset(failedSource, "failed");
-      check(
-        !!failed.error,
-        "Failed acquisition includes its actual provider diagnostic",
-      );
-      check(
-        changes(events).every((event) => event.observation.kind === "asset"),
-        "Asset-only subscription excludes ECS changes",
-      );
-      await record("lifecycle.assets", {
-        events,
-        exactEvents,
-        resource,
-        replacement,
-        failed,
-      });
-      return {
-        resource: resource.id,
-        replacement: replacement.id,
-        observations: events.length,
-      };
-    } finally {
-      await exact.unsubscribe();
-    }
+    ids.splice(ids.indexOf(first), 1);
+    await barrier(client);
+    check(
+      !(await client.inspect()).resources.some((r) => r.id === resource.id),
+      "Released resource remained live",
+    );
+    const beforeReload = events.length;
+    await create("lifecycle-reacquired", source);
+    const replacement = await awaitAsset(source, "loaded", beforeReload);
+    check(
+      replacement.id !== resource.id,
+      "Reacquisition after retirement uses a fresh generational identity",
+    );
+    const failedSource = "ipp://mesh/not-a-recipe";
+    await create("lifecycle-unavailable", failedSource);
+    const failed = await awaitAsset(failedSource, "failed");
+    check(
+      !!failed.error,
+      "Failed acquisition includes its actual provider diagnostic",
+    );
+    await record("lifecycle.assets", {
+      events,
+      resource,
+      replacement,
+      failed,
+    });
+    return {
+      resource: resource.id,
+      replacement: replacement.id,
+      observations: events.length,
+    };
   } finally {
-    await subscription.unsubscribe();
+    unsubscribe();
     if (ids.length)
       successfulBatch(
         await client.batch(
@@ -376,23 +258,24 @@ export async function lifecycleSessionIsolation(
     symbolicId: "lifecycle-session",
   });
   const first = await host.openWorld(world.reference);
-  const oldEvents: LifecycleNotification[] = [];
-  await first.subscribeLifecycle({ assets: false }, (event) =>
+  const entity = aliasId(
+    successfulBatch(await first.batch([createEntity(1, "session")])),
+    1,
+  );
+  const oldEvents: LifecycleWatchEvent[] = [];
+  await first.watchLifecycle([target(first, entity)], (event) =>
     oldEvents.push(event),
   );
   const firstSession = first.session;
   await first.close();
   const next = await host.openWorld(world.reference);
   check(next.session !== firstSession, "Reattachment requires a new session");
-  const fresh: LifecycleNotification[] = [];
-  const subscription = await next.subscribeLifecycle(
-    { assets: false },
-    (event) => fresh.push(event),
+  const fresh: LifecycleWatchEvent[] = [];
+  await next.watchLifecycle([target(next, entity)], (event) =>
+    fresh.push(event),
   );
   try {
-    successfulBatch(
-      await next.batch([createEntity(1, "fresh-session-entity")]),
-    );
+    successfulBatch(await next.batch([insert(next, entity)]));
     await barrier(next);
     check(
       oldEvents.length === 0,
@@ -404,7 +287,7 @@ export async function lifecycleSessionIsolation(
     );
     await next.close();
     const third = await host.openWorld(world.reference);
-    successfulBatch(await third.batch([createEntity(2, "after-client-close")]));
+    successfulBatch(await third.batch([insert(third, entity, 2)]));
     await barrier(third);
     check(
       changes(fresh).length === 1,
@@ -416,7 +299,6 @@ export async function lifecycleSessionIsolation(
       observations: fresh.length,
     };
   } finally {
-    await subscription.unsubscribe();
     await host.destroyWorld(world.reference);
   }
 }
@@ -429,54 +311,44 @@ export async function lifecycleBurst(
   client: SpatialWorldClient,
   record: DriverConnectOptions["record"],
 ) {
-  const events: LifecycleNotification[] = [];
-  const subscription = await client.subscribeLifecycle(
-    { components: false, assets: false },
+  const events: LifecycleWatchEvent[] = [];
+  const ids = successfulBatch(
+    await client.batch(
+      Array.from({ length: 301 }, (_, i) => createEntity(i + 1, "burst-" + i)),
+    ),
+  ).aliases.map((entry) => entry.id);
+  const watch = await client.watchLifecycle(
+    ids.map((id) => target(client, id)),
     (event) => events.push(event),
   );
-  const created = successfulBatch(
-    await client.batch(
-      Array.from({ length: 300 }, (_, alias) =>
-        createEntity(alias, `lifecycle-burst-${alias}`),
-      ),
-    ),
-  );
-  const ids = created.aliases.map((alias) => alias.id);
   try {
+    const remove = (id: bigint) => ({
+      kind: "delete" as const,
+      entity: { kind: "handle" as const, id },
+    });
+    successfulBatch(await client.batch(ids.slice(0, 300).map(remove)));
     await barrier(client);
-    const observed = changes(events);
+    const ordered = changes(events);
     check(
-      observed.length === ids.length &&
-        observed.every(
+      ordered.length === 300 &&
+        ordered.every(
           (event, index) =>
             event.observation.kind === "entity" &&
-            event.observation.change === "created" &&
             event.observation.entity === ids[index] &&
-            (index === 0 || event.sequence > observed[index - 1]!.sequence),
+            (index === 0 || event.sequence > ordered[index - 1]!.sequence),
         ),
-      `A 300-entity burst lost or reordered observations: ${observed.length}`,
+      "Lost or reordered deletion",
     );
-    const later = successfulBatch(
-      await client.batch([createEntity(0, "lifecycle-after-burst")]),
-    );
-    ids.push(aliasId(later, 0));
+    successfulBatch(await client.batch([remove(ids[300]!)]));
     await barrier(client);
     check(
-      changes(events).length === ids.length && !client.closure,
-      "The subscription did not continue after a burst",
+      events.length === 301 && !client.closure,
+      "Tracking stopped after a burst",
     );
-    await subscription.unsubscribe();
-    await record("lifecycle.burst", {
-      events: events.length,
-      entities: ids.length,
-    });
+    await record("lifecycle.burst", { events: events.length });
     return { events: events.length };
   } finally {
-    successfulBatch(
-      await client.batch(
-        ids.map((id) => ({ kind: "delete", entity: { kind: "handle", id } })),
-      ),
-    );
+    await watch.remove();
   }
 }
 
@@ -502,34 +374,33 @@ export async function sharedLifecycleSubscriptions(
     const peer = await peerHost.openWorld(
       await peerHost.resolveWorld("lifecycle-left"),
     );
-    const leftEvents: LifecycleNotification[] = [];
-    const rightEvents: LifecycleNotification[] = [];
-    const peerEvents: LifecycleNotification[] = [];
-    const leftSubscription = await left.subscribeLifecycle(
-      { assets: false },
-      (event) => leftEvents.push(event),
+    const leftEvents: LifecycleWatchEvent[] = [];
+    const rightEvents: LifecycleWatchEvent[] = [];
+    const peerEvents: LifecycleWatchEvent[] = [];
+    const id = aliasId(
+      successfulBatch(await left.batch([createEntity(1, "left-observed")])),
+      1,
     );
-    const rightSubscription = await right.subscribeLifecycle(
-      { assets: false },
+    const rightId = aliasId(
+      successfulBatch(await right.batch([createEntity(1, "right-observed")])),
+      1,
+    );
+    await left.watchLifecycle([target(left, id)], (event) =>
+      leftEvents.push(event),
+    );
+    const rightSubscription = await right.watchLifecycle(
+      [target(right, rightId)],
       (event) => rightEvents.push(event),
     );
-    const peerSubscription = await peer.subscribeLifecycle(
-      { assets: false },
+    const peerSubscription = await peer.watchLifecycle(
+      [target(peer, id)],
       (event) => peerEvents.push(event),
     );
-    check(
-      leftSubscription.id === rightSubscription.id &&
-        leftSubscription.id === peerSubscription.id,
-      "Fixture must collide subscription identities across sessions",
-    );
-    const created = successfulBatch(
-      await left.batch([createEntity(1, "left-observed")]),
-    );
-    const id = aliasId(created, 1);
+    successfulBatch(await left.batch([insert(left, id)]));
     await Promise.all([barrier(left), barrier(right), barrier(peer)]);
     check(
       changes(leftEvents).length === 1 && changes(peerEvents).length === 1,
-      "Subscribers attached to one World observe its committed creation",
+      "Subscribers attached to one World observe its committed insertion",
     );
     check(
       rightEvents.length === 0,
@@ -540,21 +411,12 @@ export async function sharedLifecycleSubscriptions(
       "Shared World sessions observe the same lifecycle sequence",
     );
     check(
-      peerEvents[0]!.session === peer.session &&
-        leftEvents[0]!.session === left.session,
-      "Transport wraps each observation in its own session fence",
+      peerEvents[0]!.member.output !== leftEvents[0]!.member.output,
+      "Sessions shared a watch output",
     );
     await leftHost.close();
-    successfulBatch(
-      await peer.batch([
-        {
-          kind: "setMetadata",
-          entity: { kind: "handle", id },
-          metadata: { symbolicId: "after-peer-disconnect", classes: [] },
-        },
-      ]),
-    );
-    successfulBatch(await right.batch([createEntity(1, "right-observed")]));
+    successfulBatch(await peer.batch([insert(peer, id, 2)]));
+    successfulBatch(await right.batch([insert(right, rightId)]));
     await Promise.all([barrier(right), barrier(peer)]);
     check(
       leftEvents.length === 1,
@@ -569,10 +431,7 @@ export async function sharedLifecycleSubscriptions(
       rightEvents,
       peerEvents,
     });
-    await Promise.all([
-      rightSubscription.unsubscribe(),
-      peerSubscription.unsubscribe(),
-    ]);
+    await Promise.all([rightSubscription.remove(), peerSubscription.remove()]);
     await rightHost.destroyWorld(rightWorld.reference);
     await peerHost.destroyWorld(leftWorld.reference);
     return {

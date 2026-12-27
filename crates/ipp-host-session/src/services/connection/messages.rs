@@ -10,6 +10,41 @@ use super::command_batches::BatchPageArrival;
 use ipp_core::{Command, FieldValue};
 use ipp_protocol::world::{Request, RequestBody, RequestDecodeError};
 
+/// Inspect the World request tag only after ruling out every prefixed lane.
+/// Otherwise bytes in a bulk read identity can look like a batch header.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestLane {
+    Contract,
+    Host,
+    BulkRead,
+    Dataset,
+    AssetSource,
+    #[cfg(feature = "instrumentation")]
+    BulkTest,
+    World,
+}
+
+pub(super) fn request_lane(bytes: &[u8]) -> RequestLane {
+    #[cfg(feature = "instrumentation")]
+    if bytes.starts_with(b"IPDT") {
+        return RequestLane::BulkTest;
+    }
+
+    if bytes.starts_with(ipp_protocol::bulk_read::REQUEST_MAGIC) {
+        RequestLane::BulkRead
+    } else if bytes.starts_with(ipp_protocol::dataset::REQUEST_MAGIC) {
+        RequestLane::Dataset
+    } else if bytes.starts_with(ipp_protocol::asset_source::REQUEST_MAGIC) {
+        RequestLane::AssetSource
+    } else if bytes == ipp_protocol::contract::CONTRACT_REQUEST {
+        RequestLane::Contract
+    } else if bytes.starts_with(ipp_protocol::host::HOST_REQUEST_MAGIC) {
+        RequestLane::Host
+    } else {
+        RequestLane::World
+    }
+}
+
 /// One complete connection message, with a batch page already decoded.
 pub struct HostConnectionMessage(pub(crate) HostConnectionMessageBody);
 
@@ -45,13 +80,9 @@ impl HostConnectionMessage {
     /// interprets them exactly as [`crate::Host::receive_connection`] would; so
     /// does a page that cannot name its batch, whose error fails the connection.
     pub fn decode(bytes: Vec<u8>) -> Self {
-        let page = bytes.len() >= 8
-            && bytes.len() <= ipp_protocol::MAX_MESSAGE_BYTES
-            && !bytes.starts_with(&ipp_protocol::contract::MAGIC)
-            && !bytes.starts_with(ipp_protocol::host::HOST_REQUEST_MAGIC)
-            && !bytes.starts_with(ipp_protocol::asset_source::REQUEST_MAGIC)
-            && !bytes.starts_with(ipp_protocol::dataset::REQUEST_MAGIC)
-            && ipp_protocol::world::is_batch_page(&bytes);
+        let page = bytes.len() <= ipp_protocol::MAX_MESSAGE_BYTES
+            && ipp_protocol::world::is_batch_page(&bytes)
+            && request_lane(&bytes) == RequestLane::World;
         let arrival = page
             .then(|| match decode_world(&bytes, None, &mut Vec::new()) {
                 DecodedWorldRequest::BatchPage(arrival) => Some(arrival),

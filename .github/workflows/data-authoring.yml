@@ -26,7 +26,7 @@ jobs:
           python tools/ipp.py setup python
           python tools/ipp.py setup browser --with-deps
       - name: Validate native, worker and completed driver frames
-        run: python tools/ipp.py regression --only test:datasets:combined-native --only test:datasets:combined-worker --only test:datasets:driver-render --only test:datasets:react-native --only test:datasets:react-worker --software
+        run: python tools/ipp.py regression --only test:datasets:combined-native --only test:datasets:combined-worker --only test:datasets:driver-render --only test:datasets:react-native --only test:datasets:react-worker --only test:plots:ordering-webgpu --software
       - name: Preserve identities, failures and frame artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

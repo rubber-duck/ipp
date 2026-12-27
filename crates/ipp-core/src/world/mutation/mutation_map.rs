@@ -1,87 +1,86 @@
-//! A commit usually touches one component. Keep that entry inline; larger commits
-//! retain the existing ordered B-tree behavior and deterministic callback order.
+//! A commit usually touches one component. Keep that entry inline and
+//! promote to a B-tree for deterministic callback order on larger commits.
 
-use std::{collections::BTreeMap, ops::Index};
+use std::collections::BTreeMap;
 
-pub(in crate::world) struct MutationMap<K, V> {
-    single: Option<(K, V)>,
-    multiple: BTreeMap<K, V>,
+use crate::{ComponentValue, EntityId};
+
+type Key = (EntityId, u16);
+
+pub(in crate::world) struct ComponentChange {
+    /// Retained identity at the start of this commit, before any operation.
+    pub previous: Option<u64>,
+    /// Removed components and sparse numeric edits have no whole candidate.
+    pub candidate: Option<ComponentValue>,
 }
 
-impl<K, V> Default for MutationMap<K, V> {
-    fn default() -> Self {
-        Self {
-            single: None,
-            multiple: BTreeMap::new(),
-        }
-    }
+#[derive(Default)]
+pub(in crate::world) struct ComponentChanges {
+    single: Option<(Key, ComponentChange)>,
+    multiple: BTreeMap<Key, ComponentChange>,
 }
 
-impl<K: Ord, V> MutationMap<K, V> {
-    pub fn get(&self, key: &K) -> Option<&V> {
-        if let Some((k, v)) = &self.single {
-            (k == key).then_some(v)
-        } else {
-            self.multiple.get(key)
+impl ComponentChanges {
+    pub fn get(&self, key: &Key) -> Option<&ComponentChange> {
+        match &self.single {
+            Some((k, change)) => (k == key).then_some(change),
+            None => self.multiple.get(key),
         }
     }
 
-    pub fn contains_key(&self, key: &K) -> bool {
+    pub fn contains_key(&self, key: &Key) -> bool {
         self.get(key).is_some()
     }
 
-    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if let Some((k, v)) = &mut self.single {
-            if *k == key {
-                return Some(std::mem::replace(v, value));
-            }
-            let (k, v) = self.single.take().unwrap();
-            self.multiple.insert(k, v);
+    pub fn candidate(&self, key: &Key) -> Option<&ComponentValue> {
+        self.get(key)?.candidate.as_ref()
+    }
+
+    pub fn candidate_mut(&mut self, key: &Key) -> Option<&mut ComponentValue> {
+        match &mut self.single {
+            Some((k, change)) => (k == key).then_some(change),
+            None => self.multiple.get_mut(key),
+        }?
+        .candidate
+        .as_mut()
+    }
+
+    /// The first touch records the original incarnation. Subsequent touches
+    /// replace or edit only the candidate, including a remove followed by insert.
+    pub fn touch(&mut self, key: Key, previous: Option<u64>) -> &mut ComponentChange {
+        let new = || ComponentChange {
+            previous,
+            candidate: None,
+        };
+        if let Some((old, _)) = &self.single
+            && *old != key
+        {
+            let (old, value) = self.single.take().unwrap();
+            self.multiple.insert(old, value);
         }
         if self.multiple.is_empty() {
-            self.single = Some((key, value));
-            None
+            &mut self.single.get_or_insert_with(|| (key, new())).1
         } else {
-            self.multiple.insert(key, value)
+            self.multiple.entry(key).or_insert_with(new)
         }
     }
 
-    pub fn insert_if_absent(&mut self, key: K, value: V) {
-        if !self.contains_key(&key) {
-            self.insert(key, value);
-        }
-    }
-
-    pub fn remove(&mut self, key: &K) -> Option<V> {
-        if self.single.as_ref().is_some_and(|(k, _)| k == key) {
-            self.single.take().map(|(_, v)| v)
-        } else {
-            self.multiple.remove(key)
-        }
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&Key, &ComponentChange)> {
         self.single
             .iter()
-            .map(|(k, v)| (k, v))
-            .chain(self.multiple.iter())
+            .map(|(key, value)| (key, value))
+            .chain(&self.multiple)
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &K> {
-        self.iter().map(|(k, _)| k)
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Key, &mut ComponentChange)> {
+        self.single
+            .iter_mut()
+            .map(|(key, value)| (&*key, value))
+            .chain(&mut self.multiple)
     }
 
-    pub fn clear(&mut self) {
-        self.single = None;
-        self.multiple.clear();
-    }
-}
-
-impl<K: Ord, V> Index<&K> for MutationMap<K, V> {
-    type Output = V;
-
-    fn index(&self, key: &K) -> &V {
-        self.get(key).expect("present mutation key")
+    pub fn keys(&self) -> impl Iterator<Item = &Key> {
+        self.iter().map(|(key, _)| key)
     }
 }
 
@@ -90,26 +89,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replacement_spill_removal_and_reuse_match_ordered_map() {
-        let mut map = MutationMap::default();
-        let mut expected = BTreeMap::new();
-        for (key, value) in [(8, 1), (8, 2), (3, 3), (12, 4), (3, 5)] {
-            assert_eq!(map.insert(key, value), expected.insert(key, value));
-            assert_eq!(
-                map.iter().collect::<Vec<_>>(),
-                expected.iter().collect::<Vec<_>>()
-            );
+    fn first_incarnation_survives_replacement_spill_and_installation() {
+        let mut changes = ComponentChanges::default();
+        let key = |n| (EntityId::from_bits(n), ComponentValue::SCALAR);
+        for (k, incarnation) in [(8, 1), (8, 2), (3, 3), (12, 4), (3, 5)] {
+            changes.touch(key(k), Some(incarnation)).candidate =
+                Some(ComponentValue::Scalar(crate::components::Scalar {
+                    value: incarnation as f32,
+                }));
+            assert!(changes.candidate_mut(&key(k)).is_some());
         }
-        map.insert_if_absent(8, 90);
-        assert_eq!(map[&8], 2);
-        for key in [8, 99, 3, 12] {
-            assert_eq!(map.remove(&key), expected.remove(&key));
-        }
-        map.insert(2, 20);
-        assert_eq!(map.keys().copied().collect::<Vec<_>>(), [2]);
-        map.clear();
-        assert!(map.iter().next().is_none());
-        map.insert_if_absent(1, 7);
-        assert_eq!(map[&1], 7);
+        let installed: Vec<_> = changes
+            .iter_mut()
+            .map(|(&key, change)| {
+                let Some(ComponentValue::Scalar(value)) = change.candidate.take() else {
+                    panic!("missing candidate");
+                };
+                (key, change.previous.unwrap(), value.value)
+            })
+            .collect();
+        assert_eq!(
+            installed,
+            [(key(3), 3, 5.), (key(8), 1, 2.), (key(12), 4, 4.)]
+        );
+        assert!(changes.candidate(&key(8)).is_none());
+        assert_eq!(changes.get(&key(8)).unwrap().previous, Some(1));
     }
 }

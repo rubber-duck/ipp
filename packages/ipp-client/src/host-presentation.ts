@@ -294,7 +294,7 @@ export class HostPresentation {
   private async completed(
     view: PresentationView,
     options: PresentationFrameOptions,
-    capture: boolean,
+    capture: "NONE" | "DISPLAY" | "PROTECTED",
   ): Promise<{
     frame: PresentedFrame;
     reader: HostWireReader;
@@ -318,7 +318,7 @@ export class HostPresentation {
       : undefined;
     const reader = await this.request(
       "FRAME",
-      capture ? "CAPTURE" : "FRAME",
+      capture === "NONE" ? "FRAME" : "CAPTURE",
       (writer) => {
         writer.raw(viewBytes);
         writer.u8(afterSequence === undefined ? 0 : 1);
@@ -328,7 +328,7 @@ export class HostPresentation {
           writer.u64(publication.host);
           writer.u64(publication.revision);
         }
-        writer.u8(capture ? 1 : 0);
+        writer.u8(this.tag(`PRESENTATION_CAPTURE_${capture}`));
         writer.u32(outputs.length);
         for (const output of outputs) writeOutputReference(writer, output);
       },
@@ -380,7 +380,7 @@ export class HostPresentation {
     const { frame, reader, validate } = await this.completed(
       view,
       options,
-      false,
+      "NONE",
     );
     reader.end();
     validate();
@@ -392,10 +392,27 @@ export class HostPresentation {
     view: PresentationView,
     options: PresentationFrameOptions = {},
   ): Promise<PresentedCapture> {
+    return this.readCapture(view, options, "DISPLAY");
+  }
+
+  /** Black out sensitive, masked, password and one-time-code fields in
+   * the Host before readback leaves it. Refuse unsupported compositions. */
+  async captureProtected(
+    view: PresentationView,
+    options: PresentationFrameOptions = {},
+  ): Promise<PresentedCapture> {
+    return this.readCapture(view, options, "PROTECTED");
+  }
+
+  private async readCapture(
+    view: PresentationView,
+    options: PresentationFrameOptions,
+    mode: "DISPLAY" | "PROTECTED",
+  ): Promise<PresentedCapture> {
     const { frame, reader, validate } = await this.completed(
       view,
       options,
-      true,
+      mode,
     );
     const reference = readBulkReference(reader);
     try {

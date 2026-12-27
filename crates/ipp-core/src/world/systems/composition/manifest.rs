@@ -32,6 +32,8 @@ pub enum WorldOperation {
     Canvas,
     /// GUI declarations and updates.
     Gui,
+    /// Rapier spatial queries and collision observations.
+    Physics,
     /// Particle producers and playback.
     Particles,
 }

@@ -408,7 +408,7 @@ impl CanvasSystem {
                         return paint.clone();
                     }
                     reread += 1;
-                    paint_instance(world, assets, paint.target)
+                    paint_instance(world, assets, paint.target, Some(paint))
                         .expect("a changed paint kept its lifetime")
                 })
                 .collect()

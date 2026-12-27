@@ -34,11 +34,6 @@ pub trait SystemFactory: Send + Sync {
         super::SystemCapabilities::default()
     }
 
-    /// Default reservations owned and interpreted by this system's module.
-    fn capacity_hints(&self) -> crate::WorldSystemCapacityHints {
-        crate::WorldSystemCapacityHints::default()
-    }
-
     /// Construct fresh state, using only resolved predecessors and borrowed services.
     /// On failure, the factory must release any unfinished acquisition of its own.
     fn create(
@@ -109,7 +104,7 @@ pub trait System: Any {
     }
 
     /// Pure declaration from command-owned identities, not current mutable System state.
-    /// Each queued command (including each group member) declares its own immutable
+    /// Each queued command declares its own immutable
     /// foreign World reads. This neither validates lifetimes nor authorizes execution.
     fn command_world_references(
         &self,
@@ -118,9 +113,9 @@ pub trait System: Any {
     ) {
     }
 
-    /// Read-only readiness of a standalone queued command, not a command group.
+    /// Read-only readiness of a queued command.
     ///
-    /// A false result retains a standalone command at the ingress head, without
+    /// A false result retains a command at the ingress head, without
     /// stopping evaluation. Cancellation must make a parked command drainable.
     fn command_ready(&self, _command: &dyn Any) -> bool {
         true
@@ -136,11 +131,6 @@ pub trait System: Any {
         Err(crate::ErrorReason::InvalidValue)
     }
 
-    /// Detach owned observations for later transport encoding.
-    fn drain_events(&mut self, _session: u64) -> Vec<Box<dyn Any>> {
-        Vec::new()
-    }
-
     /// Release only one session's retained state at the session fence.
     fn release_session(&mut self, _session: u64) {}
 
@@ -150,14 +140,6 @@ pub trait System: Any {
         _context: &SystemLifecycleContext<'_>,
         _observation: &crate::systems::lifecycle_publisher::LifecycleObservation,
     ) {
-    }
-
-    /// Reserve storage without changing live state or imposing count ceilings.
-    fn reserve_capacity(
-        &mut self,
-        _hints: &crate::WorldSystemCapacityHints,
-    ) -> Result<(), crate::ErrorReason> {
-        Ok(())
     }
 
     /// Complete fallible service checks before ingress mutates state.
@@ -171,26 +153,15 @@ pub trait System: Any {
     /// Admit owned subsystem input after every fallible frame check succeeds.
     fn accept_ingress(&mut self, _context: &mut SystemUpdateContext<'_, '_>) {}
 
-    /// Start subsystem-local provisional identifiers for one ordered batch.
-    fn begin_batch(&mut self) {}
-
-    /// Attach subsystem-owned batch outcomes after partial effects are committed.
-    fn finish_batch(&mut self, _outcome: &mut crate::BatchOutcome) {}
-
-    /// Describe owned releases without invalidating bindings or staging any values.
-    fn operation_impact(
-        &self,
-        _context: &super::SystemOperationPreparationContext<'_>,
-        _impact: &mut super::OperationImpact,
-    ) -> Result<(), crate::ErrorReason> {
-        Ok(())
+    /// Select the ordered mutation callbacks used by this System at construction.
+    fn operation_hooks(&self) -> &'static [super::OperationHook] {
+        &[]
     }
 
-    /// Reserve effects using the complete pure impact from core and all selected Systems.
+    /// Reserve effects before an operation can invalidate its targets.
     fn operation_effect_demand(
         &self,
         _context: &super::SystemOperationPreparationContext<'_>,
-        _impact: &super::OperationImpact,
         _demand: &mut crate::OperationEffectDemand,
     ) -> Result<(), crate::ErrorReason> {
         Ok(())
@@ -360,8 +331,6 @@ pub enum SystemInitError {
     UnavailableDependency(SystemId),
     /// The initialized predecessor has a different concrete system type.
     DependencyType(SystemId),
-    /// A factory did not provide the compiled built-in implementation for its ID.
-    AuthoringSystemType(SystemId),
     /// Factory-specific construction or service failure.
     Message(String),
 }
@@ -373,9 +342,6 @@ impl fmt::Display for SystemInitError {
                 write!(f, "undeclared or absent system dependency {}", id.0)
             }
             Self::DependencyType(id) => write!(f, "incorrect dependency type for {}", id.0),
-            Self::AuthoringSystemType(id) => {
-                write!(f, "incorrect built-in implementation for {}", id.0)
-            }
             Self::Message(message) => f.write_str(message),
         }
     }

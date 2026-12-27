@@ -7,7 +7,7 @@ import {
   Row,
 } from "../layout.js";
 
-import type { ValueChangeHandler } from "./value-synchronization.js";
+import type { SliderChangeHandler } from "./value-synchronization.js";
 import { useEntityId } from "../../scope/identity.js";
 /**
  * An ordered interval on one rail: the runtime's range slider, whose two
@@ -62,7 +62,7 @@ export interface RangeSliderProps extends SliderCompositeProps {
   /** The initial interval while `value` is omitted; the whole range by default. */
   readonly defaultValue?: RangeValue;
   /** The runtime committed a new interval: one or both values changed. */
-  readonly onChange?: ValueChangeHandler<RangeValue>;
+  readonly onChange?: SliderChangeHandler<RangeValue>;
   /** Along a vertical rail, minimum at the bottom. */
   readonly vertical?: boolean;
   /** A vertical rail's length at the tokens' em; the unsized slider's by default. */
@@ -99,8 +99,10 @@ export function RangeSlider(inputProps: RangeSliderProps) {
   const state = useScalarValue(
     value,
     defaultValue ?? [min, max],
-    onChange && ((values) => onChange([values[0]!, values[1]!])),
+    onChange &&
+      ((values, isLatest) => onChange([values[0]!, values[1]!], isLatest)),
     ref,
+    true,
   );
   const tones = textTones(disabled);
   const text = (number: number) => withUnits(format(number), units);

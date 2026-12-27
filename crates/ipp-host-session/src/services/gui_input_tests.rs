@@ -5,6 +5,12 @@ use ipp_core::{EntityPlacementRef, WorldRef};
 use ipp_protocol::host::gui_input::{GuiPhysicalRequest, GuiPhysicalResponse};
 
 fn ordinary() -> (crate::Host<Platform>, PresentationView, WorldRef) {
+    canvas_with(ComponentValue::GuiButton(GuiButton::default()))
+}
+
+fn canvas_with(
+    control_component: ComponentValue,
+) -> (crate::Host<Platform>, PresentationView, WorldRef) {
     let (mut host, _, _, _) = connected_surface();
     let world = host
         .runtime
@@ -44,10 +50,7 @@ fn ordinary() -> (crate::Host<Platform>, PresentationView, WorldRef) {
                 before: None,
             },
         },
-        Command::insert_value(
-            EntityRef::Alias(2),
-            ComponentValue::GuiButton(GuiButton::default()),
-        ),
+        Command::insert_value(EntityRef::Alias(2), control_component),
         Command::insert_value(
             EntityRef::Alias(2),
             ComponentValue::GuiLayout(GuiLayout {
@@ -286,4 +289,90 @@ fn wheel_terminal_reports_fresh_hit_without_prior_pointer_motion() {
             assert!(hit.path.is_empty());
         }
     }
+}
+
+#[test]
+fn protected_capture_refuses_sensitive_fields_on_a_child_surface() {
+    use ipp_core::WorldAttachment;
+    use ipp_core::components::{FlatSurface, GuiTextInput};
+    use ipp_core::systems::{surface::SurfaceSystem, world_attachment::WorldAttachmentSystem};
+
+    let (mut host, _, child) = canvas_with(ComponentValue::GuiTextInput(GuiTextInput {
+        sensitive: true,
+        ..Default::default()
+    }));
+    let runtime = &mut host.runtime;
+    let (output, viewport, publication) = runtime.root_output(child.id()).unwrap();
+    let mut pixels = vec![255; 100 * 100 * 4];
+    crate::services::protected_capture::protect(
+        runtime,
+        output,
+        publication,
+        viewport,
+        &mut pixels,
+    )
+    .unwrap();
+    assert!(pixels.as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
+    assert!(pixels.as_chunks::<4>().0.contains(&[255; 4]));
+
+    // The local rectangle cannot protect the same field on a projected surface.
+    runtime.clear_root_output(child.id());
+    let mut systems = crate::test_support::TEST_CAMERA_SYSTEMS.to_vec();
+    systems.extend([SurfaceSystem::ID, WorldAttachmentSystem::ID]);
+    let parent = runtime.create_world(Default::default(), &systems).unwrap();
+    let entities = apply(
+        runtime,
+        parent,
+        Batch {
+            id: 1,
+            operations: vec![
+                Command::Create {
+                    alias: 1,
+                    metadata: Default::default(),
+                    adopt: false,
+                },
+                Command::insert_value(
+                    EntityRef::Alias(1),
+                    ComponentValue::Camera(Default::default()),
+                ),
+                Command::Create {
+                    alias: 2,
+                    metadata: Default::default(),
+                    adopt: false,
+                },
+                Command::insert_value(
+                    EntityRef::Alias(2),
+                    ComponentValue::FlatSurface(FlatSurface {
+                        width: 1.0,
+                        height: 1.0,
+                        ..Default::default()
+                    }),
+                ),
+                Command::insert_value(
+                    EntityRef::Alias(2),
+                    ComponentValue::WorldAttachment(WorldAttachment::surface(output)),
+                ),
+            ],
+        },
+    );
+    let camera = runtime
+        .bind_output(
+            runtime.world_ref(parent).unwrap(),
+            entities[0].1,
+            OutputKind::Camera,
+        )
+        .unwrap();
+    runtime.set_root_output(camera, viewport).unwrap();
+    runtime.frame(0.0).unwrap();
+    let (_, _, publication) = runtime.root_output(parent).unwrap();
+    assert!(
+        crate::services::protected_capture::protect(
+            runtime,
+            camera,
+            publication,
+            viewport,
+            &mut pixels
+        )
+        .is_none()
+    );
 }

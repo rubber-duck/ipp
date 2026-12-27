@@ -1,4 +1,7 @@
-import { assertPlotTriangleOrder } from "./plot-glass-order.js";
+import {
+  assertPlotTriangleOrder,
+  exercisePlotOrdering,
+} from "./plot-glass-order.js";
 /** Authored finishes exercise actual Plot/data geometry through either maintained transport. */
 import type { Client, HostClientBase, PickingWorldClient } from "@ipp/client";
 import { check } from "../../harness/page/checks.js";
@@ -181,8 +184,13 @@ export async function exercisePlotGlass(
   font: Uint8Array<ArrayBuffer>,
   capture: PlotCapture,
   record: RecordEvidence,
-  family: "glass-2d" | "glass-3d" | "glass-lifecycle",
+  family: "glass-2d" | "glass-3d" | "glass-lifecycle" | "ordering",
 ) {
+  if (family === "ordering") {
+    const samples = await exercisePlotOrdering(host, contract, font, capture);
+    await record("triangle-order", samples);
+    return samples;
+  }
   const scene = await openPlotGlass(host, contract, font, family);
   const dimension =
     family === "glass-lifecycle" ? undefined : family === "glass-3d" ? 3 : 2;
@@ -436,11 +444,19 @@ export async function exercisePlotGlass(
           `${name}: glass ignored real source edit`,
         );
     }
-    if (dimension === 3)
+    if (dimension === 3) {
+      const index = scene.spatial.charts.findIndex(
+        (chart) => chart.name === "grid-bars",
+      );
       await record(
         "triangle-order",
-        await assertPlotTriangleOrder(scene, capture),
+        await assertPlotTriangleOrder(
+          scene.spatial,
+          scene.roots[index + 1]!,
+          capture,
+        ),
       );
+    }
     await record("glass-responses", response);
     return {
       family,

@@ -301,6 +301,8 @@ fn maintained_scaling_empty_extension_dispatch() {
     impl System for Probe {
         fn update(&mut self, _: &mut crate::systems::SystemUpdateContext<'_, '_>) {}
 
+        operation_hooks!(After);
+
         fn after_operation(
             &mut self,
             _: &mut SystemOperationContext<'_>,

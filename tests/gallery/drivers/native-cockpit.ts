@@ -4,7 +4,7 @@ import { renderDiagnostics } from "@ipp/client/diagnostics";
 import { nativePresentationTransport } from "@ipp/client/testing";
 import { exerciseCockpitSpatial } from "../scenarios/cockpit-spatial.js";
 import { exerciseCockpitCamera } from "../scenarios/cockpit-camera.js";
-import { captureCockpitFraming } from "./native-cockpit-framing.js";
+import { exerciseCockpitFraming } from "../scenarios/cockpit-framing.js";
 import { exerciseCockpitQuality } from "../scenarios/cockpit-quality.js";
 import { setTimeout } from "node:timers/promises";
 import type {
@@ -17,7 +17,7 @@ import {
   defineClient,
   type ClientContext,
 } from "../../../tools/shared-host/client.js";
-import { componentFields, successfulBatch } from "../../fixtures/commands.js";
+import { constrainPanel } from "../support/panel-scroll.js";
 import { NativeGallerySession } from "../../../tools/shared-host/gallery.js";
 import type { RgbaImage } from "../../../tools/shared-host/images.js";
 import { image } from "../../../tools/shared-host/presentation.js";
@@ -90,7 +90,7 @@ function driver(
     const client = panel === "shell" ? state.root : state.panels[panel]!;
     const header = id.startsWith("cockpit-header-");
     const symbol = header ? `cockpit-grip-${panel}` : id;
-    // Native pointer-up can finish before its React callback mounts new tab
+    // Native pointer-up can finish before its React callback mounts new panel
     // content. Observe the resulting layout before targeting the next control.
     let snapshot = await client.inspect();
     const deadline = performance.now() + 15_000;
@@ -133,8 +133,8 @@ function driver(
       x / canvas.extent[0],
       y / canvas.extent[1],
     ).position;
-    const camera = fields(scene, "cockpit-camera", components.Transform!.id);
-    const projection = fields(scene, "cockpit-camera", components.Camera!.id);
+    const camera = fields(scene, "gallery-camera", components.Transform!.id);
+    const projection = fields(scene, "gallery-camera", components.Camera!.id);
     const view = rotate(
       world.map(
         (value, index) => value - Number(camera[["x", "y", "z"][index]!]),
@@ -166,7 +166,7 @@ function driver(
         rootExtent[1],
     ] as const;
   };
-  const contentLayouts = new Map<number, Record<string, number>>();
+  let restoreHeight: (() => Promise<void>) | undefined;
   return {
     async cameraViewport() {
       const shell = await app.inspectApplication();
@@ -190,37 +190,16 @@ function driver(
       ] as const;
     },
     async contentHeight(panel, height) {
-      const client = state.panels[panel]!;
-      const snapshot = await client.inspect();
-      const id = `cockpit-content-${panel}`;
-      const entity = snapshot.entities.find(
-        (value) => value.metadata.symbolicId === id,
-      )!;
-      const current = fields(snapshot, id, components.GuiLayout!.id);
-      if (!contentLayouts.has(panel))
-        contentLayouts.set(
+      if (height === null) {
+        await restoreHeight?.();
+        restoreHeight = undefined;
+      } else {
+        restoreHeight = await constrainPanel(
+          state.panels[panel]!,
           panel,
-          Object.fromEntries(
-            ["height", "max_height", "flex"].map((name) => [
-              name,
-              Number(current[name]),
-            ]),
-          ),
+          height,
         );
-      const values =
-        height === null
-          ? contentLayouts.get(panel)!
-          : { height, max_height: height, flex: 0 };
-      successfulBatch(
-        await client.batch(
-          componentFields(client, "GuiLayout", values).map((field) => ({
-            kind: "setField",
-            entity: { kind: "handle", id: entity.id },
-            component: components.GuiLayout!.id,
-            field,
-          })),
-        ),
-      );
+      }
       await frame();
     },
     async history() {
@@ -250,37 +229,6 @@ function driver(
         result.rows.push(...page.rows);
       }
       return { ...result, nextOffset: null, memory: page.memory };
-    },
-    async text(panel, id, value, submit = false) {
-      await this.press(panel, id);
-      const expected = (await state.panels[panel]!.inspect()).entities.find(
-        (entity) => entity.metadata.symbolicId === id,
-      )!.id;
-      const wait = async (text?: string) => {
-        const deadline = performance.now() + 10000;
-        while (
-          input.nativeText?.fence.target.entity !== expected ||
-          (text !== undefined && input.nativeText.text !== text)
-        ) {
-          assert.ok(
-            performance.now() < deadline,
-            `native text ${id} reaches ${String(text)}`,
-          );
-          await frame();
-        }
-        assert.ok(input.nativeText);
-        return input.nativeText;
-      };
-      const focused = await wait();
-      await input.editText(focused.fence, { kind: "key", key: "selectAll" });
-      assert.ok(input.nativeText);
-      await input.editText(input.nativeText.fence, {
-        kind: "text",
-        text: value,
-      });
-      await wait(value);
-      if (submit) await send({ kind: "key", key: "enter" });
-      await frame();
     },
     async wheel(panel, id, delta, fraction = 0.5, count = 1) {
       await frame();
@@ -754,8 +702,6 @@ export default defineClient<State>({
     }
   },
   async capture(state, context, args) {
-    if (args[0] === "framing")
-      return captureCockpitFraming(state.gallery, context);
     const images: Record<string, RgbaImage> = {};
     const binding = state.gallery.application.sceneCanvas?.view?.binding;
     assert.ok(binding);
@@ -768,7 +714,9 @@ export default defineClient<State>({
         let failure: string | undefined;
         let carouselEvidence: unknown;
         try {
-          if (args[0] === "camera") {
+          if (args[0] === "framing") {
+            carouselEvidence = await exerciseCockpitFraming(subject);
+          } else if (args[0] === "camera") {
             carouselEvidence = await exerciseCockpitCamera(subject);
           } else if (args[0] === "spatial") {
             carouselEvidence = await exerciseCockpitSpatial(subject);
@@ -785,7 +733,6 @@ export default defineClient<State>({
           else if (
             args[0] === "exercise" ||
             args[0] === "carousel" ||
-            args[0] === "exterior" ||
             args[0] === "forms"
           )
             carouselEvidence = await exerciseCockpit(
@@ -829,7 +776,7 @@ export default defineClient<State>({
     await state.diagnosticsHost?.close();
     assert.ok(
       (await context.host.listWorlds()).every((world) => !worlds.has(world.id)),
-      "cockpit releases its shell, scene and all six Canvas Worlds",
+      "cockpit releases its shell, scene and all four Canvas Worlds",
     );
   },
 });

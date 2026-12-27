@@ -14,6 +14,7 @@ pub(super) struct CanvasDevice {
     vertex: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     pub clear: wgpu::RenderPipeline,
+    pub glyphs: wgpu::RenderPipeline,
     pub ordinary: Rc<CanvasProgram>,
     pub masks: Option<crate::path_masks::MaskPipelines>,
 }
@@ -165,6 +166,7 @@ impl CanvasDevice {
         let masks = can_mask
             .then(|| crate::path_masks::MaskPipelines::new(device, &layouts, &layout, &vertex));
         Self {
+            glyphs: crate::paths::glyph_pipeline(device, &layouts[2], &vertex),
             masks,
             empty_owner,
             clear,

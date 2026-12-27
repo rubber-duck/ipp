@@ -2,7 +2,7 @@
 
 use crate::ErrorReason;
 use crate::services::asset_management::{
-    AssetEncoder, AssetLoader, AsyncAssetLoader, IoReader, MAX_JOINTS,
+    AssetEncoder, AssetLoader, AsyncAssetLoader, IoReader, MAX_SKIN_JOINTS,
 };
 
 /// Exact logical mesh identity; variants never mutate a shared active selection.
@@ -126,228 +126,7 @@ impl MeshAsset {
 
     /// Validate the complete encoded payload and decode its present attributes.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        if bytes.len() < 16 || &bytes[..4] != b"IPPM" {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        let vertices = read_u32(bytes, 8);
-        let indices = read_u32(bytes, 12);
-        if vertices == 0
-            || vertices > MAX_MESH_VERTICES
-            || indices == 0
-            || !indices.is_multiple_of(3)
-        {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let index_bytes = indices.checked_mul(2).ok_or(ErrorReason::InvalidAsset)?;
-        let mut mesh = Self {
-            metadata: Default::default(),
-            positions: Vec::new(),
-            joint_indices: None,
-            max_joint_index: None,
-            joint_weights: None,
-            joint_bounds: Vec::new(),
-            bounds: [[0.0; 3]; 2],
-            colors: None,
-            normals: None,
-            indices: Vec::new(),
-            uvs: None,
-            texture_weights: None,
-        };
-        let index_start = match read_u32(bytes, 4) {
-            1 => mesh.decode_interleaved(bytes, vertices, index_bytes, 24)?,
-            2 => mesh.decode_interleaved(bytes, vertices, index_bytes, 32)?,
-            3 => mesh.decode_streams(bytes, vertices, index_bytes)?,
-            _ => return Err(ErrorReason::InvalidAsset),
-        };
-
-        {
-            mesh.bounds = [mesh.positions[0]; 2];
-            for position in &mesh.positions {
-                for (axis, &value) in position.iter().enumerate() {
-                    mesh.bounds[0][axis] = mesh.bounds[0][axis].min(value);
-                    mesh.bounds[1][axis] = mesh.bounds[1][axis].max(value);
-                }
-            }
-        }
-
-        if let (Some(joints), Some(weights)) = (&mesh.joint_indices, &mesh.joint_weights) {
-            mesh.joint_bounds = vec![None; usize::from(mesh.max_joint_index.unwrap()) + 1];
-            for ((position, joints), weights) in mesh.positions.iter().zip(joints).zip(weights) {
-                for (&joint, &weight) in joints.iter().zip(weights) {
-                    if weight > 0.0 {
-                        let bounds =
-                            mesh.joint_bounds[joint as usize].get_or_insert([*position; 2]);
-                        for axis in 0..3 {
-                            bounds[0][axis] = bounds[0][axis].min(position[axis]);
-                            bounds[1][axis] = bounds[1][axis].max(position[axis]);
-                        }
-                    }
-                }
-            }
-        }
-
-        mesh.indices
-            .try_reserve_exact(indices as usize)
-            .map_err(|_| ErrorReason::Capacity)?;
-        for index in bytes[index_start..].as_chunks::<2>().0 {
-            let index = u16::from_le_bytes(*index);
-            if u32::from(index) >= vertices {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            mesh.indices.push(index);
-        }
-
-        // Preserve the legacy rule: at least one triangle has area. Use f64
-        // so finite f32 extremes cannot overflow the degeneracy calculation.
-        let has_area = mesh.indices.as_chunks::<3>().0.iter().any(|t| {
-            let [a, b, c] = t.map(|index| mesh.positions[index as usize]);
-            let u = std::array::from_fn::<_, 3, _>(|i| f64::from(b[i]) - f64::from(a[i]));
-            let v = std::array::from_fn::<_, 3, _>(|i| f64::from(c[i]) - f64::from(a[i]));
-            [
-                u[1] * v[2] - u[2] * v[1],
-                u[2] * v[0] - u[0] * v[2],
-                u[0] * v[1] - u[1] * v[0],
-            ]
-            .iter()
-            .any(|&area| area != 0.0)
-        });
-        if !has_area {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        mesh.metadata = super::mesh_metadata::MeshMetadata::from_mesh(&mesh);
-        Ok(mesh)
-    }
-
-    fn decode_interleaved(
-        &mut self,
-        bytes: &[u8],
-        vertices: u32,
-        index_bytes: u32,
-        stride: u32,
-    ) -> Result<usize, ErrorReason> {
-        let index_start = vertices
-            .checked_mul(stride)
-            .and_then(|n| n.checked_add(16))
-            .ok_or(ErrorReason::InvalidAsset)?;
-        if index_start.checked_add(index_bytes).map(|n| n as usize) != Some(bytes.len()) {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        self.positions = Vec::with_capacity(vertices as usize);
-        let mut colors = Vec::with_capacity(vertices as usize);
-        let mut uvs = (stride == 32).then(|| Vec::with_capacity(vertices as usize));
-        for vertex in bytes[16..index_start as usize].chunks_exact(stride as usize) {
-            self.positions.push(read_floats(&vertex[..12], false)?);
-            colors.push(read_floats(&vertex[12..24], true)?);
-            if let Some(uvs) = &mut uvs {
-                uvs.push(read_floats(&vertex[24..32], false)?);
-            }
-        }
-        self.colors = Some(colors);
-        {
-            self.uvs = uvs;
-        }
-        Ok(index_start as usize)
-    }
-
-    fn decode_streams(
-        &mut self,
-        bytes: &[u8],
-        vertices: u32,
-        index_bytes: u32,
-    ) -> Result<usize, ErrorReason> {
-        if bytes.len() < 20 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let count = read_u32(bytes, 16) as usize;
-        if !(1..=7).contains(&count) || bytes.len() < 20 + count * 8 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        // Validate all descriptors and extents before allocating retained streams.
-        let mut streams = [None; 7];
-        let mut cursor = 20 + count * 8;
-        let mut previous = None;
-        for descriptor in bytes[20..cursor].as_chunks::<8>().0 {
-            let semantic = descriptor[0];
-            let (format, width) = match semantic {
-                0 | 1 | 4 => (1, 12),
-                2 => (2, 8),
-                3 => (3, 1),
-                5 => (4, 4),
-                6 => (5, 16),
-                _ => return Err(ErrorReason::InvalidAsset),
-            };
-            let length = read_u32(descriptor, 4);
-            if previous.is_some_and(|value| value >= semantic)
-                || descriptor[1] != format
-                || descriptor[2..4] != [0, 0]
-                || vertices.checked_mul(width) != Some(length)
-            {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            previous = Some(semantic);
-            let end = cursor
-                .checked_add(length as usize)
-                .ok_or(ErrorReason::InvalidAsset)?;
-            streams[semantic as usize] =
-                Some(bytes.get(cursor..end).ok_or(ErrorReason::InvalidAsset)?);
-            cursor = end;
-        }
-        if streams[0].is_none()
-            || (streams[3].is_some() && streams[2].is_none())
-            || streams[5].is_some() != streams[6].is_some()
-            || cursor.checked_add(index_bytes as usize) != Some(bytes.len())
-        {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        self.positions = decode_floats(streams[0].expect("validated position stream"), false)?;
-        self.colors = streams[1]
-            .map(|bytes| decode_floats(bytes, true))
-            .transpose()?;
-        self.normals = streams[4]
-            .map(|bytes| decode_floats(bytes, false))
-            .transpose()?;
-        if self
-            .normals()
-            .is_some_and(|normals| normals.contains(&[0.0; 3]))
-        {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        {
-            self.uvs = streams[2]
-                .map(|bytes| decode_floats(bytes, false))
-                .transpose()?;
-            self.texture_weights = streams[3].map(<[u8]>::to_vec);
-        }
-        if let (Some(indices), Some(weights)) = (streams[5], streams[6]) {
-            let indices: Vec<_> = indices.as_chunks::<4>().0.to_vec();
-            if indices
-                .iter()
-                .flatten()
-                .any(|&v| v as usize >= crate::MAX_JOINTS)
-            {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            let mut weights = decode_floats::<4>(weights, true)?;
-            for weights in &mut weights {
-                let sum: f64 = weights.iter().map(|&v| f64::from(v)).sum();
-                if sum <= 0.0 {
-                    return Err(ErrorReason::InvalidAsset);
-                }
-                for weight in weights {
-                    *weight = (f64::from(*weight) / sum) as f32;
-                }
-            }
-            self.max_joint_index = indices.iter().flatten().copied().max();
-            self.joint_indices = Some(indices);
-            self.joint_weights = Some(weights);
-        }
-        Ok(cursor)
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 
@@ -358,19 +137,6 @@ fn read_floats<const N: usize>(bytes: &[u8], color: bool) -> Result<[f32; N], Er
         .any(|v| !v.is_finite() || (color && !(0.0..=1.0).contains(v)))
     {
         return Err(ErrorReason::InvalidAsset);
-    }
-    Ok(values)
-}
-
-// Stable Rust cannot express the generic N * 4 as an as_chunks const argument.
-#[allow(clippy::chunks_exact_to_as_chunks)]
-fn decode_floats<const N: usize>(bytes: &[u8], color: bool) -> Result<Vec<[f32; N]>, ErrorReason> {
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(bytes.len() / (N * 4))
-        .map_err(|_| ErrorReason::Capacity)?;
-    for bytes in bytes.chunks_exact(N * 4) {
-        values.push(read_floats(bytes, color)?);
     }
     Ok(values)
 }
@@ -628,7 +394,9 @@ impl MeshAsset {
                                     }
                                     5 => {
                                         let joints: [u8; 4] = record.try_into().unwrap();
-                                        if joints.iter().any(|&joint| joint as usize >= MAX_JOINTS)
+                                        if joints
+                                            .iter()
+                                            .any(|&joint| joint as usize >= MAX_SKIN_JOINTS)
                                         {
                                             return Err(invalid());
                                         }

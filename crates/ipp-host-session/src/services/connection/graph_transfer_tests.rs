@@ -137,7 +137,6 @@ fn upload(host: &mut Host<TestHostServices>, bytes: &[u8], suffix: &str) -> (u64
         HostRequestBody::FinishWorldLoad {
             job,
             symbolic_id: None,
-            capacity_hints: Default::default(),
         },
     )
     else {

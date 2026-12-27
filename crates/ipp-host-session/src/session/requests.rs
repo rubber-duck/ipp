@@ -50,17 +50,6 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                 RequestBody::LifecycleDiagnostics(query) => {
                     WorldSessionReply::LifecycleDiagnostics(query)
                 }
-                RequestBody::LifecycleSubscription(command) => {
-                    match self.world.enqueue_system_command_with_reply(
-                        LifecyclePublisherSystem::ID,
-                        self.session.id,
-                        request.request_id,
-                        command,
-                    ) {
-                        Ok(()) => WorldSessionReply::LifecycleSubscription,
-                        Err(error) => WorldSessionReply::Rejected(error.to_string()),
-                    }
-                }
                 RequestBody::AnimationPlaybackCommand {
                     controller,
                     control,
@@ -210,6 +199,26 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                     self.session.request_origins.remove(&request.request_id);
                     break 'request;
                 }
+                RequestBody::PhysicsAction {
+                    body,
+                    description,
+                } => {
+                    match self.world.enqueue_system_command_with_reply(
+                        ipp_core::systems::physics::PhysicsSystem::ID,
+                        self.session.id,
+                        request.request_id,
+                        ipp_core::systems::physics::PhysicsAction {
+                            request_id: request.request_id,
+                            body,
+                            description,
+                        },
+                    ) {
+                        Ok(()) => WorldSessionReply::PhysicsAction,
+                        Err(error) => WorldSessionReply::Rejected(error.to_string()),
+                    }
+                }
+                RequestBody::PhysicsRead(spec) => WorldSessionReply::PhysicsRead(spec),
+                RequestBody::PhysicsQuery(spec) => WorldSessionReply::PhysicsQuery(spec),
                 RequestBody::GeometryPickQuery(query) => {
                     let manifest = self.world.manifest();
                     let supports_canvas =
@@ -282,7 +291,7 @@ impl<P: HostServices> Host<P> {
                     deferred.insert(id);
                 }
                 Err(error) => {
-                    failures.push((self.connection_for_session(id), error));
+                    failures.push((self.connections.connection_for_session(id), error));
                     failed.insert(id);
                 }
             }

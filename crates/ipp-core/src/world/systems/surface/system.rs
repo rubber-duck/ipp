@@ -1,5 +1,5 @@
 use super::{SurfaceGeometry, provider};
-use crate::systems::{System, SystemFactory, SystemId, SystemInitContext, SystemInitError};
+use crate::systems::{System, SystemId};
 
 /// Owner of the Surface and SurfaceCache component capabilities. Surface
 /// content comes from ordinary entities, such as an attached Canvas World.
@@ -15,36 +15,20 @@ impl SurfaceSystem {
 #[derive(Default)]
 pub struct SurfaceSystemFactory;
 
-impl SystemFactory for SurfaceSystemFactory {
-    fn id(&self) -> SystemId {
-        SurfaceSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    SurfaceSystemFactory for SurfaceSystem {
+        capabilities {
+            components [FLAT_SURFACE, CYLINDER_SURFACE, SPHERE_SURFACE, SURFACE_CACHE];
+            operations [Surface];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::FLAT_SURFACE,
-                crate::ComponentValue::CYLINDER_SURFACE,
-                crate::ComponentValue::SPHERE_SURFACE,
-                crate::ComponentValue::SURFACE_CACHE,
-            ],
-            [crate::systems::WorldOperation::Surface],
-        )
-    }
-
-    fn dependencies(&self) -> &[crate::systems::SystemDependency] {
-        &[]
-    }
-
-    fn create(
-        &self,
-        _context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(SurfaceSystem))
+        create(self, _context) => SurfaceSystem
     }
 }
 
 impl System for SurfaceSystem {
+    operation_hooks!(Before);
+
     fn before_operation(
         &mut self,
         context: &mut crate::systems::SystemOperationContext<'_>,

@@ -1,7 +1,6 @@
 import { DEMO_SKINS, type GallerySkin } from "../../shared/skin-preference.js";
 import { COCKPIT_PANE_COUNT } from "./options.js";
-/** The same task-oriented controls are rendered flat for review and on the bridge. */
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import {
   Button,
   Checkbox,
@@ -11,13 +10,8 @@ import {
   Form,
   FormSection,
   LabelledSlider,
-  NumericStepper,
-  RadioGroup,
   Row,
   SegmentedControl,
-  Separator,
-  Switch,
-  TextLine,
   Toolbar,
   useGuiKit,
 } from "@ipp/react/gui-kit";
@@ -37,233 +31,13 @@ export interface CockpitNavigationSource {
   subscribe(listener: () => void): () => void;
 }
 
-export function ControlScreen({
-  state,
-  update,
-  application,
-  initialTab = "scene",
-  navigation,
-}: {
-  state: CockpitOptions;
-  update: CockpitUpdate;
-  application?: GallerySceneContext["application"];
-  initialTab?: "scene" | "gui" | undefined;
-  navigation?: CockpitNavigationSource | undefined;
-}) {
-  const kit = useGuiKit();
-  const [tab, setTab] = useState<string>(initialTab);
-  return (
-    <Column gap={kit.spacing.section}>
-      <SegmentedControl
-        id="cockpit-control-tab"
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: "scene", label: "Scene controls" },
-          { value: "gui", label: "GUI controls" },
-        ]}
-      />
-      {tab === "scene" ? (
-        <SceneControls state={state} update={update} />
-      ) : (
-        <GuiControls
-          state={state}
-          update={update}
-          application={application}
-          navigation={navigation}
-        />
-      )}
-    </Column>
-  );
-}
-
-function SceneControls({
-  state,
-  update,
-}: {
-  state: CockpitOptions;
-  update: CockpitUpdate;
-}) {
-  const kit = useGuiKit();
-  return (
-    <Column gap={kit.spacing.section}>
-      <Row gap={kit.spacing.section * 1.5} alignItems="start" minHeight={0}>
-        <FormSection
-          flex={1}
-          title="Lighting"
-          description="Set the mood of the cabin."
-        >
-          <LabelledSlider
-            id="cockpit-illumination"
-            label="Cabin illumination"
-            value={state.illumination}
-            min={0}
-            max={1.5}
-            step={0.05}
-            bounds={false}
-            onChange={(illumination) => update({ illumination })}
-          />
-          <Switch
-            id="cockpit-lights-playing"
-            checked={state.lightsPlaying}
-            onCheckedChange={(lightsPlaying) => update({ lightsPlaying })}
-          >
-            Animate lights
-          </Switch>
-          <LabelledSlider
-            id="cockpit-atmosphere"
-            label="Atmosphere"
-            value={state.atmosphere}
-            min={0}
-            max={1.5}
-            step={0.05}
-            bounds={false}
-            onChange={(atmosphere) => update({ atmosphere })}
-          />
-          <Switch
-            id="cockpit-atmosphere-playing"
-            checked={state.atmospherePlaying}
-            onCheckedChange={(atmospherePlaying) =>
-              update({ atmospherePlaying })
-            }
-          >
-            Exterior motion
-          </Switch>
-        </FormSection>
-        <FormSection
-          flex={1}
-          title="Sensors"
-          description="Tune the integrated dashboard instruments."
-        >
-          <LabelledSlider
-            id="cockpit-gain"
-            label="Signal gain"
-            value={state.gain}
-            min={0}
-            max={1}
-            step={0.05}
-            bounds={false}
-            onChange={(gain) => update({ gain })}
-          />
-          <Switch
-            id="cockpit-scan"
-            checked={state.scanning}
-            onCheckedChange={(scanning) => update({ scanning })}
-          >
-            Continuous scan
-          </Switch>
-          <NumericStepper
-            id="cockpit-route-range"
-            label="Scanner range"
-            units="km"
-            value={state.range}
-            min={1.2}
-            max={4}
-            step={0.1}
-            precision={1}
-            onChange={(range) => update({ range })}
-          />
-        </FormSection>
-      </Row>
-      <Row gap={kit.spacing.section * 1.5} alignItems="start" minHeight={0}>
-        <FormSection flex={1} title="Flight mode">
-          <RadioGroup
-            id="cockpit-flight-mode"
-            value={state.flightMode}
-            options={[
-              { value: "cruise", label: "Cruise" },
-              { value: "approach", label: "Station approach" },
-              { value: "survey", label: "Survey orbit" },
-            ]}
-            onChange={(flightMode) => update({ flightMode })}
-          />
-          <Checkbox
-            id="cockpit-autopilot"
-            checked={state.autopilot}
-            onCheckedChange={(autopilot) => update({ autopilot })}
-          >
-            Autopilot engaged
-          </Checkbox>
-        </FormSection>
-        <FormSection
-          flex={1}
-          title="Pulse transmitter"
-          description="Charge the capacitor, then release a pulse."
-        >
-          <LabelledSlider
-            id="cockpit-charge"
-            label="Pulse charge"
-            value={state.charge}
-            min={0}
-            max={1}
-            step={0.1}
-            bounds={false}
-            format={(value) => `${Math.round(value * 100)}%`}
-            onChange={(charge) => update({ charge })}
-          />
-          <Toolbar>
-            <Button
-              id="cockpit-charge-full"
-              label="Charge pulse"
-              variant="secondary"
-              flex={1}
-              disabled={state.charge === 1}
-              onPress={() => update({ charge: 1 })}
-            />
-            <Button
-              id="cockpit-pulse"
-              label="Release pulse"
-              flex={1}
-              disabled={state.charge === 0}
-              onPress={() => update({ pulse: state.pulse + 1, charge: 0 })}
-            />
-          </Toolbar>
-          <TextLine
-            text={`${state.pulse} pulses sent · ${state.scanning ? "scanner active" : "scanner paused"}`}
-            tone="neutral"
-            size="small"
-          />
-        </FormSection>
-      </Row>
-      <Separator />
-      <Toolbar>
-        <TextLine
-          text="Changes apply immediately"
-          size="small"
-          tone="neutral"
-          layout={{ flex: 1 }}
-        />
-        <Button
-          id="cockpit-scene-reset"
-          label="Reset scene"
-          variant="secondary"
-          onPress={() =>
-            update({
-              illumination: 1,
-              lightsPlaying: true,
-              atmosphere: 1,
-              atmospherePlaying: true,
-              gain: 0.64,
-              range: 3.2,
-              scanning: true,
-              charge: 0.7,
-              flightMode: "cruise",
-              autopilot: true,
-            })
-          }
-        />
-      </Toolbar>
-    </Column>
-  );
-}
-
 const noSubscription = () => () => {};
 const defaultSettings = {
   skin: "glass" as const,
   font: DEFAULT_DEMO_FONT,
   renderScale: 1,
 };
-function GuiControls({
+export function ControlScreen({
   state,
   update,
   application,
@@ -380,7 +154,7 @@ function GuiControls({
             />
             <Field
               label="Screen navigation"
-              description="Swipe empty space or scroll to move between screens."
+              description="Drag a header or scroll to switch panels."
             >
               <CarouselNavigation
                 navigation={navigation}
@@ -441,12 +215,6 @@ function GuiControls({
           </Form>
         </Row>
       </FormSection>
-      <Separator />
-      <TextLine
-        text="Controls · System monitor · Terminal"
-        size="small"
-        tone="neutral"
-      />
     </Column>
   );
 }

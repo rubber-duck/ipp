@@ -1,5 +1,21 @@
 use super::*;
 
+// Use the same names as the inherent methods in surface and surface_cache.
+// WebGL and test devices can implement these methods individually.
+macro_rules! forward {
+    ($(
+        $(#[$attr:meta])*
+        fn $name:ident $(<$type:ident: $bound:ident>)?
+            (&mut self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $result:ty)? $default:block
+    )*) => {
+        $(
+            fn $name $(<$type: $bound>)?(&mut self, $($arg: $ty),*) $(-> $result)? {
+                GlesRenderDevice::$name(self, $($arg),*)
+            }
+        )*
+    };
+}
+
 impl RenderDevice for GlesRenderDevice {
     #[cfg(feature = "instrumentation")]
     fn gl_calls_start(&mut self) -> bool {
@@ -263,94 +279,7 @@ impl RenderDevice for GlesRenderDevice {
         self.max_texture_size
     }
 
-    fn create_surface_path(
-        &mut self,
-        texels: &crate::SurfacePathTexels,
-    ) -> Result<Self::SurfacePath, RenderError> {
-        self.create_surface_path(texels)
-    }
-
-    fn update_surface_path(
-        &mut self,
-        path: &mut Self::SurfacePath,
-        texels: &crate::SurfacePathTexels,
-    ) -> Result<bool, RenderError> {
-        self.update_surface_path(path, texels)
-    }
-
-    fn draw_surface_path(
-        &mut self,
-        program: &Self::Program,
-        path: &Self::SurfacePath,
-        bounds: &[f32; 4],
-        descriptor: super::SurfacePathDescriptor,
-        mvp: &[f32; 16],
-        placement: &[f32; 4],
-        clip: &[f32; 4],
-        color: &[f32; 4],
-        fill_rule: u32,
-    ) -> Result<(), RenderError> {
-        self.draw_surface_path(
-            program, path, bounds, descriptor, mvp, placement, clip, color, fill_rule,
-        )
-    }
-
-    fn delete_surface_path(&mut self, path: Self::SurfacePath) {
-        self.delete_surface_path(path);
-    }
-
-    fn create_surface_instances(
-        &mut self,
-        path: &Self::SurfacePath,
-        instances: &[super::SurfacePathInstance],
-    ) -> Result<Self::SurfaceInstances, RenderError> {
-        self.create_surface_instances(path, instances)
-    }
-
-    fn update_surface_instances(
-        &mut self,
-        stream: &mut Self::SurfaceInstances,
-        path: &Self::SurfacePath,
-        instances: &[super::SurfacePathInstance],
-    ) -> Result<(), RenderError> {
-        self.update_surface_instances(stream, path, instances)
-    }
-
-    fn delete_surface_instances(&mut self, stream: Self::SurfaceInstances) {
-        self.delete_surface_instances(stream);
-    }
-
-    fn draw_surface_instances(
-        &mut self,
-        program: &Self::Program,
-        path: &Self::SurfacePath,
-        stream: &Self::SurfaceInstances,
-        mvp: &[f32; 16],
-        clip: &[f32; 4],
-        fill_rule: u32,
-    ) -> Result<(), RenderError> {
-        self.draw_surface_instances(program, path, stream, mvp, clip, fill_rule)
-    }
-
-    fn draw_surface_bitmap(
-        &mut self,
-        program: &Self::Program,
-        texture: &Self::Texture,
-        mvp: &[f32; 16],
-        placement: &[f32; 4],
-        clip: &[f32; 4],
-        color: &[f32; 4],
-    ) -> Result<(), RenderError> {
-        self.draw_surface_bitmap(program, texture, mvp, placement, clip, color)
-    }
-
-    fn set_surface_cache_ownership(
-        &mut self,
-        target: &mut Self::SurfaceCacheTarget,
-        enabled: bool,
-    ) -> Result<(), RenderError> {
-        self.set_surface_cache_ownership(target, enabled)
-    }
+    super::super::render_device::surface_commands!(forward);
 
     fn set_canvas_clip(&mut self, planes: &[[f32; 4]]) {
         let state = &mut self.submission;
@@ -388,88 +317,6 @@ impl RenderDevice for GlesRenderDevice {
         self.surface_cache_dimension_limit()
     }
 
-    fn create_surface_cache_target(
-        &mut self,
-        width: u32,
-        height: u32,
-    ) -> Result<Self::SurfaceCacheTarget, RenderError> {
-        self.create_surface_cache_target(width, height)
-    }
-
-    fn resize_surface_cache_target(
-        &mut self,
-        target: &mut Self::SurfaceCacheTarget,
-        width: u32,
-        height: u32,
-    ) -> Result<(), RenderError> {
-        self.resize_surface_cache_target(target, width, height)
-    }
-
-    fn set_surface_cache_target_active_size(
-        &mut self,
-        target: &mut Self::SurfaceCacheTarget,
-        width: u32,
-        height: u32,
-    ) -> Result<(), RenderError> {
-        self.set_surface_cache_target_active_size(target, width, height)
-    }
-
-    fn begin_surface_cache_target(
-        &mut self,
-        target: &Self::SurfaceCacheTarget,
-    ) -> Result<(), RenderError> {
-        self.begin_surface_cache_target(target)
-    }
-
-    fn begin_surface_cache_region(
-        &mut self,
-        target: &Self::SurfaceCacheTarget,
-        region: Option<[u32; 4]>,
-    ) -> Result<(), RenderError> {
-        self.begin_surface_cache_region(target, region)
-    }
-
-    fn end_surface_cache_target(&mut self) -> Result<(), RenderError> {
-        self.end_surface_cache_target()
-    }
-
-    fn draw_surface_cache(
-        &mut self,
-        program: &Self::Program,
-        target: &Self::SurfaceCacheTarget,
-        mvp: &[f32; 16],
-        size: &[f32; 2],
-        clip: &[f32; 4],
-        opacity: f32,
-    ) -> Result<(), RenderError> {
-        self.draw_surface_cache(program, target, mvp, size, clip, opacity)
-    }
-
-    fn delete_surface_cache_target(&mut self, target: Self::SurfaceCacheTarget) {
-        self.delete_surface_cache_target(target);
-    }
-
-    fn create_gui_batch(
-        &mut self,
-        kind: super::GuiRecordKind,
-        capacity: usize,
-    ) -> Result<Self::GuiBatch, RenderError> {
-        self.create_gui_batch(kind, capacity)
-    }
-
-    fn write_gui_batch<R: super::GuiRecord>(
-        &mut self,
-        batch: &mut Self::GuiBatch,
-        first: usize,
-        records: &[R],
-    ) -> Result<(), RenderError> {
-        self.write_gui_batch(batch, first, records)
-    }
-
-    fn delete_gui_batch(&mut self, batch: Self::GuiBatch) {
-        self.delete_gui_batch(batch);
-    }
-
     fn set_surface_paint(
         &mut self,
         program: &Self::Program,
@@ -479,46 +326,6 @@ impl RenderDevice for GlesRenderDevice {
         let location = self.surface_location(program, c"u_path_paint");
         self.program_vec4(program, location, &lanes);
         self.check_draw()
-    }
-
-    fn set_gui_paint_blocks(
-        &mut self,
-        program: &Self::Program,
-        blocks: &[[f32; 4]],
-    ) -> Result<(), RenderError> {
-        self.set_gui_paint_blocks(program, blocks)
-    }
-
-    fn draw_gui_batch(
-        &mut self,
-        program: &Self::Program,
-        batch: &Self::GuiBatch,
-        atlas: Option<&Self::Texture>,
-        mvp: &[f32; 16],
-        first: usize,
-        count: usize,
-    ) -> Result<(), RenderError> {
-        self.draw_gui_batch(program, batch, atlas, mvp, first, count)
-    }
-
-    fn create_glyph_atlas_page(
-        &mut self,
-        width: u32,
-        height: u32,
-    ) -> Result<Self::GlyphAtlasPage, RenderError> {
-        self.create_glyph_atlas_page(width, height)
-    }
-
-    fn delete_glyph_atlas_page(&mut self, page: Self::GlyphAtlasPage) {
-        self.delete_glyph_atlas_page(page);
-    }
-
-    fn begin_glyph_atlas_page(&mut self, page: &Self::GlyphAtlasPage) -> Result<(), RenderError> {
-        self.begin_glyph_atlas_page(page)
-    }
-
-    fn end_glyph_atlas_page(&mut self) -> Result<(), RenderError> {
-        self.end_glyph_atlas_page()
     }
 
     fn glyph_atlas_texture(page: &Self::GlyphAtlasPage) -> &Self::Texture {
@@ -638,24 +445,6 @@ impl RenderDevice for GlesRenderDevice {
                 texture,
             })
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_surface_image_mesh(
-        &mut self,
-        program: &Self::Program,
-        target: &Self::SurfaceCacheTarget,
-        mesh: &Self::Mesh,
-        mvp: &[f32; 16],
-        size: &[f32; 2],
-        clip: &[f32; 4],
-        opacity: f32,
-        flip_image: bool,
-        indices: &[[u32; 2]],
-    ) -> Result<u32, RenderError> {
-        self.draw_surface_image_mesh(
-            program, target, mesh, mvp, size, clip, opacity, flip_image, indices,
-        )
     }
 
     fn create_mesh(&mut self, asset: &ipp_core::MeshAsset) -> Result<GlesRenderMesh, RenderError> {
@@ -885,14 +674,6 @@ impl RenderDevice for GlesRenderDevice {
         self.check()
     }
 
-    fn begin_camera_target(
-        &mut self,
-        target: &mut Self::SurfaceCacheTarget,
-        clear: &[f32; 4],
-    ) -> Result<(), RenderError> {
-        self.begin_camera_target(target, clear)
-    }
-
     fn clear_depth(&mut self) -> Result<(), RenderError> {
         let previous = self.current_target().depth_mask;
         self.set_depth_mask(true);
@@ -956,7 +737,7 @@ impl RenderDevice for GlesRenderDevice {
         program: &GlesRenderProgram,
         palette: &[[f32; 16]],
     ) -> Result<(), RenderError> {
-        if palette.is_empty() || palette.len() > ipp_core::MAX_JOINTS {
+        if palette.is_empty() || palette.len() > ipp_core::MAX_SKIN_JOINTS {
             return Err(RenderError::RenderDevice("invalid joint palette".into()));
         }
         // Authored custom vertices may intentionally omit standard skinning.

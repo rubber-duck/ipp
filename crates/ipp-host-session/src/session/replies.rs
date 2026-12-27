@@ -12,7 +12,6 @@ fn response_kind(body: &ResponseBody) -> &'static str {
         ResponseBody::Resources {
             ..
         } => "resources",
-        ResponseBody::LifecycleEvents(_) => "lifecycle",
         ResponseBody::RuntimeFailure {
             ..
         } => "runtime-failure",
@@ -64,6 +63,30 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
         for change in report.render_state_changes.iter().cloned() {
             self.queue_response(0, ResponseBody::RenderStateUpdatedEvent(change))?;
         }
+        for page in report
+            .physics_collisions
+            .chunks(ipp_protocol::MAX_PHYSICS_COLLISIONS)
+        {
+            self.queue_response(0, ResponseBody::PhysicsCollisions(page.to_vec()))?;
+        }
+        for page in report
+            .physics_callbacks
+            .chunks(ipp_protocol::MAX_PHYSICS_COLLISIONS)
+        {
+            self.queue_response(0, ResponseBody::PhysicsCallbacks(page.to_vec()))?;
+        }
+        for page in report
+            .physics_forces
+            .chunks(ipp_protocol::MAX_PHYSICS_COLLISIONS)
+        {
+            self.queue_response(0, ResponseBody::PhysicsContactForces(page.to_vec()))?;
+        }
+        for page in report
+            .physics_topology
+            .chunks(ipp_protocol::MAX_PHYSICS_COLLISIONS)
+        {
+            self.queue_response(0, ResponseBody::PhysicsTopology(page.to_vec()))?;
+        }
         if !report.playback_events.is_empty() {
             self.queue_response(
                 0,
@@ -82,6 +105,11 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                 matches!(reply, WorldSessionReply::CompletedCameraNavigate { .. }).then_some(*id)
             })
             .collect();
+        let session_id = self.session.id;
+        let mut edits = report
+            .physics_edits
+            .iter()
+            .filter(|e| e.session == session_id);
         let mut system_outcomes = report
             .system_command_outcomes
             .iter()
@@ -106,15 +134,24 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                     WorldSessionReply::CameraNavigate(_) => {
                         return Err("Camera navigation was not completed".into());
                     }
-                    WorldSessionReply::LifecycleSubscription => {
+                    WorldSessionReply::PhysicsAction => {
                         let outcome = system_outcomes
                             .pop_front()
-                            .ok_or("core did not publish subscription outcome")?;
+                            .ok_or("core did not publish system command outcome")?;
                         if outcome.request_id != request_id {
-                            return Err("subscription outcome correlation".into());
+                            return Err("system command outcome correlation".into());
                         }
                         match outcome.result {
-                            Ok(()) => ResponseBody::LifecycleSubscription,
+                            Ok(()) => {
+                                let change = edits.next().ok_or("missing physics edit result")?;
+                                if change.request != request_id {
+                                    return Err("physics edit result correlation".into());
+                                }
+                                ResponseBody::PhysicsAction {
+                                    revision: change.revision,
+                                    pieces: change.pieces,
+                                }
+                            }
                             Err(reason) => ResponseBody::Error {
                                 code: 1,
                                 message: reason.to_string(),
@@ -170,10 +207,44 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                         ResponseBody::Batch(self.session.receipts.borrow().outcome(outcome)?)
                     }
                     WorldSessionReply::Inspect(query) => {
-                        self.inspection_page(query, request_id, report.tick, report.time)
+                        let (body, size) =
+                            self.inspection_page(query, request_id, report.tick, report.time);
+                        self.queue_reply(request_id, body, report.tick, size)?;
+                        continue;
                     }
                     WorldSessionReply::LifecycleDiagnostics(query) => {
                         self.lifecycle_diagnostics(query)
+                    }
+                    WorldSessionReply::PhysicsRead(spec) => {
+                        use ipp_core::systems::physics::PhysicsSystem;
+                        match self
+                            .world
+                            .system::<PhysicsSystem>(PhysicsSystem::ID)
+                            .ok_or(ipp_core::ErrorReason::UnsupportedAction)
+                            .and_then(|physics| {
+                                physics.read_batch(&spec, ipp_protocol::MAX_FIELD_BYTES)
+                            }) {
+                            Ok(hits) => ResponseBody::PhysicsRead(hits),
+                            Err(reason) => ResponseBody::Error {
+                                code: 1,
+                                message: reason.to_string(),
+                            },
+                        }
+                    }
+                    WorldSessionReply::PhysicsQuery(spec) => {
+                        use ipp_core::systems::physics::PhysicsSystem;
+                        match self
+                            .world
+                            .system::<PhysicsSystem>(PhysicsSystem::ID)
+                            .ok_or(ipp_core::ErrorReason::UnsupportedAction)
+                            .and_then(|physics| physics.query_batch(&spec))
+                        {
+                            Ok(hits) => ResponseBody::PhysicsQuery(hits),
+                            Err(reason) => ResponseBody::Error {
+                                code: 1,
+                                message: reason.to_string(),
+                            },
+                        }
                     }
                     WorldSessionReply::CompletedView(body) => body,
                     WorldSessionReply::GeometryPick(_) | WorldSessionReply::CameraProject(_) => {
@@ -231,26 +302,6 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                 },
             )?;
         }
-        // Every drained observation is charged to the connection's reliable output account;
-        // exhaustion fails this connection rather than dropping observations.
-        for LifecyclePublisherOutput(events) in
-            self.world.drain_system_events::<LifecyclePublisherOutput>(
-                LifecyclePublisherSystem::ID,
-                self.session.id,
-            )
-        {
-            let mut events = events.into_iter().peekable();
-            while events.peek().is_some() {
-                let page = events
-                    .by_ref()
-                    .take(ipp_protocol::MAX_LIFECYCLE_PUBLICATIONS)
-                    .collect();
-                self.queue_response(
-                    0,
-                    ResponseBody::LifecycleEvents(LifecyclePublisherOutput(page)),
-                )?;
-            }
-        }
         self.session.progress = Some(reliable_output::progress::WorldProgress {
             tick: report.tick,
             time: report.time,
@@ -269,8 +320,18 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
     pub(crate) fn queue_response_at(
         &mut self,
         request_id: u64,
+        body: ResponseBody,
+        tick: u64,
+    ) -> Result<(), String> {
+        self.queue_reply(request_id, body, tick, None)
+    }
+
+    fn queue_reply(
+        &mut self,
+        request_id: u64,
         mut body: ResponseBody,
         tick: u64,
+        measured: Option<usize>,
     ) -> Result<(), String> {
         if !self.session.outbox.is_live() {
             return Err("World session output is closed".into());
@@ -306,7 +367,8 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
         if matches!(response.body, ResponseBody::LifecycleDiagnostics(_)) {
             response.tick = 0;
         }
-        let size = ipp_protocol::world::encoded_response_size(&response)
+        let size = measured
+            .map_or_else(|| ipp_protocol::world::encoded_response_size(&response), Ok)
             .or_else(|error| {
                 if request_id == 0 || is_batch {
                     return Err(error);

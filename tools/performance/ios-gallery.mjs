@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { prepareGalleryAssets } from "./ios-gallery-assets.mjs";
+import { galleryReadSources } from "../../dist/tools/shared-host/gallery-assets.js";
 import { decodePng } from "../../dist/tools/shared-host/png.js";
 
 const { values } = parseArgs({
@@ -142,13 +142,8 @@ try {
     options,
   );
   const sdk = await import(pathToFileURL(join(product, "generated.js")).href);
-  const requested = values.cases?.split(",");
-  const { assetRoot, ioRead } = await prepareGalleryAssets(
-    output,
-    url,
-    sdk,
-    requested,
-  );
+  const assetRoot = resolve("target");
+  const ioRead = galleryReadSources(assetRoot);
   const contract = await readFile(join(output, "contract.bin"));
   assert.equal(sdk.SCHEMA_HASH, contract.readBigUInt64LE(8));
   const hash = (data) => createHash("sha256").update(data).digest("hex");

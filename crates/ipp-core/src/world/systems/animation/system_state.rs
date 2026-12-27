@@ -192,8 +192,8 @@ impl AnimationController {
         let selected = self
             .driver_targets
             .get(&key)
-            .into_iter()
-            .flatten()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
             .filter_map(|&index| self.drivers.get(index));
         let transition = self
             .transition

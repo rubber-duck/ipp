@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 
 export const CLIENT_SUPPORT_MODULES = [
+  "physics-types.ts",
   "profiling.ts",
   "client.ts",
   "command-pages.ts",

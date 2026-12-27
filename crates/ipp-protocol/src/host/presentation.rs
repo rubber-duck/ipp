@@ -1,11 +1,6 @@
 //! Exact root configuration, surface selection and immutable completed capture stamps.
 
-use crate::{
-    ProtocolError,
-    codec::{Reader, Writer},
-    contract::wire_manifest::*,
-    references::OutputReference,
-};
+use crate::{contract::wire_manifest::*, references::OutputReference};
 use ipp_core::WorldViewport;
 
 /// Sources fit together with a complete frame/capture reply in one bounded message.
@@ -126,6 +121,17 @@ pub enum PresentationError {
     DrawFailed,
 }
 
+/// Readback requested for this waiter only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationCapture {
+    /// Observe completion without reading pixels.
+    None,
+    /// Return the actual display pixels.
+    Display,
+    /// Black out sensitive GUI fields before creating the bulk read.
+    Protected,
+}
+
 /// Host-owned time and rendering; no request steps evaluation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresentationRequest {
@@ -157,7 +163,7 @@ pub enum PresentationRequest {
         /// Optional exact current source requirement; no replay authority.
         publication: Option<PresentationIdentity>,
         /// Reserve an immutable top-left RGBA8 CPU snapshot.
-        capture: bool,
+        capture: PresentationCapture,
         /// Observe post-admission completed content from these exact outputs.
         after_outputs: Vec<OutputReference>,
     },
@@ -192,297 +198,98 @@ pub enum PresentationResponse {
     Error(PresentationError),
 }
 
-impl Reader<'_> {
-    pub(crate) fn presentation_identity(&mut self) -> Result<PresentationIdentity, ProtocolError> {
-        Ok(PresentationIdentity {
-            host: self.u64()?,
-            serial: self.u64()?,
-        })
-    }
-
-    pub(crate) fn root_binding(&mut self) -> Result<RootBinding, ProtocolError> {
-        Ok(RootBinding {
-            output: self.output_reference()?,
-            viewport: WorldViewport {
-                width: self.u32()?,
-                height: self.u32()?,
-                device_pixel_ratio: self.f64()?,
-            },
-            generation: self.presentation_identity()?,
-        })
-    }
-
-    fn presentation_surface(&mut self) -> Result<PresentationSurface, ProtocolError> {
-        Ok(PresentationSurface {
-            id: self.u64()?,
-            context: self.u64()?,
-            max_width: self.u32()?,
-            max_height: self.u32()?,
-        })
-    }
-
-    pub(crate) fn presentation_view(&mut self) -> Result<PresentationView, ProtocolError> {
-        Ok(PresentationView {
-            surface: self.presentation_surface()?,
-            selection: self.u64()?,
-            binding: self.root_binding()?,
-        })
-    }
-
-    fn presented_frame(&mut self) -> Result<PresentedFrame, ProtocolError> {
-        Ok(PresentedFrame {
-            view: self.presentation_view()?,
-            sequence: self.u64()?,
-            publication: self.presentation_identity()?,
-            draw_calls: self.u32()?,
-            triangles: self.u32()?,
-            failed_draw_calls: self.u32()?,
-            sources: {
-                let count = self.count(MAX_PRESENTATION_SOURCES)?;
-                (0..count)
-                    .map(|_| {
-                        Ok(PresentedSource {
-                            output: self.output_reference()?,
-                            minimum_tick: self.u64()?,
-                            publication: self.presentation_identity()?,
-                            tick: self.u64()?,
-                        })
-                    })
-                    .collect::<Result<_, ProtocolError>>()?
-            },
-        })
-    }
-
-    pub(crate) fn presentation_request(&mut self) -> Result<PresentationRequest, ProtocolError> {
-        Ok(match self.u8()? {
-            PRESENTATION_REQUEST_SURFACE => PresentationRequest::Surface,
-            PRESENTATION_REQUEST_SELECT => PresentationRequest::Select {
-                surface: self.presentation_surface()?,
-                binding: self.root_binding()?,
-            },
-            PRESENTATION_REQUEST_RESIZE => PresentationRequest::Resize {
-                view: self.presentation_view()?,
-                viewport: WorldViewport {
-                    width: self.u32()?,
-                    height: self.u32()?,
-                    device_pixel_ratio: self.f64()?,
-                },
-            },
-            PRESENTATION_REQUEST_CLEAR => PresentationRequest::Clear(self.presentation_view()?),
-            PRESENTATION_REQUEST_FRAME => PresentationRequest::Frame {
-                view: self.presentation_view()?,
-                after_sequence: if self.boolean()? {
-                    Some(self.u64()?)
-                } else {
-                    None
-                },
-                publication: if self.boolean()? {
-                    Some(self.presentation_identity()?)
-                } else {
-                    None
-                },
-                capture: self.boolean()?,
-                after_outputs: {
-                    let count = self.count(MAX_PRESENTATION_SOURCES)?;
-                    (0..count)
-                        .map(|_| self.output_reference())
-                        .collect::<Result<_, _>>()?
-                },
-            },
-            PRESENTATION_REQUEST_CANCEL_FRAME => PresentationRequest::CancelFrame {
-                request: self.u64()?,
-            },
-            tag => return Err(ProtocolError::Unsupported(tag)),
-        })
-    }
-
-    pub(crate) fn presentation_response(&mut self) -> Result<PresentationResponse, ProtocolError> {
-        Ok(match self.u8()? {
-            PRESENTATION_RESPONSE_SURFACE => {
-                PresentationResponse::Surface(self.presentation_surface()?)
-            }
-            PRESENTATION_RESPONSE_VIEW => PresentationResponse::View(self.presentation_view()?),
-            PRESENTATION_RESPONSE_FRAME => PresentationResponse::Frame(self.presented_frame()?),
-            PRESENTATION_RESPONSE_CAPTURE => PresentationResponse::Capture {
-                frame: self.presented_frame()?,
-                read: crate::bulk_read::BulkReadReference {
-                    connection: self.u64()?,
-                    read: self.u64()?,
-                },
-                bytes: self.u64()?,
-            },
-            PRESENTATION_RESPONSE_COMPLETE => PresentationResponse::Complete,
-            PRESENTATION_RESPONSE_ERROR => PresentationResponse::Error(match self.u8()? {
-                PRESENTATION_ERROR_UNSUPPORTED => PresentationError::Unsupported,
-                PRESENTATION_ERROR_UNAVAILABLE => PresentationError::Unavailable,
-                PRESENTATION_ERROR_STALE_VIEW => PresentationError::StaleView,
-                PRESENTATION_ERROR_INVALID_VIEWPORT => PresentationError::InvalidViewport,
-                PRESENTATION_ERROR_OBSOLETE_PUBLICATION => PresentationError::ObsoletePublication,
-                PRESENTATION_ERROR_CAPACITY => PresentationError::Capacity,
-                PRESENTATION_ERROR_TIMEOUT => PresentationError::Timeout,
-                PRESENTATION_ERROR_DRAW_FAILED => PresentationError::DrawFailed,
-                tag => return Err(ProtocolError::Unsupported(tag)),
-            }),
-            tag => return Err(ProtocolError::Unsupported(tag)),
-        })
+wire_record! {
+    pub(crate) viewport: WorldViewport {
+        width: u32, height: u32, device_pixel_ratio: f64,
     }
 }
 
-impl Writer {
-    fn presentation_identity(
-        &mut self,
-        identity: PresentationIdentity,
-    ) -> Result<(), ProtocolError> {
-        self.u64(identity.host)?;
-        self.u64(identity.serial)
-    }
+wire_record! {
+    pub(crate) presentation_identity: PresentationIdentity { host: u64, serial: u64 }
+}
 
-    pub(crate) fn root_binding(&mut self, binding: RootBinding) -> Result<(), ProtocolError> {
-        self.output_reference(binding.output)?;
-        self.u32(binding.viewport.width)?;
-        self.u32(binding.viewport.height)?;
-        self.f64(binding.viewport.device_pixel_ratio)?;
-        self.presentation_identity(binding.generation)
+wire_record! {
+    pub(crate) root_binding: RootBinding {
+        output: output_reference, viewport: viewport, generation: presentation_identity,
     }
+}
 
-    fn presentation_surface(&mut self, surface: PresentationSurface) -> Result<(), ProtocolError> {
-        self.u64(surface.id)?;
-        self.u64(surface.context)?;
-        self.u32(surface.max_width)?;
-        self.u32(surface.max_height)
+wire_record! {
+    presentation_surface: PresentationSurface {
+        id: u64, context: u64, max_width: u32, max_height: u32,
     }
+}
 
-    pub(crate) fn presentation_view(
-        &mut self,
-        view: PresentationView,
-    ) -> Result<(), ProtocolError> {
-        self.presentation_surface(view.surface)?;
-        self.u64(view.selection)?;
-        self.root_binding(view.binding)
+wire_record! {
+    pub(crate) presentation_view: PresentationView {
+        surface: presentation_surface, selection: u64, binding: root_binding,
     }
+}
 
-    fn presented_frame(&mut self, frame: &PresentedFrame) -> Result<(), ProtocolError> {
-        self.presentation_view(frame.view)?;
-        self.u64(frame.sequence)?;
-        self.presentation_identity(frame.publication)?;
-        self.u32(frame.draw_calls)?;
-        self.u32(frame.triangles)?;
-        self.u32(frame.failed_draw_calls)?;
-        self.count(frame.sources.len(), MAX_PRESENTATION_SOURCES)?;
-        for source in &frame.sources {
-            self.output_reference(source.output)?;
-            self.u64(source.minimum_tick)?;
-            self.presentation_identity(source.publication)?;
-            self.u64(source.tick)?;
-        }
-        Ok(())
+wire_record! {
+    presented_source: PresentedSource {
+        output: output_reference, minimum_tick: u64, publication: presentation_identity, tick: u64,
     }
+}
 
-    pub(crate) fn presentation_request(
-        &mut self,
-        request: &PresentationRequest,
-    ) -> Result<(), ProtocolError> {
-        match request {
-            PresentationRequest::Surface => self.u8(PRESENTATION_REQUEST_SURFACE),
-            PresentationRequest::Select {
-                surface,
-                binding,
-            } => {
-                self.u8(PRESENTATION_REQUEST_SELECT)?;
-                self.presentation_surface(*surface)?;
-                self.root_binding(*binding)
-            }
-            PresentationRequest::Resize {
-                view,
-                viewport,
-            } => {
-                self.u8(PRESENTATION_REQUEST_RESIZE)?;
-                self.presentation_view(*view)?;
-                self.u32(viewport.width)?;
-                self.u32(viewport.height)?;
-                self.f64(viewport.device_pixel_ratio)
-            }
-            PresentationRequest::Clear(view) => {
-                self.u8(PRESENTATION_REQUEST_CLEAR)?;
-                self.presentation_view(*view)
-            }
-            PresentationRequest::Frame {
-                view,
-                after_sequence,
-                publication,
-                capture,
-                after_outputs,
-            } => {
-                self.u8(PRESENTATION_REQUEST_FRAME)?;
-                self.presentation_view(*view)?;
-                self.u8(u8::from(after_sequence.is_some()))?;
-                if let Some(sequence) = after_sequence {
-                    self.u64(*sequence)?;
-                }
-                self.u8(u8::from(publication.is_some()))?;
-                if let Some(publication) = publication {
-                    self.presentation_identity(*publication)?;
-                }
-                self.u8(u8::from(*capture))?;
-                self.count(after_outputs.len(), MAX_PRESENTATION_SOURCES)?;
-                for output in after_outputs {
-                    self.output_reference(*output)?;
-                }
-                Ok(())
-            }
-            PresentationRequest::CancelFrame {
-                request,
-            } => {
-                self.u8(PRESENTATION_REQUEST_CANCEL_FRAME)?;
-                self.u64(*request)
-            }
-        }
+wire_record! {
+    presented_frame: PresentedFrame {
+        view: presentation_view,
+        sequence: u64,
+        publication: presentation_identity,
+        draw_calls: u32,
+        triangles: u32,
+        failed_draw_calls: u32,
+        sources: [list presented_source; MAX_PRESENTATION_SOURCES],
     }
+}
 
-    pub(crate) fn presentation_response(
-        &mut self,
-        response: &PresentationResponse,
-    ) -> Result<(), ProtocolError> {
-        match response {
-            PresentationResponse::Surface(surface) => {
-                self.u8(PRESENTATION_RESPONSE_SURFACE)?;
-                self.presentation_surface(*surface)
-            }
-            PresentationResponse::View(view) => {
-                self.u8(PRESENTATION_RESPONSE_VIEW)?;
-                self.presentation_view(*view)
-            }
-            PresentationResponse::Frame(frame) => {
-                self.u8(PRESENTATION_RESPONSE_FRAME)?;
-                self.presented_frame(frame)
-            }
-            PresentationResponse::Capture {
-                frame,
-                read,
-                bytes,
-            } => {
-                self.u8(PRESENTATION_RESPONSE_CAPTURE)?;
-                self.presented_frame(frame)?;
-                self.u64(read.connection)?;
-                self.u64(read.read)?;
-                self.u64(*bytes)
-            }
-            PresentationResponse::Complete => self.u8(PRESENTATION_RESPONSE_COMPLETE),
-            PresentationResponse::Error(error) => {
-                self.u8(PRESENTATION_RESPONSE_ERROR)?;
-                self.u8(match error {
-                    PresentationError::Unsupported => PRESENTATION_ERROR_UNSUPPORTED,
-                    PresentationError::Unavailable => PRESENTATION_ERROR_UNAVAILABLE,
-                    PresentationError::StaleView => PRESENTATION_ERROR_STALE_VIEW,
-                    PresentationError::InvalidViewport => PRESENTATION_ERROR_INVALID_VIEWPORT,
-                    PresentationError::ObsoletePublication => {
-                        PRESENTATION_ERROR_OBSOLETE_PUBLICATION
-                    }
-                    PresentationError::Capacity => PRESENTATION_ERROR_CAPACITY,
-                    PresentationError::Timeout => PRESENTATION_ERROR_TIMEOUT,
-                    PresentationError::DrawFailed => PRESENTATION_ERROR_DRAW_FAILED,
-                })
-            }
-        }
+wire_enum! {
+    presentation_capture: PresentationCapture {
+        PRESENTATION_CAPTURE_NONE => None;
+        PRESENTATION_CAPTURE_DISPLAY => Display;
+        PRESENTATION_CAPTURE_PROTECTED => Protected;
+    }
+    invalid "presentation capture mode";
+}
+
+wire_enum! {
+    pub(crate) presentation_request: PresentationRequest {
+        PRESENTATION_REQUEST_SURFACE => Surface;
+        PRESENTATION_REQUEST_SELECT => Select { surface: presentation_surface, binding: root_binding };
+        PRESENTATION_REQUEST_RESIZE => Resize { view: presentation_view, viewport: viewport };
+        PRESENTATION_REQUEST_CLEAR => Clear(presentation_view);
+        PRESENTATION_REQUEST_FRAME => Frame {
+            view: presentation_view,
+            after_sequence: [option u64],
+            publication: [option presentation_identity],
+            capture: presentation_capture,
+            after_outputs: [list output_reference; MAX_PRESENTATION_SOURCES],
+        };
+        PRESENTATION_REQUEST_CANCEL_FRAME => CancelFrame { request: u64 };
+    }
+}
+
+wire_enum! {
+    pub(crate) presentation_response: PresentationResponse {
+        PRESENTATION_RESPONSE_SURFACE => Surface(presentation_surface);
+        PRESENTATION_RESPONSE_VIEW => View(presentation_view);
+        PRESENTATION_RESPONSE_FRAME => Frame(presented_frame);
+        PRESENTATION_RESPONSE_CAPTURE => Capture { frame: presented_frame, read: bulk_reference, bytes: u64 };
+        PRESENTATION_RESPONSE_COMPLETE => Complete;
+        PRESENTATION_RESPONSE_ERROR => Error(presentation_error);
+    }
+}
+
+wire_enum! {
+    presentation_error: PresentationError {
+        PRESENTATION_ERROR_UNSUPPORTED => Unsupported;
+        PRESENTATION_ERROR_UNAVAILABLE => Unavailable;
+        PRESENTATION_ERROR_STALE_VIEW => StaleView;
+        PRESENTATION_ERROR_INVALID_VIEWPORT => InvalidViewport;
+        PRESENTATION_ERROR_OBSOLETE_PUBLICATION => ObsoletePublication;
+        PRESENTATION_ERROR_CAPACITY => Capacity;
+        PRESENTATION_ERROR_TIMEOUT => Timeout;
+        PRESENTATION_ERROR_DRAW_FAILED => DrawFailed;
     }
 }

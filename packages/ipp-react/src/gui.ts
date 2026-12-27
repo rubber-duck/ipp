@@ -5,6 +5,8 @@ export * from "./gui/controls.js";
 export * from "./gui/scroll.js";
 export { createGuiUnhandledInputGate } from "./gui/platform/scene-input.js";
 export {
+  attachCanvasGuiInput,
+  type CanvasGuiInputOptions,
   DEFAULT_GUI_WHEEL_STEP,
   wheelDeltaToLogical,
 } from "./gui/platform/input.js";

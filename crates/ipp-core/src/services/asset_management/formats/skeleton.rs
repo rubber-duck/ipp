@@ -5,8 +5,6 @@ use crate::{
     services::asset_management::*,
 };
 
-pub use crate::services::asset_management::MAX_JOINTS;
-
 /// Immutable hierarchy and rest-pose resource type.
 pub const SKELETON_TYPE: AssetTypeId = AssetTypeId(3);
 
@@ -36,25 +34,7 @@ impl SkeletonAsset {
 
     /// IPPS v1: magic, version/count u32, then parent u32 + ten TRS f32 per joint.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        let count = header(bytes, b"IPPS", 44)?;
-        let mut joints = Vec::with_capacity(count);
-        for (index, bytes) in bytes[12..].as_chunks::<44>().0.iter().enumerate() {
-            let parent = u32_at(bytes, 0);
-            let parent = if parent == u32::MAX {
-                None
-            } else if (parent as usize) < index {
-                Some(parent as usize)
-            } else {
-                return Err(ErrorReason::InvalidAsset);
-            };
-            joints.push(SkeletonJoint {
-                parent,
-                rest: transform(&bytes[4..])?,
-            });
-        }
-        Ok(Self {
-            joints,
-        })
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 
@@ -72,28 +52,8 @@ impl PoseAsset {
 
     /// IPPP v1: magic, version/count u32, then ten TRS f32 per joint.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        header(bytes, b"IPPP", 40)?;
-        let joints = bytes[12..]
-            .as_chunks::<40>()
-            .0
-            .iter()
-            .map(|v| transform(v))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            joints,
-        })
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
-}
-
-pub(crate) fn header(bytes: &[u8], magic: &[u8; 4], stride: usize) -> Result<usize, ErrorReason> {
-    if bytes.len() < 12 || &bytes[..4] != magic || u32_at(bytes, 4) != 1 {
-        return Err(ErrorReason::InvalidAsset);
-    }
-    let count = u32_at(bytes, 8) as usize;
-    if !(1..=MAX_JOINTS).contains(&count) || bytes.len() != 12 + count * stride {
-        return Err(ErrorReason::InvalidAsset);
-    }
-    Ok(count)
 }
 
 pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> u32 {
@@ -165,11 +125,19 @@ pub(crate) fn encode_transform(bytes: &mut Vec<u8>, joint: &Transform) {
 
 impl AssetEncoder for SkeletonAsset {
     fn encode_asset(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
-        let length = 12 + self.joints.len() * 44;
+        let length = self
+            .joints
+            .len()
+            .checked_mul(44)
+            .and_then(|n| n.checked_add(12))
+            .ok_or("Skeleton output size overflow")?;
         if length > max_bytes {
             return Err("Skeleton output byte budget exhausted".into());
         }
-        let mut bytes = Vec::with_capacity(length);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|error| error.to_string())?;
         bytes.extend_from_slice(b"IPPS");
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&(self.joints.len() as u32).to_le_bytes());
@@ -188,11 +156,19 @@ impl AssetEncoder for SkeletonAsset {
 
 impl AssetEncoder for PoseAsset {
     fn encode_asset(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
-        let length = 12 + self.joints.len() * 40;
+        let length = self
+            .joints
+            .len()
+            .checked_mul(40)
+            .and_then(|n| n.checked_add(12))
+            .ok_or("Pose output size overflow")?;
         if length > max_bytes {
             return Err("Pose output byte budget exhausted".into());
         }
-        let mut bytes = Vec::with_capacity(length);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length)
+            .map_err(|error| error.to_string())?;
         bytes.extend_from_slice(b"IPPP");
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&(self.joints.len() as u32).to_le_bytes());
@@ -211,7 +187,7 @@ pub(crate) async fn read_header(
         return Err("Invalid rig header".into());
     }
     let count = input.u32().await? as usize;
-    if !(1..=MAX_JOINTS).contains(&count) {
+    if count == 0 {
         return Err("Invalid rig joint count".into());
     }
     Ok(count)
@@ -222,7 +198,7 @@ impl SkeletonAsset {
     pub async fn decode_reader(reader: &mut dyn IoReader) -> Result<Self, String> {
         let mut input = decode::AssetReader::new(reader);
         let count = read_header(&mut input, b"IPPS").await?;
-        let mut joints = Vec::with_capacity(count);
+        let mut joints = Vec::new();
         for index in 0..count {
             let record = input.array::<44>().await?;
             let parent = u32_at(&record, 0);
@@ -233,10 +209,13 @@ impl SkeletonAsset {
             } else {
                 return Err("Invalid skeleton parent".into());
             };
-            joints.push(SkeletonJoint {
-                parent,
-                rest: transform(&record[4..]).map_err(|error| error.to_string())?,
-            });
+            decode::push(
+                &mut joints,
+                SkeletonJoint {
+                    parent,
+                    rest: transform(&record[4..]).map_err(|error| error.to_string())?,
+                },
+            )?;
         }
         input.finish().await?;
         Ok(Self {
@@ -250,9 +229,12 @@ impl PoseAsset {
     pub async fn decode_reader(reader: &mut dyn IoReader) -> Result<Self, String> {
         let mut input = decode::AssetReader::new(reader);
         let count = read_header(&mut input, b"IPPP").await?;
-        let mut joints = Vec::with_capacity(count);
+        let mut joints = Vec::new();
         for _ in 0..count {
-            joints.push(transform(&input.array::<40>().await?).map_err(|error| error.to_string())?);
+            decode::push(
+                &mut joints,
+                transform(&input.array::<40>().await?).map_err(|error| error.to_string())?,
+            )?;
         }
         input.finish().await?;
         Ok(Self {

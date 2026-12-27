@@ -4,24 +4,25 @@ use ipp_core::{
     HostRuntime, OutputKind, WorldAttachmentMode, WorldViewport,
     systems::{
         camera::CameraPublication,
-        geometry::{GeometryBounds, GeometryPublication, GeometrySystem, frustum_planes},
-        plot::{PlotPlaneLayout, PlotPlanePlacement, PlotPublication, PlotSystem},
-        render::{
-            RenderPublication, RenderSystem,
-            plot_presentation::{RenderEntity, ScenePlotPlane, plane_facing, view_placement},
-        },
+        geometry::frustum_planes,
+        plot::{PlotPublication, PlotSystem},
+        render::{RenderPublication, RenderSystem, plot_presentation::RenderEntity},
     },
 };
-use ipp_render_scene::screen_damage::CanvasSurfaceView;
+use ipp_render_scene::{
+    camera::{items, plot_material, plot_planes},
+    screen_damage::CanvasSurfaceView,
+    transparency::{Blended, Transparency},
+};
 
 use super::{
     BACKGROUND, DrawResources, IDENTITY, MetalRenderError, MetalRenderService, OutputSource,
     SurfaceView,
     mesh::{MeshBindings, mesh_draw, submit_generated},
-    surface::{prepare_canvas_columns, surface_depth, surface_lights},
+    surface::{prepare_canvas_columns, surface_lights},
 };
 use crate::{
-    assets::{MetalMesh, MetalTexture, asset},
+    assets::MetalTexture,
     canvas::{
         CanvasAssets, CanvasPass, CanvasPlacement, CanvasProjection, CanvasScene, PaintSources,
     },
@@ -31,13 +32,36 @@ use crate::{
     particles,
 };
 
-enum Blended {
-    Mesh(usize),
-    Sprite(usize),
-    Surface,
-}
-
 impl MetalRenderService {
+    fn submit_plot(
+        &mut self,
+        draw: &mut DrawResources<'_>,
+        plot: &ipp_core::systems::plot::PlotPublishedMesh,
+        model: [f32; 16],
+        view: [f32; 16],
+        custom: Option<CustomDraw<'_>>,
+        blended: bool,
+    ) {
+        let clip_from_mesh = ipp_core::math::multiply(view, model);
+        let Some(mesh) = self.generated.plot(
+            &self.device,
+            plot,
+            custom.is_some(),
+            blended.then_some(clip_from_mesh),
+        ) else {
+            draw.summary.fail();
+            return;
+        };
+        submit_generated(
+            draw,
+            mesh,
+            model,
+            clip_from_mesh,
+            plot.geometry.meshes[plot.mesh_index].color,
+            custom,
+        );
+    }
+
     pub(super) fn camera_pass(
         &mut self,
         host: &HostRuntime,
@@ -64,11 +88,6 @@ impl MetalRenderService {
             .prepare_for_extent(extent)
             .map_err(|_| MetalRenderError::InvalidCamera)?;
         let mut surfaces = self.surfaces(host, source)?;
-        surfaces.sort_by(|a, b| {
-            surface_depth(camera.view_projection, b.model)
-                .total_cmp(&surface_depth(camera.view_projection, a.model))
-                .then_with(|| a.entity.cmp(&b.entity))
-        });
         let viewport = target.map_or(draw.viewport, Target::size);
         for surface in &surfaces {
             let selected =
@@ -204,7 +223,8 @@ impl MetalRenderService {
         let sprite_view = particles::SpriteView::new(camera.view_projection, camera_pose);
         let mut sprites = Vec::new();
         let mut blended_meshes = Vec::new();
-        let mut transparency = Vec::new();
+        let mut transparency = Transparency::new(camera.view_projection);
+        let mut blended_plots = Vec::new();
         let frustum = frustum_planes(camera.view_projection);
         let mut plots = Vec::new();
         let mut debug = Vec::new();
@@ -241,36 +261,14 @@ impl MetalRenderService {
                     .filter(|item| state.show_all_debug_geometries || item.is_rendered)
                     .map(|item| (placement, item)),
             );
-            let geometry = visit
-                .publication
-                .chunk(GeometrySystem::ID)
-                .and_then(|chunk| chunk.data::<GeometryPublication>());
-            let local_frustum = frustum.map(|plane| visit.placement.local_plane(&plane));
-            for item in &scene.items {
-                if item.item.particle.is_none()
-                    && item
-                        .custom
-                        .as_ref()
-                        .is_none_or(|material| material.conservative_bounds)
-                    && let Some(geometry) = geometry
-                    && let Ok(index) = geometry
-                        .entities
-                        .binary_search_by_key(&item.item.entity, |entry| entry.entity)
-                    && let Some(shape) = &geometry.entities[index].culling
-                    && !shape.intersects_frustum(&local_frustum)
-                {
+            for (item, entity, culled) in items(&visit, scene, frustum) {
+                if culled {
                     continue;
                 }
-                let entity = RenderEntity {
-                    world: visit.publication.world,
-                    entity: item.item.entity,
-                    incarnation: item.incarnation,
-                };
                 if let Some(particle) = item.item.particle.filter(|particle| particle.sprite) {
                     let texture = if let Some(key) = item.item.texture {
                         let Some(image) =
-                            asset::<MetalTexture>(host, visit.publication.id, key.asset)
-                                .and_then(|t| t.texture.as_ref())
+                            MetalTexture::allocation(host, visit.publication.id, key.asset)
                         else {
                             draw.summary.fail();
                             continue;
@@ -284,17 +282,12 @@ impl MetalRenderService {
                     } else {
                         ipp_core::math::multiply(placement, item.item.model)
                     };
-                    let depth = if particle.additive {
-                        f32::INFINITY
-                    } else {
-                        ipp_core::math::multiply(camera.view_projection, model)[14]
-                    };
-                    transparency.push((
-                        depth,
+                    transparency.push(
+                        model,
                         entity,
-                        Some(particle.id),
+                        Some(particle),
                         Blended::Sprite(sprites.len()),
-                    ));
+                    );
                     sprites.push((
                         texture,
                         particle.additive,
@@ -302,31 +295,19 @@ impl MetalRenderService {
                     ));
                     continue;
                 }
-                let Some((mut bindings, mut material)) = mesh_draw(
+                let Some((mut bindings, mut material, metadata)) = mesh_draw(
                     host,
                     visit.publication.id,
                     camera.view_projection,
                     placement,
-                    &item.item,
-                    item.palette.as_deref(),
+                    item,
                 ) else {
                     draw.summary.fail();
                     continue;
                 };
-                if let Some(custom) = &item.custom
-                    && let Some(mesh) =
-                        asset::<MetalMesh>(host, visit.publication.id, item.item.mesh.asset)
-                    && let Some(custom) = CustomDraw::resolve(
-                        host,
-                        visit.publication.id,
-                        custom,
-                        mesh.metadata.attributes(),
-                    )
-                {
+                if let Some(custom) = &bindings.custom {
                     custom.configure(&mut material);
                     material.surface[3] = f32::from(item.item.normals);
-                    bindings.blend = custom.blend;
-                    bindings.custom = Some(custom);
                 }
                 if lights.over_capacity()
                     && (item.item.pbr.is_some()
@@ -336,10 +317,7 @@ impl MetalRenderService {
                             .is_some_and(|material| material.receives_light))
                 {
                     let model = material.world_from_mesh;
-                    let bounds =
-                        asset::<MetalMesh>(host, visit.publication.id, item.item.mesh.asset)
-                            .map(|mesh| mesh.metadata.bounds());
-                    let ([x, y, z], radius) = light_receiver(model, bounds);
+                    let ([x, y, z], radius) = light_receiver(model, Some(metadata.bounds()));
                     let selected = lights.select(
                         output,
                         entity,
@@ -350,12 +328,12 @@ impl MetalRenderService {
                     bindings.selected_lights = Some(Box::new(selected));
                 }
                 if bindings.blend != Blend::Opaque {
-                    transparency.push((
-                        material.clip_from_mesh[14],
+                    transparency.push(
+                        material.world_from_mesh,
                         entity,
-                        Some(0),
+                        item.item.particle,
                         Blended::Mesh(blended_meshes.len()),
-                    ));
+                    );
                     blended_meshes.push((bindings, material));
                     continue;
                 }
@@ -388,7 +366,7 @@ impl MetalRenderService {
                 draw,
                 mesh,
                 model,
-                camera.view_projection,
+                ipp_core::math::multiply(camera.view_projection, model),
                 [r, g, b, 1.0],
                 None,
             );
@@ -398,68 +376,30 @@ impl MetalRenderService {
             for chart in &plots.charts {
                 for plot in &chart.meshes {
                     let source = &plot.geometry.meshes[plot.mesh_index];
-                    let custom = source
-                        .material
-                        .as_ref()
-                        .zip(plot.render.custom.as_ref())
-                        .and_then(|(streams, material)| {
-                            let attributes = u32::from(!streams.colors.is_empty())
-                                | (u32::from(!streams.uvs.is_empty()) << 1)
-                                | (u32::from(!streams.normals.is_empty()) << 2);
-                            CustomDraw::resolve(host, publication.id, material, attributes)
-                        });
-                    let Some(mesh) = self.generated.plot(&self.device, plot, custom.is_some())
-                    else {
-                        draw.summary.fail();
-                        continue;
-                    };
-                    let color = plot.geometry.meshes[plot.mesh_index].color;
+                    let custom = plot_material(plot, |material, attributes| {
+                        CustomDraw::resolve(host, publication.id, material, attributes)
+                    });
                     let model = ipp_core::math::multiply(*placement, plot.render.item.model);
-                    submit_generated(draw, mesh, model, camera.view_projection, color, custom);
+                    if custom
+                        .as_ref()
+                        .map_or(source.color[3] < 1., |c| c.blend != Blend::Opaque)
+                    {
+                        let entity = RenderEntity {
+                            world: publication.world,
+                            entity: chart.target.entity,
+                            incarnation: chart.target.incarnation,
+                        };
+                        transparency.push(model, entity, None, Blended::Plot(blended_plots.len()));
+                        blended_plots.push(Some((plot, model, custom)));
+                    } else {
+                        self.submit_plot(draw, plot, model, camera.view_projection, custom, false);
+                    }
                 }
             }
         }
 
         if !plots.is_empty() {
-            let mut planes = Vec::new();
-            for (publication, placement, plots) in plots {
-                for chart in &plots.charts {
-                    let chart_model = ipp_core::math::multiply(placement, chart.model);
-                    for plane in chart.planes.iter() {
-                        let model = ipp_core::math::multiply(chart_model, plane.model);
-                        let model =
-                            view_placement::model(model, chart_model, camera_pose, plane.placement)
-                                .and_then(|model| {
-                                    plane_facing::model(model, plane.facing, camera_pose)
-                                })
-                                .map_err(|_| MetalRenderError::InvalidCamera)?;
-                        let paint = match (plane.layout, plane.placement) {
-                            (PlotPlaneLayout::Callout, _) => chart.callout_paint.as_ref(),
-                            (
-                                PlotPlaneLayout::None,
-                                PlotPlanePlacement::Axis {
-                                    ..
-                                },
-                            ) => chart.axis_paint.as_ref(),
-                            _ => None,
-                        };
-                        planes.push(ScenePlotPlane {
-                            entity: RenderEntity {
-                                world: publication.world,
-                                entity: chart.target.entity,
-                                incarnation: chart.target.incarnation,
-                            },
-                            target: chart.target,
-                            publication: publication.id,
-                            model,
-                            chart_model,
-                            paint,
-                            geometry: &chart.geometry,
-                            plane,
-                        });
-                    }
-                }
-            }
+            let planes = plot_planes(&plots, camera_pose)?;
             let frame = self
                 .plot_layouts
                 .entry(output)
@@ -511,33 +451,25 @@ impl MetalRenderService {
             }
         }
 
-        for visit in &surfaces {
-            transparency.push((
-                surface_depth(camera.view_projection, visit.model),
-                visit.entity,
-                None,
-                Blended::Surface,
-            ));
+        for (index, visit) in surfaces.iter().enumerate() {
+            transparency.push(visit.model, visit.entity, None, Blended::Surface(index));
         }
-        // A Surface precedes a mesh at identical depth and identity. Stable sorting
-        // retains publication order for ties within either type of mesh instance.
-        transparency.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
-        });
-        let mut surfaces = surfaces.into_iter();
-        let mut ordered = transparency.into_iter().map(|item| item.3).peekable();
+        let mut ordered = transparency.ordered().peekable();
         while let Some(item) = ordered.next() {
             match item {
-                Blended::Surface => {
-                    let visit = surfaces.next().expect("one ordered entry per Surface");
+                Blended::Plot(index) => {
+                    let (plot, model, custom) = blended_plots[index].take().unwrap();
+                    self.submit_plot(draw, plot, model, camera.view_projection, custom, true);
+                }
+                Blended::Surface(index) => {
+                    let visit = &mut surfaces[index];
                     let selected = if lights.over_capacity()
                         && visit.child.output.kind() == OutputKind::Canvas
                     {
                         Some(surface_lights(
                             &lights,
                             output,
-                            &visit,
+                            visit,
                             &mut self.light_selections,
                         ))
                     } else {

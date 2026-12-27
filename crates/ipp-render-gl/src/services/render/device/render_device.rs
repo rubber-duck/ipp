@@ -15,6 +15,355 @@ pub struct ViewportLimits {
     pub max_height: u32,
 }
 
+// A single set of Surface signatures supplies the public defaults and
+// the statically dispatched forwards to the native implementation.
+macro_rules! surface_commands {
+    ($emit:ident) => {
+        $emit! {
+            /// Upload the textures of a packed path atlas; see [`crate::pack_surface_paths`].
+            fn create_surface_path(
+                &mut self,
+                _texels: &crate::SurfacePathTexels,
+            ) -> Result<Self::SurfacePath, RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface paths unavailable".into(),
+                ))
+            }
+
+            /// Replace a derived path's texels, retaining GPU capacity when it fits.
+            /// Queued draws remain ordered by the device; failed writes invalidate it.
+            fn update_surface_path(
+                &mut self,
+                _path: &mut Self::SurfacePath,
+                _texels: &crate::SurfacePathTexels,
+            ) -> Result<bool, RenderError> {
+                Ok(false)
+            }
+
+            /// Draw one path in painter order with scene depth testing and no depth writes.
+            #[allow(clippy::too_many_arguments)]
+            fn draw_surface_path(
+                &mut self,
+                _program: &Self::Program,
+                _path: &Self::SurfacePath,
+                _bounds: &[f32; 4],
+                _descriptor: SurfacePathDescriptor,
+                _mvp: &[f32; 16],
+                _placement: &[f32; 4],
+                _clip: &[f32; 4],
+                _color: &[f32; 4],
+                _fill_rule: u32,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface paths unavailable".into(),
+                ))
+            }
+
+            /// Release one context-owned path allocation.
+            fn delete_surface_path(&mut self, _path: Self::SurfacePath) {}
+
+            /// Validate `instances` against `path` and upload them as a retained stream.
+            /// `instances` is not empty.
+            fn create_surface_instances(
+                &mut self,
+                _path: &Self::SurfacePath,
+                _instances: &[SurfacePathInstance],
+            ) -> Result<Self::SurfaceInstances, RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface instancing unavailable".into(),
+                ))
+            }
+
+            /// Replace a retained stream's complete contents through storage replacement.
+            ///
+            /// Queued draws keep the previous storage. On failure the contents are unknown
+            /// and callers release the stream.
+            fn update_surface_instances(
+                &mut self,
+                _stream: &mut Self::SurfaceInstances,
+                _path: &Self::SurfacePath,
+                _instances: &[SurfacePathInstance],
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface instancing unavailable".into(),
+                ))
+            }
+
+            /// Release a retained stream, tolerating handles invalidated by context loss.
+            fn delete_surface_instances(&mut self, _stream: Self::SurfaceInstances) {}
+
+            /// Draw every instance of a retained stream against `path` in one submission.
+            fn draw_surface_instances(
+                &mut self,
+                _program: &Self::Program,
+                _path: &Self::SurfacePath,
+                _stream: &Self::SurfaceInstances,
+                _mvp: &[f32; 16],
+                _clip: &[f32; 4],
+                _fill_rule: u32,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface instancing unavailable".into(),
+                ))
+            }
+
+            /// Draw one straight-alpha bitmap quad in painter order.
+            fn draw_surface_bitmap(
+                &mut self,
+                _program: &Self::Program,
+                _texture: &Self::Texture,
+                _mvp: &[f32; 16],
+                _placement: &[f32; 4],
+                _clip: &[f32; 4],
+                _color: &[f32; 4],
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "surface bitmaps unavailable".into(),
+                ))
+            }
+
+            /// Attach or remove derived layer ownership (four bytes per texel).
+            /// Changing this invalidates the target's contents.
+            fn set_surface_cache_ownership(
+                &mut self,
+                _target: &mut Self::SurfaceCacheTarget,
+                _enabled: bool,
+            ) -> Result<(), RenderError> {
+                Ok(())
+            }
+
+            /// Bind a linear-color target with independent depth for a nested Camera.
+            /// Ends through `end_surface_cache_target`, without display conversion.
+            fn begin_camera_target(
+                &mut self,
+                _target: &mut Self::SurfaceCacheTarget,
+                _clear: &[f32; 4],
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Camera targets unavailable".into(),
+                ))
+            }
+
+            /// Allocate a target cleared to transparent black, with linear filtering
+            /// and edge clamping, and validate framebuffer completeness. Dimensions
+            /// are positive and no larger than [`Self::surface_cache_limit`].
+            fn create_surface_cache_target(
+                &mut self,
+                _width: u32,
+                _height: u32,
+            ) -> Result<Self::SurfaceCacheTarget, RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache targets unavailable".into(),
+                ))
+            }
+
+            /// Reallocate the target's storage in place with undefined contents.
+            ///
+            /// On failure the target is unusable and callers delete it.
+            fn resize_surface_cache_target(
+                &mut self,
+                _target: &mut Self::SurfaceCacheTarget,
+                _width: u32,
+                _height: u32,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache targets unavailable".into(),
+                ))
+            }
+
+            /// Select the active raster rectangle within allocated texture capacity.
+            /// This changes no storage. Sampling clamps to active texel centres before
+            /// mapping into capacity, so unused padding never enters linear filtering.
+            fn set_surface_cache_target_active_size(
+                &mut self,
+                _target: &mut Self::SurfaceCacheTarget,
+                _width: u32,
+                _height: u32,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache active size unavailable".into(),
+                ))
+            }
+
+            /// Save the current draw/read targets, viewport and Surface antialiasing
+            /// viewport, bind the target at its active size with scissor, stencil and
+            /// depth writes disabled, and clear it to transparent black.
+            ///
+            /// Surface draws until [`Self::end_surface_cache_target`] use the target's
+            /// dimensions for antialiasing. Glyph atlas population may nest inside: its
+            /// end restores this target rather than the host target.
+            fn begin_surface_cache_target(
+                &mut self,
+                _target: &Self::SurfaceCacheTarget,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache targets unavailable".into(),
+                ))
+            }
+
+            /// Preserve existing pixels outside an integer target rectangle, clear the
+            /// rectangle, and keep its scissor independent of logical Canvas clipping.
+            fn begin_surface_cache_region(
+                &mut self,
+                target: &Self::SurfaceCacheTarget,
+                _region: Option<[u32; 4]>,
+            ) -> Result<(), RenderError> {
+                self.begin_surface_cache_target(target)
+            }
+
+            /// Restore the state saved by [`Self::begin_surface_cache_target`], also
+            /// after failed draws, then check errors so a failed repaint is never kept
+            /// as a complete image. Context loss reports [`RenderError::ContextLost`].
+            fn end_surface_cache_target(&mut self) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache targets unavailable".into(),
+                ))
+            }
+
+            /// Composite a premultiplied image over Surface content `[0, 0, size]` at
+            /// `mvp`, scaled by root-clip coverage and opacity, with premultiplied blending, scene
+            /// depth testing and no depth writes. Callers select double-sided
+            /// rasterization as for direct Surface draws. Canvas cache opacity is already
+            /// baked per primitive and supplies one; Camera images supply their slot opacity.
+            fn draw_surface_cache(
+                &mut self,
+                _program: &Self::Program,
+                _target: &Self::SurfaceCacheTarget,
+                _mvp: &[f32; 16],
+                _size: &[f32; 2],
+                _clip: &[f32; 4],
+                _opacity: f32,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice(
+                    "Surface cache targets unavailable".into(),
+                ))
+            }
+
+            /// Release a target, tolerating invalid handles after context loss.
+            fn delete_surface_cache_target(&mut self, _target: Self::SurfaceCacheTarget) {}
+
+            /// Draw an indexed patch of a retained sampled Surface mesh. Position is
+            /// attribute 0 and normalized top-left content is attribute 2. Images are
+            /// premultiplied, double-sided and depth-tested without depth writes.
+            /// `flip_image` distinguishes Camera target orientation from Canvas images.
+            #[allow(clippy::too_many_arguments)]
+            fn draw_surface_image_mesh(
+                &mut self,
+                _program: &Self::Program,
+                _target: &Self::SurfaceCacheTarget,
+                _mesh: &Self::Mesh,
+                _mvp: &[f32; 16],
+                _size: &[f32; 2],
+                _clip: &[f32; 4],
+                _opacity: f32,
+                _flip_image: bool,
+                _indices: &[[u32; 2]],
+            ) -> Result<u32, RenderError> {
+                Err(RenderError::RenderDevice(
+                    "sampled Surface images unavailable".into(),
+                ))
+            }
+
+            /// Allocate retained GUI storage for `capacity` records of `kind`, all zero.
+            fn create_gui_batch(
+                &mut self,
+                _kind: GuiRecordKind,
+                _capacity: usize,
+            ) -> Result<Self::GuiBatch, RenderError> {
+                Err(RenderError::RenderDevice("gui batches unavailable".into()))
+            }
+
+            /// Write `records` into the storage starting at record `first`. The storage
+            /// was created for records of their kind.
+            ///
+            /// Queued draws keep reading the previous contents; GL may copy or wait to
+            /// provide that. On failure the contents are unknown and callers release the
+            /// storage. GL errors surface here only in exhaustive mode, otherwise at this
+            /// frame's end.
+            fn write_gui_batch<R: GuiRecord>(
+                &mut self,
+                _batch: &mut Self::GuiBatch,
+                _first: usize,
+                _records: &[R],
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice("gui batches unavailable".into()))
+            }
+
+            /// Release one context-owned GUI storage allocation.
+            fn delete_gui_batch(&mut self, _batch: Self::GuiBatch) {}
+
+            /// Draw `count` records from record `first` of retained GUI storage as instanced
+            /// quads of six vertices each, in record order, each clipped by its own
+            /// rectangle. `program` is the canvas program for shape storage and the glyph
+            /// program, sampling `atlas`, for glyph storage.
+            #[allow(clippy::too_many_arguments)]
+            fn draw_gui_batch(
+                &mut self,
+                _program: &Self::Program,
+                _batch: &Self::GuiBatch,
+                _atlas: Option<&Self::Texture>,
+                _mvp: &[f32; 16],
+                _first: usize,
+                _count: usize,
+            ) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice("gui batches unavailable".into()))
+            }
+
+            /// Upload `blocks` into `program`'s `u_paint_blocks` array from its first
+            /// vector: the custom paint parameters of the canvas whose GUI batches it
+            /// draws next. Callers pass at most
+            /// [`CANVAS_PAINT_VECTORS`](crate::CANVAS_PAINT_VECTORS) vectors and only to a
+            /// canvas program with paints.
+            fn set_gui_paint_blocks(
+                &mut self,
+                _program: &Self::Program,
+                blocks: &[[f32; 4]],
+            ) -> Result<(), RenderError> {
+                if blocks.is_empty() {
+                    Ok(())
+                } else {
+                    Err(RenderError::RenderDevice(
+                        "canvas paints unavailable".into(),
+                    ))
+                }
+            }
+
+            /// Allocate a single-channel R8 coverage page texture, cleared to zero, with
+            /// linear filtering and a render target.
+            fn create_glyph_atlas_page(
+                &mut self,
+                _width: u32,
+                _height: u32,
+            ) -> Result<Self::GlyphAtlasPage, RenderError> {
+                Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
+            }
+
+            /// Release an atlas page allocation.
+            fn delete_glyph_atlas_page(&mut self, _page: Self::GlyphAtlasPage) {}
+
+            /// Bind the atlas page framebuffer and viewport.
+            ///
+            /// The first begin saves the host draw target. Further begins before
+            /// [`Self::end_glyph_atlas_page`] switch pages and keep that saved target.
+            fn begin_glyph_atlas_page(&mut self, _page: &Self::GlyphAtlasPage) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
+            }
+
+            /// Restore the host draw target and viewport saved by the first begin.
+            fn end_glyph_atlas_page(&mut self) -> Result<(), RenderError> {
+                Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
+            }
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use surface_commands;
+
+macro_rules! declare {
+    ($($method:item)*) => { $($method)* };
+}
+
 /// The GL operations used by the shared GL renderer, statically dispatched.
 ///
 /// Implementations copy uploads synchronously and retain no borrowed CPU views.
@@ -251,122 +600,12 @@ pub trait RenderDevice: 'static {
         0
     }
 
-    /// Upload the textures of a packed path atlas; see [`crate::pack_surface_paths`].
-    fn create_surface_path(
-        &mut self,
-        _texels: &super::super::assets::paths::SurfacePathTexels,
-    ) -> Result<Self::SurfacePath, RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface paths unavailable".into(),
-        ))
-    }
-
-    /// Replace a derived path's texels, retaining GPU capacity when it fits.
-    /// Queued draws remain ordered by the device; failed writes invalidate it.
-    fn update_surface_path(
-        &mut self,
-        _path: &mut Self::SurfacePath,
-        _texels: &crate::SurfacePathTexels,
-    ) -> Result<bool, RenderError> {
-        Ok(false)
-    }
-
-    /// Draw one path in painter order with scene depth testing and no depth writes.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_surface_path(
-        &mut self,
-        _program: &Self::Program,
-        _path: &Self::SurfacePath,
-        _bounds: &[f32; 4],
-        _descriptor: SurfacePathDescriptor,
-        _mvp: &[f32; 16],
-        _placement: &[f32; 4],
-        _clip: &[f32; 4],
-        _color: &[f32; 4],
-        _fill_rule: u32,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface paths unavailable".into(),
-        ))
-    }
-
-    /// Release one context-owned path allocation.
-    fn delete_surface_path(&mut self, _path: Self::SurfacePath) {}
-
-    /// Validate `instances` against `path` and upload them as a retained stream.
-    /// `instances` is not empty.
-    fn create_surface_instances(
-        &mut self,
-        _path: &Self::SurfacePath,
-        _instances: &[SurfacePathInstance],
-    ) -> Result<Self::SurfaceInstances, RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface instancing unavailable".into(),
-        ))
-    }
-
-    /// Replace a retained stream's complete contents through storage replacement.
-    ///
-    /// Queued draws keep the previous storage. On failure the contents are unknown
-    /// and callers release the stream.
-    fn update_surface_instances(
-        &mut self,
-        _stream: &mut Self::SurfaceInstances,
-        _path: &Self::SurfacePath,
-        _instances: &[SurfacePathInstance],
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface instancing unavailable".into(),
-        ))
-    }
-
-    /// Release a retained stream, tolerating handles invalidated by context loss.
-    fn delete_surface_instances(&mut self, _stream: Self::SurfaceInstances) {}
-
-    /// Draw every instance of a retained stream against `path` in one submission.
-    fn draw_surface_instances(
-        &mut self,
-        _program: &Self::Program,
-        _path: &Self::SurfacePath,
-        _stream: &Self::SurfaceInstances,
-        _mvp: &[f32; 16],
-        _clip: &[f32; 4],
-        _fill_rule: u32,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface instancing unavailable".into(),
-        ))
-    }
-
-    /// Draw one straight-alpha bitmap quad in painter order.
-    fn draw_surface_bitmap(
-        &mut self,
-        _program: &Self::Program,
-        _texture: &Self::Texture,
-        _mvp: &[f32; 16],
-        _placement: &[f32; 4],
-        _clip: &[f32; 4],
-        _color: &[f32; 4],
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "surface bitmaps unavailable".into(),
-        ))
-    }
+    surface_commands!(declare);
 
     /// Largest Surface cache target dimension this context supports; zero
     /// makes every opted-in Surface present directly.
     fn surface_cache_limit(&self) -> u32 {
         0
-    }
-
-    /// Attach or remove derived layer ownership (four bytes per texel).
-    /// Changing this invalidates the target's contents.
-    fn set_surface_cache_ownership(
-        &mut self,
-        _target: &mut Self::SurfaceCacheTarget,
-        _enabled: bool,
-    ) -> Result<(), RenderError> {
-        Ok(())
     }
 
     /// Zero means no layer; positive IDs encode the compact Canvas layer + 1.
@@ -379,183 +618,6 @@ pub trait RenderDevice: 'static {
         Ok(())
     }
 
-    /// Bind a linear-color target with independent depth for a nested Camera.
-    /// Ends through `end_surface_cache_target`, without display conversion.
-    fn begin_camera_target(
-        &mut self,
-        _target: &mut Self::SurfaceCacheTarget,
-        _clear: &[f32; 4],
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Camera targets unavailable".into(),
-        ))
-    }
-
-    /// Allocate a target cleared to transparent black, with linear filtering
-    /// and edge clamping, and validate framebuffer completeness. Dimensions
-    /// are positive and no larger than [`Self::surface_cache_limit`].
-    fn create_surface_cache_target(
-        &mut self,
-        _width: u32,
-        _height: u32,
-    ) -> Result<Self::SurfaceCacheTarget, RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache targets unavailable".into(),
-        ))
-    }
-
-    /// Reallocate the target's storage in place with undefined contents.
-    ///
-    /// On failure the target is unusable and callers delete it.
-    fn resize_surface_cache_target(
-        &mut self,
-        _target: &mut Self::SurfaceCacheTarget,
-        _width: u32,
-        _height: u32,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache targets unavailable".into(),
-        ))
-    }
-
-    /// Select the active raster rectangle within allocated texture capacity.
-    /// This changes no storage. Sampling clamps to active texel centres before
-    /// mapping into capacity, so unused padding never enters linear filtering.
-    fn set_surface_cache_target_active_size(
-        &mut self,
-        _target: &mut Self::SurfaceCacheTarget,
-        _width: u32,
-        _height: u32,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache active size unavailable".into(),
-        ))
-    }
-
-    /// Save the current draw/read targets, viewport and Surface antialiasing
-    /// viewport, bind the target at its active size with scissor, stencil and
-    /// depth writes disabled, and clear it to transparent black.
-    ///
-    /// Surface draws until [`Self::end_surface_cache_target`] use the target's
-    /// dimensions for antialiasing. Glyph atlas population may nest inside: its
-    /// end restores this target rather than the host target.
-    fn begin_surface_cache_target(
-        &mut self,
-        _target: &Self::SurfaceCacheTarget,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache targets unavailable".into(),
-        ))
-    }
-
-    /// Preserve existing pixels outside an integer target rectangle, clear the
-    /// rectangle, and keep its scissor independent of logical Canvas clipping.
-    fn begin_surface_cache_region(
-        &mut self,
-        target: &Self::SurfaceCacheTarget,
-        _region: Option<[u32; 4]>,
-    ) -> Result<(), RenderError> {
-        self.begin_surface_cache_target(target)
-    }
-
-    /// Restore the state saved by [`Self::begin_surface_cache_target`], also
-    /// after failed draws, then check errors so a failed repaint is never kept
-    /// as a complete image. Context loss reports [`RenderError::ContextLost`].
-    fn end_surface_cache_target(&mut self) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache targets unavailable".into(),
-        ))
-    }
-
-    /// Composite a premultiplied image over Surface content `[0, 0, size]` at
-    /// `mvp`, scaled by root-clip coverage and opacity, with premultiplied blending, scene
-    /// depth testing and no depth writes. Callers select double-sided
-    /// rasterization as for direct Surface draws. Canvas cache opacity is already
-    /// baked per primitive and supplies one; Camera images supply their slot opacity.
-    fn draw_surface_cache(
-        &mut self,
-        _program: &Self::Program,
-        _target: &Self::SurfaceCacheTarget,
-        _mvp: &[f32; 16],
-        _size: &[f32; 2],
-        _clip: &[f32; 4],
-        _opacity: f32,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice(
-            "Surface cache targets unavailable".into(),
-        ))
-    }
-
-    /// Release a target, tolerating invalid handles after context loss.
-    fn delete_surface_cache_target(&mut self, _target: Self::SurfaceCacheTarget) {}
-
-    /// Draw an indexed patch of a retained sampled Surface mesh. Position is
-    /// attribute 0 and normalized top-left content is attribute 2. Images are
-    /// premultiplied, double-sided and depth-tested without depth writes.
-    /// `flip_image` distinguishes Camera target orientation from Canvas images.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_surface_image_mesh(
-        &mut self,
-        _program: &Self::Program,
-        _target: &Self::SurfaceCacheTarget,
-        _mesh: &Self::Mesh,
-        _mvp: &[f32; 16],
-        _size: &[f32; 2],
-        _clip: &[f32; 4],
-        _opacity: f32,
-        _flip_image: bool,
-        _indices: &[[u32; 2]],
-    ) -> Result<u32, RenderError> {
-        Err(RenderError::RenderDevice(
-            "sampled Surface images unavailable".into(),
-        ))
-    }
-
-    /// Allocate retained GUI storage for `capacity` records of `kind`, all zero.
-    fn create_gui_batch(
-        &mut self,
-        _kind: GuiRecordKind,
-        _capacity: usize,
-    ) -> Result<Self::GuiBatch, RenderError> {
-        Err(RenderError::RenderDevice("gui batches unavailable".into()))
-    }
-
-    /// Write `records` into the storage starting at record `first`. The storage
-    /// was created for records of their kind.
-    ///
-    /// Queued draws keep reading the previous contents; GL may copy or wait to
-    /// provide that. On failure the contents are unknown and callers release the
-    /// storage. GL errors surface here only in exhaustive mode, otherwise at this
-    /// frame's end.
-    fn write_gui_batch<R: GuiRecord>(
-        &mut self,
-        _batch: &mut Self::GuiBatch,
-        _first: usize,
-        _records: &[R],
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice("gui batches unavailable".into()))
-    }
-
-    /// Release one context-owned GUI storage allocation.
-    fn delete_gui_batch(&mut self, _batch: Self::GuiBatch) {}
-
-    /// Draw `count` records from record `first` of retained GUI storage as instanced
-    /// quads of six vertices each, in record order, each clipped by its own
-    /// rectangle. `program` is the canvas program for shape storage and the glyph
-    /// program, sampling `atlas`, for glyph storage.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_gui_batch(
-        &mut self,
-        _program: &Self::Program,
-        _batch: &Self::GuiBatch,
-        _atlas: Option<&Self::Texture>,
-        _mvp: &[f32; 16],
-        _first: usize,
-        _count: usize,
-    ) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice("gui batches unavailable".into()))
-    }
-
     /// Select one authored paint and parameter block for the next analytic path.
     fn set_surface_paint(
         &mut self,
@@ -565,51 +627,6 @@ pub trait RenderDevice: 'static {
         Err(RenderError::RenderDevice(
             "analytic paints unavailable".into(),
         ))
-    }
-
-    /// Upload `blocks` into `program`'s `u_paint_blocks` array from its first
-    /// vector: the custom paint parameters of the canvas whose GUI batches it
-    /// draws next. Callers pass at most
-    /// [`CANVAS_PAINT_VECTORS`](crate::CANVAS_PAINT_VECTORS) vectors and only to a
-    /// canvas program with paints.
-    fn set_gui_paint_blocks(
-        &mut self,
-        _program: &Self::Program,
-        blocks: &[[f32; 4]],
-    ) -> Result<(), RenderError> {
-        if blocks.is_empty() {
-            Ok(())
-        } else {
-            Err(RenderError::RenderDevice(
-                "canvas paints unavailable".into(),
-            ))
-        }
-    }
-
-    /// Allocate a single-channel R8 coverage page texture, cleared to zero, with
-    /// linear filtering and a render target.
-    fn create_glyph_atlas_page(
-        &mut self,
-        _width: u32,
-        _height: u32,
-    ) -> Result<Self::GlyphAtlasPage, RenderError> {
-        Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
-    }
-
-    /// Release an atlas page allocation.
-    fn delete_glyph_atlas_page(&mut self, _page: Self::GlyphAtlasPage) {}
-
-    /// Bind the atlas page framebuffer and viewport.
-    ///
-    /// The first begin saves the host draw target. Further begins before
-    /// [`Self::end_glyph_atlas_page`] switch pages and keep that saved target.
-    fn begin_glyph_atlas_page(&mut self, _page: &Self::GlyphAtlasPage) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
-    }
-
-    /// Restore the host draw target and viewport saved by the first begin.
-    fn end_glyph_atlas_page(&mut self) -> Result<(), RenderError> {
-        Err(RenderError::RenderDevice("glyph atlas unavailable".into()))
     }
 
     /// Borrow the atlas page's underlying color texture for sampling.
@@ -745,6 +762,41 @@ pub trait RenderDevice: 'static {
 
     /// Release staging only while its creating context is current.
     fn delete_texture_readback(&mut self, _readback: Self::TextureReadback) {}
+
+    /// Redirect one camera to linear intermediate targets. Unsupported devices
+    /// retain the ordinary forward path, including its material fallbacks.
+    fn begin_camera_effects(
+        &mut self,
+        _projection: &ipp_core::components::Camera,
+        _view_projection: &[f32; 16],
+        _clear: &[f32; 4],
+    ) -> Result<bool, RenderError> {
+        Ok(false)
+    }
+
+    /// Start a reduced-resolution pass for opted-in blended geometry.
+    fn begin_planar_reflections(&mut self) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    /// Supply the World-space receiver height for a mirrored mesh.
+    fn set_reflection_plane(
+        &mut self,
+        _program: &Self::Program,
+        _height: f32,
+    ) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    /// Resolve opaque screen-space and planar reflections before blending.
+    fn resolve_reflections(&mut self) -> Result<(), RenderError> {
+        Ok(())
+    }
+
+    /// Restore the camera destination even if a draw in a pass failed.
+    fn end_camera_effects(&mut self, _present: bool) -> Result<(), RenderError> {
+        Ok(())
+    }
 
     /// Clear only depth before root GUI overlays a directly composed Camera.
     fn clear_depth(&mut self) -> Result<(), RenderError> {

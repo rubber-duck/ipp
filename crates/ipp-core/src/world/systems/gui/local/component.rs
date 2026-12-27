@@ -1,6 +1,6 @@
 use crate::components::schema::ComponentLifecycle;
 use crate::{ComponentValue, ErrorReason};
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 use std::sync::Arc;
 
 /// Inherited local interaction policy, independent of native input ownership.
@@ -13,11 +13,13 @@ use std::sync::Arc;
 /// descendants. A control's skin transition channels live beside its fields,
 /// outside the schema.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiBehavior {
     /// Whether this entity and its descendants accept control actions.
+    #[default_value(true)]
     pub enabled: bool,
     /// Whether this entity and its descendants participate in paint and input.
+    #[default_value(true)]
     pub visible: bool,
     /// Whether keyboard traversal is bounded by this subtree.
     pub focus_scope: bool,
@@ -25,6 +27,7 @@ pub struct GuiBehavior {
     /// no Tab stop, a pointer press on it leaves focus where it is and a
     /// focus action on it is refused; it still takes pointer feedback and
     /// publishes its press. Not inherited.
+    #[default_value(true)]
     pub focusable: bool,
     /// Explicit semantic name; an empty value uses the control's label.
     pub semantic_label: Arc<str>,
@@ -39,36 +42,18 @@ pub struct GuiBehavior {
     /// Exact World/entity/component lifetime named by this label, encoded by the authoring client.
     pub label_for: Arc<str>,
     /// Evaluated: this entity and all its ancestors are enabled.
+    #[default_value(true)]
     pub effective_enabled: bool,
     /// Evaluated: this entity and all its ancestors are visible.
+    #[default_value(true)]
     pub effective_visible: bool,
     /// Evaluated: the control and its local scope are ready for actions and input.
+    #[default_value(true)]
     pub available: bool,
     /// Private transition channels, excluded from authoring, comparison and
     /// persistence.
     #[schema(ignore)]
     pub motion: crate::systems::gui::motion::GuiMotionRuntime,
-}
-
-impl Default for GuiBehavior {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            visible: true,
-            focus_scope: false,
-            focusable: true,
-            semantic_label: Arc::default(),
-            semantic_description: Arc::default(),
-            semantic_error: Arc::default(),
-            semantic_required: false,
-            semantic_invalid: false,
-            label_for: Arc::default(),
-            effective_enabled: true,
-            effective_visible: true,
-            available: true,
-            motion: Default::default(),
-        }
-    }
 }
 
 impl ComponentLifecycle for GuiBehavior {
@@ -82,24 +67,15 @@ impl ComponentLifecycle for GuiBehavior {
 
 /// A read-only measurement declared by the application. It has no input target.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiMeter {
     /// Inclusive lower bound.
     pub min: f32,
     /// Inclusive upper bound, strictly greater than the lower bound.
+    #[default_value(1.0)]
     pub max: f32,
     /// Measurement within the declared bounds.
     pub value: f32,
-}
-
-impl Default for GuiMeter {
-    fn default() -> Self {
-        Self {
-            min: 0.0,
-            max: 1.0,
-            value: 0.0,
-        }
-    }
 }
 
 impl ComponentLifecycle for GuiMeter {
@@ -181,11 +157,12 @@ pub const GUI_SLIDER_DIAL: u32 = 2;
 /// to the other one. The fill runs between the thumbs; `origin` is unused.
 /// A dial holds one value, so a range is a rail.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiSlider {
     /// Inclusive lower bound for accepted commits.
     pub min: f32,
     /// Inclusive upper bound for accepted commits.
+    #[default_value(1.0)]
     pub max: f32,
     /// Step of the arrow keys and the wheel, to whose grid from `min` they
     /// and drags snap; zero means continuous input, whose keys move a
@@ -200,6 +177,7 @@ pub struct GuiSlider {
     /// origin of zero between a negative minimum and a positive maximum fills
     /// only between zero and the thumb. The default, the lowest `f32`, fills
     /// from the minimum.
+    #[default_value(f32::MIN)]
     pub origin: f32,
     /// Presentation: a horizontal rail 0, with the minimum at the left; a
     /// vertical rail 1, with the minimum at the bottom; a dial 2, with the
@@ -209,6 +187,7 @@ pub struct GuiSlider {
     pub range: bool,
     /// A range's upper value, written by clients and by the GUI System; never
     /// below `value`. A slider that is not a range ignores it.
+    #[default_value(1.0)]
     pub upper: f32,
 }
 
@@ -273,22 +252,6 @@ impl GuiSlider {
     }
 }
 
-impl Default for GuiSlider {
-    fn default() -> Self {
-        Self {
-            min: 0.0,
-            max: 1.0,
-            step: 0.0,
-            fine_step: 0.0,
-            value: 0.0,
-            origin: f32::MIN,
-            axis: 0,
-            range: false,
-            upper: 1.0,
-        }
-    }
-}
-
 impl ComponentLifecycle for GuiSlider {
     fn required_components() -> &'static [u16] {
         &CONTROL_REQUIREMENTS
@@ -336,17 +299,19 @@ impl ComponentLifecycle for GuiSlider {
 /// swatch of the colour, all from these fields in the same frame; see [the
 /// colour geometry](super::controls::color). Without the alpha rail the control edits
 /// an opaque colour: it keeps `alpha` as written and paints its swatch
-/// opaque.
+/// opaque. The default is opaque white without the alpha rail.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiColor {
     /// Hue in turns, written by clients and by the GUI System.
     pub hue: f32,
     /// Saturation, written by clients and by the GUI System.
     pub saturation: f32,
     /// Value, written by clients and by the GUI System.
+    #[default_value(1.0)]
     pub value: f32,
     /// Alpha, written by clients and by the GUI System.
+    #[default_value(1.0)]
     pub alpha: f32,
     /// Whether the control shows its alpha rail, a third focus part.
     pub alpha_rail: bool,
@@ -371,19 +336,6 @@ impl GuiColor {
             1 => std::mem::offset_of!(GuiColor, saturation),
             2 => std::mem::offset_of!(GuiColor, value),
             _ => std::mem::offset_of!(GuiColor, alpha),
-        }
-    }
-}
-
-impl Default for GuiColor {
-    /// Opaque white without the alpha rail.
-    fn default() -> Self {
-        Self {
-            hue: 0.0,
-            saturation: 0.0,
-            value: 1.0,
-            alpha: 1.0,
-            alpha_rail: false,
         }
     }
 }
@@ -418,7 +370,7 @@ impl ComponentLifecycle for GuiColor {
 /// on press and repeat while held. A numeric input ignores `text` and
 /// `placeholder`; see [the number rules](super::controls::number).
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiTextInput {
     /// Text painted when the committed value is empty.
     pub placeholder: Arc<str>,
@@ -437,6 +389,9 @@ pub struct GuiTextInput {
     /// Present one bullet per grapheme without changing text, composition or editing.
     /// Also masks a numeric input's formatted number and pending edit.
     pub masked: bool,
+    /// Omit the value in agent observations and black out the field in protected captures.
+    /// Unlike masking, this does not change the user's display or keyboard.
+    pub sensitive: bool,
     /// Whether the input holds the number `value` rather than `text`.
     pub numeric: bool,
     /// A numeric input's committed number, written by clients and by the GUI
@@ -444,11 +399,14 @@ pub struct GuiTextInput {
     pub value: f32,
     /// Inclusive lower bound the GUI System clamps commits and steps to; the
     /// default, the lowest `f32`, leaves the number unbounded below.
+    #[default_value(f32::MIN)]
     pub min: f32,
     /// Inclusive upper bound the GUI System clamps commits and steps to; the
     /// default, the largest `f32`, leaves the number unbounded above.
+    #[default_value(f32::MAX)]
     pub max: f32,
     /// Increment of Up, Down and the step parts; zero disables stepping.
+    #[default_value(1.0)]
     pub step: f32,
     /// Increment of Up and Down while Shift is held; zero uses `step`.
     pub fine_step: f32,
@@ -460,29 +418,6 @@ pub struct GuiTextInput {
 
 /// Most decimals a numeric text input shows.
 pub const MAX_GUI_NUMBER_PRECISION: u32 = 9;
-
-impl Default for GuiTextInput {
-    fn default() -> Self {
-        Self {
-            placeholder: Arc::default(),
-            text: Arc::default(),
-            multiline: false,
-            read_only: false,
-            purpose: 0,
-            code_length: 0,
-            code_characters: Arc::default(),
-            masked: false,
-            numeric: false,
-            value: 0.0,
-            min: f32::MIN,
-            max: f32::MAX,
-            step: 1.0,
-            fine_step: 0.0,
-            precision: 0,
-            step_parts: false,
-        }
-    }
-}
 
 impl ComponentLifecycle for GuiTextInput {
     fn required_components() -> &'static [u16] {
@@ -533,7 +468,7 @@ impl ComponentLifecycle for GuiTextInput {
 /// activate it while the group lies in the topmost open overlay of that
 /// control's canvas.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiGroup {
     /// Enable cycling among eligible items by the first character of their semantic label.
     pub typeahead: bool,
@@ -541,23 +476,14 @@ pub struct GuiGroup {
     pub activate_cross_axis: bool,
     /// Arrow keys that move among the items: horizontal 0 (Left and Right),
     /// vertical 1 (Up and Down), both 2.
+    #[default_value(GUI_GROUP_VERTICAL)]
     pub axis: u32,
     /// Selection kept in the Button items' `selected` fields: none 0; single
     /// 1, where activating an item or writing its `selected` true clears the
     /// other items' `selected`; follow 2, which also selects the item arrow
     /// keys move to.
+    #[default_value(GUI_GROUP_SELECT_NONE)]
     pub selection: u32,
-}
-
-impl Default for GuiGroup {
-    fn default() -> Self {
-        Self {
-            axis: GUI_GROUP_VERTICAL,
-            selection: GUI_GROUP_SELECT_NONE,
-            typeahead: false,
-            activate_cross_axis: false,
-        }
-    }
 }
 
 impl ComponentLifecycle for GuiGroup {

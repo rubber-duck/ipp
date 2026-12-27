@@ -70,7 +70,6 @@ export async function openClient(options: {
     contract: connection.contract,
     workspace,
     assetRoot: host.assetRoot ?? join(host.worktree, "target"),
-    assetPrefixes: host.ioRead?.map((source) => source.prefix) ?? [],
     name: options.name,
     ...(host.window ? { windowUrl: host.presentationUrl } : {}),
     ...(host.cef ? { cefUrl: host.presentationUrl } : {}),

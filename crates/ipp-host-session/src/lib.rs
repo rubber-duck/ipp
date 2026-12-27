@@ -26,7 +26,6 @@ pub use services::connection::PublicAssetSourceId;
 
 use std::collections::VecDeque;
 
-use ipp_core::systems::lifecycle_publisher::{LifecyclePublisherOutput, LifecyclePublisherSystem};
 use ipp_core::{WorldContext, WorldId};
 use ipp_protocol::world::{Request, RequestBody, Response, ResponseBody};
 use reliable_output::ReliableResponse as QueuedResponse;
@@ -79,7 +78,6 @@ enum WorldSessionReply {
         body: ResponseBody,
         tick: u64,
     },
-    LifecycleSubscription,
     LifecycleDiagnostics(ipp_protocol::world::lifecycle_diagnostics::LifecycleDiagnosticQuery),
     Batch {
         operations: usize,
@@ -88,6 +86,9 @@ enum WorldSessionReply {
     Inspect(ipp_protocol::world::InspectionQuery),
     GeometryPick(ipp_protocol::world::view_queries::GeometryPickQuery),
     CameraProject(ipp_protocol::world::view_queries::CameraProjectQuery),
+    PhysicsRead(String),
+    PhysicsQuery(String),
+    PhysicsAction,
     CompletedView(ResponseBody),
     Rejected(String),
 }
@@ -117,6 +118,5 @@ pub struct Host<P: HostServices> {
 #[derive(Default)]
 struct HostFrameScratch {
     report: ipp_core::HostFrameReport,
-    sessions: Vec<u64>,
-    prepared: Vec<u64>,
+    prepared: Vec<(WorldId, u64)>,
 }

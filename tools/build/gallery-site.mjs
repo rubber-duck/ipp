@@ -13,12 +13,27 @@ const locations = [
   ["/target/terminal-build/", "./terminal/"],
   ["/target/gallery-assets/", "./assets/"],
   ["/target/font-assets/", "./assets/shared/"],
-  ["/target/gallery-platformer-assets/", "./assets/platformer/"],
-  ["/target/demos-cockpit-assets/", "./assets/cockpit/"],
-  ["/target/demos-drawings/", "./assets/drawings/"],
 ];
 
 export async function buildGallerySite(output) {
+  const sandcastle = process.env.SANDCASTLE_DIST;
+  if (sandcastle) {
+    // Only copy public artifacts from the independently built application.
+    for (const name of [
+      "index.html",
+      "sandcastle.js",
+      "styles.css",
+      "character-resources.mjs",
+      "assets",
+      "notices",
+      "runtime",
+      "runtime-webgpu",
+    ]) {
+      await cp(resolve(sandcastle, name), resolve(output, "sandcastle", name), {
+        recursive: true,
+      });
+    }
+  }
   const copy = async (source, destination) => {
     const target = resolve(output, destination);
     await mkdir(dirname(target), { recursive: true });
@@ -67,6 +82,10 @@ export async function buildGallerySite(output) {
     await readFile(resolve(workspace, "examples/demos/index.html"), "utf8")
   )
     .replaceAll("/examples/demos/styles.css", "./gallery.css")
+    .replace(
+      "<html ",
+      sandcastle ? '<html data-sandcastle="./sandcastle/" ' : "<html ",
+    )
     .replaceAll("/target/gallery-build/demos.js", "./gallery.js")
     .replace(/>\s+</g, "><");
   await writeFile(resolve(output, "index.html"), html);
@@ -118,32 +137,6 @@ export async function buildGallerySite(output) {
     if (name.endsWith(".ippf"))
       await copy(`target/font-assets/${name}`, `assets/shared/${name}`);
 
-  const platformer = "target/gallery-platformer-assets";
-  const catalog = JSON.parse(
-    await readFile(resolve(workspace, platformer, "catalog.json"), "utf8"),
-  );
-  for (const name of [
-    ...Object.keys(catalog),
-    "platformer.ipp",
-    "manifest.json",
-    "route.json",
-    "pose-origins.json",
-  ])
-    await copy(`${platformer}/${name}`, `assets/platformer/${name}`);
-
-  const cockpit = "target/demos-cockpit-assets";
-  const cockpitCatalog = JSON.parse(
-    await readFile(resolve(workspace, cockpit, "catalog.json"), "utf8"),
-  );
-  for (const name of [
-    ...Object.keys(cockpitCatalog),
-    "cockpit.ipp",
-    "manifest.json",
-  ])
-    await copy(`${cockpit}/${name}`, `assets/cockpit/${name}`);
-  for (const name of await readdir(resolve(workspace, "target/demos-drawings")))
-    await copy(`target/demos-drawings/${name}`, `assets/drawings/${name}`);
-
   for (const name of [
     "ShureTechMono-OFL.txt",
     "ShureTechMono-Nerd-Font-README.md",
@@ -152,14 +145,6 @@ export async function buildGallerySite(output) {
     "LilitaOne-FONTLOG.txt",
   ])
     await copy(`licences/fonts/${name}`, `notices/${name}`);
-  for (const name of [
-    "LICENSE-Platformer.txt",
-    "LICENSE-Character-Animations.txt",
-  ])
-    await copy(
-      `examples/demos/scenes/platformer/authoring/${name}`,
-      `notices/${name}`,
-    );
   for (const name of ["react", "react-dom", "react-reconciler", "scheduler"])
     await copy(`node_modules/${name}/LICENSE`, `notices/${name}.txt`);
 

@@ -59,7 +59,7 @@ fn truncated_input_cannot_be_completed() {
 
 #[test]
 fn empty_upload_finishes_without_a_chunk() {
-    assert_eq!(IoUploadAssembly::new(0).finish().unwrap(), []);
+    assert!(IoUploadAssembly::new(0).finish().unwrap().is_empty());
 }
 
 #[test]

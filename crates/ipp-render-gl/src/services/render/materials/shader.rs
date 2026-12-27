@@ -274,14 +274,14 @@ impl RenderShaderConfig {
 
 /// Preprocessor definitions of the array bounds shader declarations share with their
 /// Rust uploaders, so each bound has one Rust source: [`MAX_LIGHTS`] punctual lights
-/// per draw and [`ipp_core::MAX_JOINTS`] joint matrices.
+/// per draw and [`ipp_core::MAX_SKIN_JOINTS`] joint matrices.
 ///
 /// [`MAX_LIGHTS`]: super::super::lighting::lights::MAX_LIGHTS
 pub(in crate::services::render) fn limit_definitions() -> String {
     format!(
-        "#define IPP_MAX_LIGHTS {}\n#define IPP_MAX_JOINTS {}\n",
+        "#define IPP_MAX_LIGHTS {}\n#define IPP_MAX_SKIN_JOINTS {}\n",
         super::super::lighting::lights::MAX_LIGHTS,
-        ipp_core::MAX_JOINTS
+        ipp_core::MAX_SKIN_JOINTS
     )
 }
 
@@ -310,7 +310,7 @@ mod tests {
             assert!(source.starts_with(&format!("#version 300 es\n{definitions}")));
         }
         assert!(fragment.contains("u_lights[IPP_MAX_LIGHTS * 4]"));
-        assert!(vertex.contains("u_joints[IPP_MAX_JOINTS]"));
+        assert!(vertex.contains("u_joints[IPP_MAX_SKIN_JOINTS]"));
     }
 
     #[test]
@@ -380,7 +380,10 @@ mod tests {
 mod embedded_tests {
     #[test]
     fn embedded_shaders_drop_comments_and_blank_lines() {
-        let raw = include_str!("../shaders/lit.frag");
+        let raw = include_str!("../shaders/lit.frag").replace(
+            "// REFLECTION_RECEIVER",
+            include_str!("../shaders/reflection.glsl"),
+        );
         let embedded = embedded_shader!("shaders/lit.frag");
         assert!(embedded.len() < raw.len());
         assert!(embedded.starts_with("#version 300 es\n"));

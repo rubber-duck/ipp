@@ -33,6 +33,8 @@ impl std::error::Error for RenderError {}
 /// GPU work and output provenance for a composed root draw.
 #[derive(Default)]
 pub struct FrameSummary {
+    /// Per-frame glyph coverage and residency.
+    pub glyphs: ipp_render_scene::glyph_images::GlyphStatistics,
     /// Submitted draw calls.
     pub draws: u32,
     /// Submitted triangle instances.

@@ -23,18 +23,47 @@ struct Fixture {
 
 impl Fixture {
     fn new(initial: [f32; 2], percent: f32) -> Self {
-        let mut host = support::task_scheduler::host();
-        let world = host
-            .create_world(
-                Default::default(),
-                &[
-                    SystemId("ipp.asset-dependencies"),
-                    DataBindingSystem::ID,
-                    PlotSystem::ID,
-                    SystemId("ipp.canvas"),
-                ],
-            )
+        let mut bars = PlotBars2d::default();
+        bars.series
+            .push(PlotSeriesRow {
+                x: "position".into(),
+                y: "temperature".into(),
+                z: "".into(),
+                ..Default::default()
+            })
             .unwrap();
+        Self::with_chart(
+            initial,
+            percent,
+            &[SystemId("ipp.canvas")],
+            [
+                C::CanvasStyle(CanvasStyle::default()),
+                C::PlotFrame2d(PlotFrame2d {
+                    min_y: -999.0,
+                    max_y: 999.0,
+                    ..Default::default()
+                }),
+                C::PlotBars2d(bars),
+            ],
+        )
+    }
+
+    fn with_chart(
+        initial: [f32; 2],
+        percent: f32,
+        systems: &[SystemId],
+        components: impl IntoIterator<Item = C>,
+    ) -> Self {
+        let mut host = support::task_scheduler::host();
+        let selection = support::selection::select(&[
+            &[
+                SystemId("ipp.asset-dependencies"),
+                DataBindingSystem::ID,
+                PlotSystem::ID,
+            ],
+            systems,
+        ]);
+        let world = host.create_world(Default::default(), &selection).unwrap();
         let producer = host
             .data_sources_mut()
             .create_source(
@@ -112,43 +141,25 @@ impl Fixture {
             .properties
             .set("offset_interp", V::F32(4.0))
             .unwrap();
-        let mut bars = PlotBars2d::default();
-        bars.series
-            .push(PlotSeriesRow {
-                x: "position".into(),
-                y: "temperature".into(),
-                z: "".into(),
+        let mut operations = vec![Command::Create {
+            alias: 0,
+            metadata: EntityMetadata {
+                symbolic_id: Some("chart".into()),
                 ..Default::default()
-            })
-            .unwrap();
+            },
+            adopt: false,
+        }];
+        operations.extend(
+            components
+                .into_iter()
+                .chain([C::BufferDataSourceBinding(binding)])
+                .map(|component| Command::insert_value(EntityRef::Alias(0), component)),
+        );
         host.world_mut(world)
             .unwrap()
             .enqueue(Batch {
                 id: 1,
-                operations: vec![
-                    Command::Create {
-                        alias: 0,
-                        metadata: EntityMetadata {
-                            symbolic_id: Some("chart".into()),
-                            ..Default::default()
-                        },
-                        adopt: false,
-                    },
-                    Command::insert_value(
-                        EntityRef::Alias(0),
-                        C::CanvasStyle(CanvasStyle::default()),
-                    ),
-                    Command::insert_value(
-                        EntityRef::Alias(0),
-                        C::PlotFrame2d(PlotFrame2d {
-                            min_y: -999.0,
-                            max_y: 999.0,
-                            ..Default::default()
-                        }),
-                    ),
-                    Command::insert_value(EntityRef::Alias(0), C::PlotBars2d(bars)),
-                    Command::insert_value(EntityRef::Alias(0), C::BufferDataSourceBinding(binding)),
-                ],
+                operations,
             })
             .unwrap();
         let report = host.frame_for_test(0.0).unwrap();
@@ -368,6 +379,56 @@ fn percentage_is_independent_of_shared_axes_and_fixed_chart_bounds() {
     fixture.step(0.5);
     assert_eq!(fixture.value("temperature", 0), 21.25);
     assert_eq!(fixture.value("offset", 0), 5.0);
+}
+
+#[test]
+fn spatial_paints_publish_without_canvas_and_keep_separate_lifetimes() {
+    let mut bars = PlotGridBars3d::default();
+    bars.series
+        .push(PlotSeriesRow {
+            x: "position".into(),
+            value: "temperature".into(),
+            z: "offset".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut fixture = Fixture::with_chart(
+        [10.0, 20.0],
+        50.0,
+        support::selection::GEOMETRY,
+        [
+            C::Transform(ipp_core::components::Transform::default()),
+            C::PlotFrame3d(PlotFrame3d::default()),
+            C::PlotGridBars3d(bars),
+            C::PlotAxisPaint(PlotAxisPaint::default()),
+            C::PlotCalloutPaint(PlotCalloutPaint::default()),
+        ],
+    );
+    let chart = &fixture.geometry().charts[0];
+    assert!(!chart.meshes.is_empty());
+    let geometry = chart.geometry.clone();
+    let target = chart.callout_paint.as_ref().unwrap().target;
+
+    fixture.command(Command::SetDynamicProperty {
+        entity: EntityRef::Handle(fixture.entity),
+        component: C::PLOT_CALLOUT_PAINT,
+        name: "strength".into(),
+        value: V::F32(0.75),
+    });
+    let chart = &fixture.geometry().charts[0];
+    assert!(chart.axis_paint.as_ref().unwrap().properties.is_empty());
+    assert_eq!(
+        chart.callout_paint.as_ref().unwrap().properties.as_ref(),
+        &[("strength".into(), V::F32(0.75))]
+    );
+    fixture.command(Command::RemoveComponent {
+        entity: EntityRef::Handle(fixture.entity),
+        component: C::PLOT_AXIS_PAINT,
+    });
+    let chart = &fixture.geometry().charts[0];
+    assert!(chart.axis_paint.is_none());
+    assert_eq!(chart.callout_paint.as_ref().unwrap().target, target);
+    assert!(std::sync::Arc::ptr_eq(&geometry, &chart.geometry));
 }
 
 #[test]

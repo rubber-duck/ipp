@@ -2,22 +2,26 @@
 
 mod composition;
 
-pub(in crate::world) use composition::{SystemInstance, validate_authoring_instances};
+macro_rules! operation_hooks {
+    ($($hook:ident),+ $(,)?) => {
+        fn operation_hooks(&self) -> &'static [crate::systems::OperationHook] {
+            &[$(crate::systems::OperationHook::$hook),+]
+        }
+    };
+}
+
+pub(crate) use composition::SystemFactories;
+pub(in crate::world) use composition::{OperationSchedule, SystemInstance};
 
 pub use composition::{
-    MutableSystemParameter, OperationImpact, System, SystemAssetContext, SystemBindings,
-    SystemBoundUpdate, SystemCapabilities, SystemCapability, SystemCommandContext,
-    SystemCommandOutcome, SystemCommitContext, SystemDependencies, SystemDependency,
-    SystemDependencyBinding, SystemEcsAccess, SystemFactories, SystemFactory, SystemId,
-    SystemInitContext, SystemInitError, SystemLifecycleContext, SystemLoadContext,
-    SystemNumericContext, SystemOperationContext, SystemOperationPreparationContext,
-    SystemParameter, SystemParameterInputs, SystemPersistentState, SystemRuntimeAccess,
+    OperationHook, System, SystemAssetContext, SystemCapabilities, SystemCapability,
+    SystemCommandContext, SystemCommandOutcome, SystemCommitContext, SystemDependency,
+    SystemDependencyBinding, SystemFactory, SystemId, SystemInitContext, SystemInitError,
+    SystemLifecycleContext, SystemLoadContext, SystemNumericContext, SystemOperationContext,
+    SystemOperationPreparationContext, SystemPersistentState, SystemRuntimeAccess,
     SystemSaveContext, SystemSchedule, SystemScheduleError, SystemTeardownContext,
-    SystemUpdateContext, SystemUpdateParameter, SystemWorldView, WorldManifest, WorldOperation,
-    compact_dependencies, compiled_system_factories, validate_parameter_services,
+    SystemUpdateContext, SystemWorldView, WorldManifest, WorldOperation, compiled_system_factories,
 };
-
-pub use ipp_schema_derive::system_update;
 
 pub mod animation;
 
@@ -42,6 +46,8 @@ pub mod lifecycle_publisher;
 pub mod look_at;
 
 pub mod particles;
+
+pub mod physics;
 
 pub mod plot;
 

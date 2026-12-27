@@ -35,6 +35,7 @@ export async function workerPlots(
     origin: string;
   },
   family:
+    | "ordering"
     | "glass-2d"
     | "glass-3d"
     | "glass-lifecycle"
@@ -136,7 +137,8 @@ export async function workerPlots(
       }
       throw new Error("Plot context restoration timed out");
     };
-    return family === "glass-2d" ||
+    return family === "ordering" ||
+      family === "glass-2d" ||
       family === "glass-3d" ||
       family === "glass-lifecycle"
       ? await exercisePlotGlass(host, contract, font, capture, record, family)

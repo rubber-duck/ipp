@@ -15,6 +15,8 @@ pub(in crate::services::render) enum RenderDrawIndex {
 }
 
 pub(in crate::services::render) enum RenderDrawItem<'a> {
+    BeginPlanarReflections,
+    ResolveReflections,
     Visual(&'a RenderItem<'a>),
     Debug(&'a DebugRenderItem),
     Surface(&'a super::super::outputs::scene::SceneOutputSurface),

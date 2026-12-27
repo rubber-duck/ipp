@@ -775,49 +775,64 @@ pub(super) fn paint_instances(
         .collect();
     targets
         .into_iter()
-        .filter_map(|target| paint_instance(world, assets, target))
+        .filter_map(|target| paint_instance(world, assets, target, None))
         .collect()
 }
 
-/// The paint instance of `target` with its shader's ready key and current
-/// numeric property values; none once its entity has no CanvasPaint.
-pub(super) fn paint_instance(
+/// Resolve one exact paint lifetime for Canvas primitives or a Plot publication.
+/// Plot may call this without selecting the Canvas System.
+pub(in crate::world::systems) fn paint_instance(
     world: &WorldSimulationState,
     assets: &AssetManagementService,
     target: CanvasTarget,
+    previous: Option<&CanvasPaintInstance>,
 ) -> Option<CanvasPaintInstance> {
-    if matches!(
-        target.component,
-        ComponentValue::PLOT_CALLOUT_PAINT | ComponentValue::PLOT_AXIS_PAINT
-    ) {
-        return crate::systems::plot::paint::paint_instance(world, assets, target, None);
-    }
-    if paint_target(world, target.entity)? != target {
+    if incarnation(world, target.entity, target.component)? != target.incarnation {
         return None;
     }
-    let component = world
-        .components
-        .canvas_paint(target.entity.index() as usize)?;
-    let properties: Vec<_> = component
-        .properties
-        .descriptors()
-        .keys()
-        .filter_map(|name| {
-            let value = component.properties.get(name)?;
+    let index = target.entity.index() as usize;
+    let (source, variant, values) = match target.component {
+        ComponentValue::CANVAS_PAINT => {
+            let paint = world.components.canvas_paint(index)?;
+            (&paint.source, paint.variant, &paint.properties)
+        }
+        ComponentValue::PLOT_AXIS_PAINT => {
+            let paint = world.components.plot_axis_paint(index)?;
+            (&paint.source, paint.variant, &paint.properties)
+        }
+        ComponentValue::PLOT_CALLOUT_PAINT => {
+            let paint = world.components.plot_callout_paint(index)?;
+            (&paint.source, paint.variant, &paint.properties)
+        }
+        _ => return None,
+    };
+    let shader = ready_resource(
+        world,
+        assets,
+        crate::services::asset_management::formats::shader::SHADER_TYPE,
+        source,
+        variant,
+    );
+    let properties = || {
+        values.descriptors().keys().filter_map(|name| {
+            let value = values.get(name)?;
             (value.kind() != crate::DynamicPropertyKind::Asset).then(|| (name.clone(), value))
         })
-        .collect();
+    };
+    if let Some(previous) = previous.filter(|previous| {
+        previous.target == target
+            && previous.source == *source
+            && previous.shader == shader
+            && properties().eq(previous.properties.iter().cloned())
+    }) {
+        return Some(previous.clone());
+    }
+    let properties = properties().collect::<Vec<_>>().into();
     Some(CanvasPaintInstance {
         target,
-        source: component.source.clone(),
-        shader: ready_resource(
-            world,
-            assets,
-            crate::services::asset_management::formats::shader::SHADER_TYPE,
-            &component.source,
-            component.variant,
-        ),
-        properties: properties.into(),
+        source: source.clone(),
+        shader,
+        properties,
     })
 }
 

@@ -38,7 +38,7 @@ const hash = async (file: string) =>
 const assets: Record<string, string> = {};
 const gui = config.scene === "gui-rendering";
 for (const directory of gui
-  ? ["target/font-assets", "target/demos-drawings"]
+  ? ["target/font-assets", "target/gui-benchmark-drawings"]
   : galleryAssetProducts.map((name) => join("target", name))) {
   const entries = await readdir(directory, {
     recursive: true,

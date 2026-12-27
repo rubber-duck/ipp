@@ -551,6 +551,7 @@ fn ordinary_text_demands_resources_and_reuses_measurement_until_constraints_chan
         world,
         vec![
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: "gui-layout:///body.ippf".into(),
                 variant: 0,
@@ -868,6 +869,7 @@ fn padding_text_and_surface_hits_share_content_mapping_without_shifting_outer_cl
         parent,
         vec![
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: source.uri,
                 variant: 0,
@@ -1048,6 +1050,7 @@ fn counters_identify_full_dirty_reflow_and_retain_text_runs() {
             world,
             vec![
                 ComponentValue::CanvasText(CanvasText {
+                    sensitive: false,
                     text: "AA".into(),
                     source: source.uri.clone(),
                     variant: 0,

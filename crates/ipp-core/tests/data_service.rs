@@ -17,15 +17,10 @@ impl SystemFactory for DataReaderFactory {
         SystemId("test.data-reader")
     }
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        DataReader::dependencies()
-    }
-
     fn create(
         &self,
         context: &mut SystemInitContext<'_>,
     ) -> Result<Box<dyn System>, SystemInitError> {
-        let bindings = SystemBindings::resolve(context)?;
         let consumer = context
             .data
             .register_consumer(
@@ -43,7 +38,6 @@ impl SystemFactory for DataReaderFactory {
             .map_err(|error| SystemInitError::Message(error.to_string()))?;
         Ok(Box::new(DataReader {
             consumer,
-            bindings,
             observations: self.0.clone(),
             notified: false,
         }))
@@ -52,14 +46,13 @@ impl SystemFactory for DataReaderFactory {
 
 struct DataReader {
     consumer: DataConsumerHandle,
-    bindings: SystemBindings<Self>,
     observations: Observations,
     notified: bool,
 }
 
-#[ipp_core::systems::system_update]
-impl DataReader {
-    fn update(&mut self, _ecs: SystemEcsAccess<'_>, data: &DataService, _dt: f64) {
+impl System for DataReader {
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let data = context.world.data_sources();
         let rows = data
             .read_consumer(self.consumer)
             .unwrap()
@@ -72,9 +65,7 @@ impl DataReader {
             std::mem::take(&mut self.notified),
         ));
     }
-}
 
-impl System for DataReader {
     fn prepare_evaluation(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
         self.notified = context
             .world
@@ -82,8 +73,6 @@ impl System for DataReader {
             .unwrap()
             .is_some();
     }
-
-    ipp_core::system_update!(bindings);
 }
 
 fn producer(host: &mut HostRuntime) -> DataProducerHandle {
@@ -112,7 +101,7 @@ fn append(host: &mut HostRuntime, producer: DataProducerHandle, count: u32) {
 }
 
 #[test]
-fn generated_service_parameter_and_mutation_notification_use_host_owned_data() {
+fn scoped_service_access_and_mutation_notification_use_host_owned_data() {
     let observations = Observations::default();
     let mut host =
         HostRuntime::with_system_factories(vec![Arc::new(DataReaderFactory(observations.clone()))])

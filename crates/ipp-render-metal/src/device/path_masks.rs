@@ -63,7 +63,8 @@ impl PathMasks {
             && path.start == start
             && path.mode == options[1]
             && path.radius == options[3]
-            && bytemuck::cast_slice::<_, u8>(&path.vertices) == bytemuck::cast_slice(vertices)
+            && bytemuck::cast_slice::<_, u8>(&path.vertices)
+                == bytemuck::cast_slice::<_, u8>(vertices)
         {
             self.cursor += 1;
             return self

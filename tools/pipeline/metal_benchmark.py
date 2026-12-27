@@ -39,12 +39,9 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
             "build:shared-host",
             "build:font-assets",
             "build:gallery-assets",
-            "build:gallery-platformer-native-assets",
-            "build:demos-cockpit-native-assets",
-            "build:demos-drawings",
         )
         if gallery
-        else ("build:shared-host", "build:font-assets", "build:demos-drawings")
+        else ("build:shared-host", "build:font-assets", "build:gui-benchmark-drawings")
         if gui
         else ()
     )

@@ -1,6 +1,6 @@
 # Glass visual language
 
-The liquid glass study guides the current skin; the earlier natural-glass reference remains historical. [GUI architecture](../../../../docs/architecture/gui.md) owns behavior; [rendering architecture](../../../../docs/architecture/rendering.md#presentation-aware-paints) owns view and light inputs.
+[GUI architecture](../../../../docs/architecture/gui.md) owns behavior; [rendering architecture](../../../../docs/architecture/rendering.md#presentation-aware-paints) owns view and light inputs.
 
 ## Surfaces
 

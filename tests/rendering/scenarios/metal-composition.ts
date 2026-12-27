@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { exerciseTransparency } from "./transparency.js";
 import { clientAssetSource, encodeShaderDefinition } from "@ipp/client";
 import type {
   AssetWorldClient,
@@ -24,6 +25,7 @@ import {
 } from "../../fixtures/system-selections.js";
 
 export async function metalComposition(host: HostClientBase<Client>) {
+  await exerciseTransparency(host);
   const root = await host.createWorld({
     selectedSystems: selectSystems(ATTACHMENTS, CANVAS, SURFACE),
     canvas: { extent: [128, 96], unitsPerMetre: 32 },
@@ -144,7 +146,7 @@ return inverse(m) * (m * vec4(rgb, color.a));`,
 #if IPP_PASS_SHADOW
   return vec4(p_tint.rgb, p_shadow_coverage);
 #else
-  return vec4(p_tint.r + atan(0.0, 1.0), p_tint.gba);
+  return vec4(v_color * p_tint.rgb + vec3(atan(0.0, 1.0)), p_tint.a);
 #endif
 }`,
           },
@@ -255,7 +257,7 @@ return inverse(m) * (m * vec4(rgb, color.a));`,
             entity: foreground,
             component: scene.components.CustomMaterial!.id,
             name: "tint",
-            value: { kind: "vec4", value: [1, 0, 0, 1] },
+            value: { kind: "vec4", value: [0, 1, 1, 1] },
           },
         ]),
       );
@@ -606,7 +608,7 @@ export function assertCompositionPixels(
     [78, 40, [188, 188, 188]],
     [14, 15, [0, 255, 255]],
     [66, 83, [10, 14, 20]],
-    [106, 78, [255, 0, 0]],
+    [106, 78, [0, 255, 255]],
   ] as const) {
     const pixel = y * actual.width + x;
     const lanes = actual.pixels.subarray(pixel * 4, pixel * 4 + 3);

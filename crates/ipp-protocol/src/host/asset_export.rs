@@ -99,270 +99,140 @@ pub enum AssetExportResponse {
     Revoked,
 }
 
-fn representation(tag: u8) -> Result<AssetReadRepresentation, ProtocolError> {
-    match tag {
-        ASSET_REPRESENTATION_ORIGINAL => Ok(AssetReadRepresentation::Original),
-        ASSET_REPRESENTATION_CPU => Ok(AssetReadRepresentation::Cpu),
-        ASSET_REPRESENTATION_GPU => Ok(AssetReadRepresentation::Gpu),
-        tag => Err(ProtocolError::Unsupported(tag)),
+wire_enum! {
+    asset_representation: AssetReadRepresentation {
+        ASSET_REPRESENTATION_ORIGINAL => Original;
+        ASSET_REPRESENTATION_CPU => Cpu;
+        ASSET_REPRESENTATION_GPU => Gpu;
     }
 }
 
-fn representation_tag(value: AssetReadRepresentation) -> u8 {
-    match value {
-        AssetReadRepresentation::Original => ASSET_REPRESENTATION_ORIGINAL,
-        AssetReadRepresentation::Cpu => ASSET_REPRESENTATION_CPU,
-        AssetReadRepresentation::Gpu => ASSET_REPRESENTATION_GPU,
+wire_enum! {
+    asset_format: AssetExportFormat {
+        ASSET_FORMAT_MESH_V3 => MeshV3;
+        ASSET_FORMAT_TEXTURE_V3 => TextureV3;
+        ASSET_FORMAT_SKELETON_V1 => SkeletonV1;
+        ASSET_FORMAT_POSE_V1 => PoseV1;
+        ASSET_FORMAT_SKIN_V1 => SkinV1;
+        ASSET_FORMAT_SHADER_V3 => ShaderV3;
+        ASSET_FORMAT_ANIMATION_V4 => AnimationV4;
+        ASSET_FORMAT_GEOMETRY_V1 => GeometryV1;
+        ASSET_FORMAT_PARTICLE_CACHE_V1 => ParticleCacheV1;
+        ASSET_FORMAT_EXPRESSION_V1 => ExpressionV1;
     }
 }
 
-fn format(tag: u8) -> Result<AssetExportFormat, ProtocolError> {
-    match tag {
-        ASSET_FORMAT_MESH_V3 => Ok(AssetExportFormat::MeshV3),
-        ASSET_FORMAT_TEXTURE_V3 => Ok(AssetExportFormat::TextureV3),
-        ASSET_FORMAT_SKELETON_V1 => Ok(AssetExportFormat::SkeletonV1),
-        ASSET_FORMAT_POSE_V1 => Ok(AssetExportFormat::PoseV1),
-        ASSET_FORMAT_SKIN_V1 => Ok(AssetExportFormat::SkinV1),
-        ASSET_FORMAT_SHADER_V3 => Ok(AssetExportFormat::ShaderV3),
-        ASSET_FORMAT_ANIMATION_V4 => Ok(AssetExportFormat::AnimationV4),
-        ASSET_FORMAT_GEOMETRY_V1 => Ok(AssetExportFormat::GeometryV1),
-        ASSET_FORMAT_PARTICLE_CACHE_V1 => Ok(AssetExportFormat::ParticleCacheV1),
-        ASSET_FORMAT_EXPRESSION_V1 => Ok(AssetExportFormat::ExpressionV1),
-        tag => Err(ProtocolError::Unsupported(tag)),
-    }
+wire_record! {
+    asset_capability: AssetReadCapability { connection: u64, grant: u64 }
+    check validate_capability;
 }
 
-fn format_tag(value: AssetExportFormat) -> u8 {
-    match value {
-        AssetExportFormat::MeshV3 => ASSET_FORMAT_MESH_V3,
-        AssetExportFormat::TextureV3 => ASSET_FORMAT_TEXTURE_V3,
-        AssetExportFormat::SkeletonV1 => ASSET_FORMAT_SKELETON_V1,
-        AssetExportFormat::PoseV1 => ASSET_FORMAT_POSE_V1,
-        AssetExportFormat::SkinV1 => ASSET_FORMAT_SKIN_V1,
-        AssetExportFormat::ShaderV3 => ASSET_FORMAT_SHADER_V3,
-        AssetExportFormat::AnimationV4 => ASSET_FORMAT_ANIMATION_V4,
-        AssetExportFormat::GeometryV1 => ASSET_FORMAT_GEOMETRY_V1,
-        AssetExportFormat::ParticleCacheV1 => ASSET_FORMAT_PARTICLE_CACHE_V1,
-        AssetExportFormat::ExpressionV1 => ASSET_FORMAT_EXPRESSION_V1,
+fn validate_capability(value: &AssetReadCapability) -> Result<(), ProtocolError> {
+    if value.connection == 0 || value.grant == 0 {
+        return Err(ProtocolError::InvalidReference);
     }
+
+    Ok(())
+}
+
+wire_record! {
+    asset_export_source: AssetSource { kind: asset_type, uri: text, variant: u32 }
+    check validate_source;
+}
+
+fn validate_source(value: &AssetSource) -> Result<(), ProtocolError> {
+    if value.kind.0 == 0 || value.uri.is_empty() {
+        return Err(ProtocolError::InvalidReference);
+    }
+
+    Ok(())
 }
 
 impl Reader<'_> {
-    fn asset_capability(&mut self) -> Result<AssetReadCapability, ProtocolError> {
-        let capability = AssetReadCapability {
-            connection: self.u64()?,
-            grant: self.u64()?,
-        };
-        if capability.connection == 0 || capability.grant == 0 {
-            return Err(ProtocolError::InvalidReference);
-        }
-        Ok(capability)
-    }
-
-    fn asset_export_format(&mut self) -> Result<Option<AssetExportFormat>, ProtocolError> {
-        if self.boolean()? {
-            Ok(Some(format(self.u8()?)?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn asset_export_source(&mut self) -> Result<AssetSource, ProtocolError> {
-        let source = AssetSource {
-            kind: AssetTypeId(self.u16()?),
-            uri: self.string()?.into(),
-            variant: self.u32()?,
-        };
-        if source.kind.0 == 0 || source.uri.is_empty() {
-            return Err(ProtocolError::InvalidReference);
-        }
-        Ok(source)
-    }
-
-    pub(crate) fn asset_export_request(&mut self) -> Result<AssetExportRequest, ProtocolError> {
-        match self.u8()? {
-            ASSET_EXPORT_FIND => Ok(AssetExportRequest::Find(self.asset_export_source()?)),
-            ASSET_EXPORT_READ => {
-                let capability = self.asset_capability()?;
-                let representation = representation(self.u8()?)?;
-                let format = self.asset_export_format()?;
-                if matches!(representation, AssetReadRepresentation::Original) != format.is_none() {
-                    return Err(ProtocolError::Malformed("asset representation format"));
-                }
-                Ok(AssetExportRequest::Read {
-                    capability,
-                    representation,
-                    format,
-                })
-            }
-            ASSET_EXPORT_REVOKE => Ok(AssetExportRequest::Revoke(self.asset_capability()?)),
-            tag => Err(ProtocolError::Unsupported(tag)),
-        }
-    }
-
-    pub(crate) fn asset_export_response(&mut self) -> Result<AssetExportResponse, ProtocolError> {
-        match self.u8()? {
-            ASSET_EXPORT_CAPABILITY => {
-                let capability = self.asset_capability()?;
-                let source = self.asset_export_source()?;
-                let original = self.boolean()?;
-                let count = self.count(10)?;
-                let cpu = (0..count)
-                    .map(|_| format(self.u8()?))
-                    .collect::<Result<_, _>>()?;
-                let count = self.count(10)?;
-                let gpu = (0..count)
-                    .map(|_| format(self.u8()?))
-                    .collect::<Result<_, _>>()?;
-                Ok(AssetExportResponse::Capability {
-                    capability,
-                    source,
-                    access: AssetReadAccess {
-                        original,
-                        cpu,
-                        gpu,
-                    },
-                })
-            }
-            ASSET_EXPORT_OPENED => {
-                let reference = crate::bulk_read::BulkReadReference {
-                    connection: self.u64()?,
-                    read: self.u64()?,
-                };
-                let length = if self.boolean()? {
-                    Some(self.u64()?)
-                } else {
-                    None
-                };
-                let representation = representation(self.u8()?)?;
-                let format = self.asset_export_format()?;
-                if reference.connection == 0 || reference.read == 0 {
-                    return Err(ProtocolError::InvalidReference);
-                }
-                if matches!(representation, AssetReadRepresentation::Original) != format.is_none() {
-                    return Err(ProtocolError::Malformed("asset representation format"));
-                }
-                Ok(AssetExportResponse::Read {
-                    read: BulkReadDescriptor {
-                        reference,
-                        length,
-                    },
-                    representation,
-                    format,
-                })
-            }
-            ASSET_EXPORT_REVOKED => Ok(AssetExportResponse::Revoked),
-            tag => Err(ProtocolError::Unsupported(tag)),
-        }
+    fn asset_type(&mut self) -> Result<AssetTypeId, ProtocolError> {
+        Ok(AssetTypeId(self.u16()?))
     }
 }
 
 impl Writer {
-    fn asset_capability(&mut self, capability: AssetReadCapability) -> Result<(), ProtocolError> {
-        if capability.connection == 0 || capability.grant == 0 {
+    fn asset_type(&mut self, kind: &AssetTypeId) -> Result<(), ProtocolError> {
+        self.u16(kind.0)
+    }
+}
+
+wire_record! {
+    asset_read_access: AssetReadAccess {
+        original: boolean, cpu: [list asset_format; 10], gpu: [list asset_format; 10],
+    }
+}
+
+wire_record! {
+    asset_read: BulkReadDescriptor { reference: bulk_reference, length: [option u64] }
+}
+
+wire_enum! {
+    pub(crate) asset_export_request: AssetExportRequest {
+        ASSET_EXPORT_FIND => Find(asset_export_source);
+        ASSET_EXPORT_READ => Read {
+            capability: asset_capability, representation: asset_representation, format: [option asset_format],
+        };
+        ASSET_EXPORT_REVOKE => Revoke(asset_capability);
+    }
+    check validate_request;
+}
+
+wire_enum! {
+    pub(crate) asset_export_response: AssetExportResponse {
+        ASSET_EXPORT_CAPABILITY => Capability {
+            capability: asset_capability, source: asset_export_source, access: asset_read_access,
+        };
+        ASSET_EXPORT_OPENED => Read {
+            read: asset_read, representation: asset_representation, format: [option asset_format],
+        };
+        ASSET_EXPORT_REVOKED => Revoked;
+    }
+    check validate_response;
+}
+
+fn validate_request(value: &AssetExportRequest) -> Result<(), ProtocolError> {
+    if let AssetExportRequest::Read {
+        representation,
+        format,
+        ..
+    } = value
+    {
+        validate_format(*representation, *format)?;
+    }
+
+    Ok(())
+}
+
+fn validate_response(value: &AssetExportResponse) -> Result<(), ProtocolError> {
+    if let AssetExportResponse::Read {
+        read,
+        representation,
+        format,
+    } = value
+    {
+        if read.reference.connection == 0 || read.reference.read == 0 {
             return Err(ProtocolError::InvalidReference);
         }
-        self.u64(capability.connection)?;
-        self.u64(capability.grant)
+
+        validate_format(*representation, *format)?;
     }
 
-    fn asset_export_format(
-        &mut self,
-        value: Option<AssetExportFormat>,
-    ) -> Result<(), ProtocolError> {
-        self.u8(u8::from(value.is_some()))?;
-        if let Some(value) = value {
-            self.u8(format_tag(value))?;
-        }
-        Ok(())
+    Ok(())
+}
+
+fn validate_format(
+    representation: AssetReadRepresentation,
+    format: Option<AssetExportFormat>,
+) -> Result<(), ProtocolError> {
+    if matches!(representation, AssetReadRepresentation::Original) != format.is_none() {
+        return Err(ProtocolError::Malformed("asset representation format"));
     }
 
-    fn asset_export_source(&mut self, source: &AssetSource) -> Result<(), ProtocolError> {
-        if source.kind.0 == 0 || source.uri.is_empty() {
-            return Err(ProtocolError::InvalidReference);
-        }
-        self.u16(source.kind.0)?;
-        self.string(&source.uri)?;
-        self.u32(source.variant)
-    }
-
-    pub(crate) fn asset_export_request(
-        &mut self,
-        request: &AssetExportRequest,
-    ) -> Result<(), ProtocolError> {
-        match request {
-            AssetExportRequest::Find(source) => {
-                self.u8(ASSET_EXPORT_FIND)?;
-                self.asset_export_source(source)
-            }
-            AssetExportRequest::Read {
-                capability,
-                representation,
-                format,
-            } => {
-                if matches!(representation, AssetReadRepresentation::Original) != format.is_none() {
-                    return Err(ProtocolError::Malformed("asset representation format"));
-                }
-                self.u8(ASSET_EXPORT_READ)?;
-                self.asset_capability(*capability)?;
-                self.u8(representation_tag(*representation))?;
-                self.asset_export_format(*format)
-            }
-            AssetExportRequest::Revoke(capability) => {
-                self.u8(ASSET_EXPORT_REVOKE)?;
-                self.asset_capability(*capability)
-            }
-        }
-    }
-
-    pub(crate) fn asset_export_response(
-        &mut self,
-        response: &AssetExportResponse,
-    ) -> Result<(), ProtocolError> {
-        match response {
-            AssetExportResponse::Capability {
-                capability,
-                source,
-                access,
-            } => {
-                self.u8(ASSET_EXPORT_CAPABILITY)?;
-                self.asset_capability(*capability)?;
-                self.asset_export_source(source)?;
-                self.u8(u8::from(access.original))?;
-                self.count(access.cpu.len(), 10)?;
-                for value in &access.cpu {
-                    self.u8(format_tag(*value))?;
-                }
-                self.count(access.gpu.len(), 10)?;
-                for value in &access.gpu {
-                    self.u8(format_tag(*value))?;
-                }
-                Ok(())
-            }
-            AssetExportResponse::Read {
-                read,
-                representation,
-                format,
-            } => {
-                if read.reference.connection == 0 || read.reference.read == 0 {
-                    return Err(ProtocolError::InvalidReference);
-                }
-                if matches!(representation, AssetReadRepresentation::Original) != format.is_none() {
-                    return Err(ProtocolError::Malformed("asset representation format"));
-                }
-                self.u8(ASSET_EXPORT_OPENED)?;
-                self.u64(read.reference.connection)?;
-                self.u64(read.reference.read)?;
-                self.u8(u8::from(read.length.is_some()))?;
-                if let Some(length) = read.length {
-                    self.u64(length)?;
-                }
-                self.u8(representation_tag(*representation))?;
-                self.asset_export_format(*format)
-            }
-            AssetExportResponse::Revoked => self.u8(ASSET_EXPORT_REVOKED),
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]

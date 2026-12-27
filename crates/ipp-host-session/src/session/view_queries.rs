@@ -21,7 +21,9 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                         result: Err(reason),
                     },
                 ),
-                WorldSessionReply::CameraNavigate(_) => ResponseBody::Error {
+                WorldSessionReply::PhysicsRead(_)
+                | WorldSessionReply::PhysicsQuery(_)
+                | WorldSessionReply::CameraNavigate(_) => ResponseBody::Error {
                     code: 1,
                     message: reason.to_string(),
                 },

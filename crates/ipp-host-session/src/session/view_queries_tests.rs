@@ -6,8 +6,10 @@ use ipp_core::{
 
 struct CameraPlatform;
 
+#[cfg(feature = "instrumentation")]
 struct FrameCheckFailure(std::sync::Arc<std::sync::atomic::AtomicU64>);
 
+#[cfg(feature = "instrumentation")]
 impl ipp_core::systems::SystemFactory for FrameCheckFailure {
     fn id(&self) -> ipp_core::systems::SystemId {
         ipp_core::systems::SystemId("test.frame-check-failure")
@@ -21,6 +23,7 @@ impl ipp_core::systems::SystemFactory for FrameCheckFailure {
     }
 }
 
+#[cfg(feature = "instrumentation")]
 impl ipp_core::systems::System for FrameCheckFailure {
     fn prepare_frame(
         &mut self,
@@ -426,12 +429,14 @@ fn output_replacement_before_query_frame_invalidates_selection_without_rebinding
     );
 }
 
+#[cfg(feature = "instrumentation")]
 #[test]
 fn failed_frame_completes_queries_once_without_losing_queued_batches_or_healthy_peers() {
     let failure = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
     let mut factories = ipp_core::systems::compiled_system_factories();
     factories.push(std::sync::Arc::new(FrameCheckFailure(failure.clone())));
-    let mut host = Host::<CameraPlatform>::with_system_factories(factories).unwrap();
+    let runtime = ipp_core::HostRuntime::with_system_factories(factories).unwrap();
+    let mut host = Host::<CameraPlatform>::from_runtime(runtime).unwrap();
     host.open_session(
         7,
         &[

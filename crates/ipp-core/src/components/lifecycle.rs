@@ -109,3 +109,58 @@ pub(crate) trait ComponentLifecycle: Clone {
     ) {
     }
 }
+
+// Keep durable reference offsets and demand in the same declaration. Components
+// with conditional demand (e.g. particle surface emission) supply their own hooks.
+macro_rules! asset_fields {
+    (validate $kind:path) => {
+        $crate::components::lifecycle::asset_fields!($kind => source, variant);
+
+        fn validate_field(&self, offset: u32) -> Result<(), $crate::ErrorReason> {
+            if offset == std::mem::offset_of!(Self, source) as u32 {
+                $crate::services::asset_management::validate_source(&self.source)?;
+            }
+            Ok(())
+        }
+
+        fn validate(&self) -> Result<(), $crate::ErrorReason> {
+            $crate::services::asset_management::validate_source(&self.source)
+        }
+    };
+
+    ($($kind:path => $source:ident, $variant:ident);+ $(;)?) => {
+        fn asset_references() -> &'static [$crate::components::schema::ComponentAssetReference] {
+            &[$(
+                $crate::components::schema::ComponentAssetReference {
+                    kind: $kind.0,
+                    source_offset: std::mem::offset_of!(Self, $source) as u32,
+                    variant_offset: std::mem::offset_of!(Self, $variant) as u32,
+                },
+            )+]
+        }
+
+        fn resource_demand(
+            &self,
+            demand: &mut std::collections::BTreeSet<
+                $crate::services::asset_management::AssetDemandSelection,
+            >,
+        ) {
+            $(
+                if !self.$source.is_empty() {
+                    $crate::services::asset_management::AssetDemandSelection::insert_into(
+                        demand,
+                        $kind,
+                        &self.$source,
+                        self.$variant,
+                    );
+                }
+            )+
+
+            if let Some(properties) = self.dynamic_properties() {
+                properties.resource_demand(demand);
+            }
+        }
+    };
+}
+
+pub(crate) use asset_fields;

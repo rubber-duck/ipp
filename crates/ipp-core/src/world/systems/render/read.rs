@@ -471,7 +471,12 @@ impl<'a> RenderReadAccess<'a> {
             custom_material: custom,
             normals,
             texture_weights: metadata.is_some_and(|m| m.has_texture_weights()),
-            skinned: self.world.components.skin(index).is_some(),
+            skinned: self.world.components.skin(index).is_some()
+                || self
+                    .world
+                    .components
+                    .physics_soft_skin(index)
+                    .is_some_and(|s| !s.surface),
             entity,
             transform,
             model: [0.0; 16],

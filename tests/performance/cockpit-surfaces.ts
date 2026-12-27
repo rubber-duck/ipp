@@ -40,10 +40,6 @@ process.once("SIGINT", interrupted);
 process.once("SIGTERM", interrupted);
 const ioRead = [
   { prefix: "ipp-gallery://assets/", directory: resolve("target") },
-  {
-    prefix: "https://cockpit.ipp.invalid/",
-    directory: resolve("target/demos-cockpit-native-assets"),
-  },
 ];
 try {
   await runNativeEnvironment(
@@ -115,11 +111,7 @@ try {
       await writeFile(join(output, "client-stderr.log"), run.stderr);
       const result = JSON.parse(run.stdout);
       const assets = {} as Record<string, string>;
-      for (const file of [
-        "target/demos-cockpit-native-assets/manifest.json",
-        "target/demos-cockpit-native-assets/cockpit.ipp",
-        "target/font-assets/shure-tech-mono.ippf",
-      ])
+      for (const file of ["target/font-assets/shure-tech-mono.ippf"])
         assets[file] = await hash(resolve(file));
       const report = {
         config,

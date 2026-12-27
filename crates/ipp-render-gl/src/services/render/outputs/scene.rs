@@ -316,38 +316,17 @@ impl<'a> RenderScene<'a> {
                             ipp_core::math::multiply(chart.model, plane.model),
                             contribution.placement,
                         )?;
-                        scene.plot_planes.push(ScenePlotPlane {
-                            entity,
-                            target: chart.target,
-                            publication: publication.id,
-                            geometry: &chart.geometry,
-                            chart_model,
-                            paint: match (plane.layout, plane.placement) {
-                                (ipp_core::systems::plot::PlotPlaneLayout::Callout, _) => {
-                                    chart.callout_paint.as_ref()
-                                }
-                                (
-                                    ipp_core::systems::plot::PlotPlaneLayout::None,
-                                    ipp_core::systems::plot::PlotPlanePlacement::Axis {
-                                        ..
-                                    },
-                                ) => chart.axis_paint.as_ref(),
-                                _ => None,
-                            },
-                            plane,
-                            model: super::super::plot::plane_facing::model(
-                                super::super::plot::view_placement::model(
-                                    model,
-                                    chart_model,
-                                    camera_model,
-                                    plane.placement,
-                                )
-                                .map_err(|_| RenderError::InvalidTransform)?,
-                                plane.facing,
+                        scene.plot_planes.push(
+                            ScenePlotPlane::from_chart(
+                                publication,
+                                chart,
+                                plane,
+                                chart_model,
+                                model,
                                 camera_model,
                             )
                             .map_err(|_| RenderError::InvalidTransform)?,
-                        });
+                        );
                     }
                 }
             }

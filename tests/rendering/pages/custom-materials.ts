@@ -583,6 +583,21 @@ export async function poseAndSkin(enabled: boolean) {
           { kind: "alias", alias: 1 },
           { source: skeletonSource },
         ),
+        {
+          kind: "setField",
+          entity: { kind: "alias", alias: 1 },
+          component: contract.Skeleton.id,
+          field: {
+            offset: contract.Skeleton.fields.joints.offset,
+            value: {
+              kind: "rows",
+              value: contract.Skeleton.encodeJoints({
+                nextSlot: 1,
+                rows: new Map([[0, {}]]),
+              }),
+            },
+          },
+        },
         ...contract.Skeleton.patchJoints({ kind: "alias", alias: 1 }, 0, {
           rotation: [0, 0, Math.sin(0.2), Math.cos(0.2)],
         }),

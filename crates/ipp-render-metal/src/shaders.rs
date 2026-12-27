@@ -1,84 +1,31 @@
-//! Backend selection, authored paint compilation and immutable paint binding.
+//! Backend selection and authored paint compilation.
 
-use std::{any::Any, fmt::Write, rc::Rc};
+use std::{fmt::Write, rc::Rc};
 
-use ipp_core::{
-    HostRuntime, WorldPublicationId,
-    services::asset_management::{
-        Asset, AssetLoadFailure, AssetLoader, AsyncAssetLoader,
-        formats::{
-            ipp_shader::{IppShaderTarget, lower, validate_paint},
-            shader::{ShaderDefinition, ShaderParameterKind},
-        },
+use ipp_core::services::asset_management::{
+    AssetLoader,
+    formats::{
+        ipp_shader::{IppShaderTarget, lower, validate_paint},
+        shader::{ShaderDefinition, ShaderParameterKind},
     },
-    systems::canvas::CanvasPaintInstance,
 };
+use ipp_render_scene::assets::{self, MAX_PAINT_PARAMETERS};
 
 use crate::{
     custom_mesh,
-    device::{Device, Object, PaintParameters},
+    device::{Device, Object},
 };
 
 pub(super) const BACKEND: &str = "msl";
-const MAX_PAINT_PARAMETERS: usize = 16;
 
-pub(super) struct MetalShader {
-    definition: ShaderDefinition,
-    program: Option<Object>,
-}
-
-impl MetalShader {
-    pub(super) fn definition(&self) -> &ShaderDefinition {
-        &self.definition
-    }
-
-    pub(super) fn program(&self) -> Option<&Object> {
-        self.program.as_ref()
-    }
-}
-
-impl Asset for MetalShader {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn decoded(&self) -> &dyn Any {
-        &self.definition
-    }
-
-    fn invalidate_graphics(&mut self) {
-        self.program = None;
-    }
-
-    fn graphics_ready(&self) -> Option<bool> {
-        Some(self.program.is_some())
-    }
-
-    fn resident_bytes(&self) -> usize {
-        self.definition.resident_bytes()
-    }
-}
+pub(super) type MetalShader = assets::Shader<Object>;
 
 pub(super) fn loader(device: Rc<Device>) -> impl AssetLoader<Data = MetalShader> {
-    AsyncAssetLoader::new(move |mut source| async move {
-        let definition = ShaderDefinition::decode_reader(&mut *source).await?;
-        let result = if definition.is_paint() {
-            compile_paint(&device, &definition)
+    assets::shader_loader(async move |definition| {
+        if definition.is_paint() {
+            compile_paint(&device, definition)
         } else {
-            custom_mesh::compile(&device, &definition)
-        };
-        match result {
-            Ok(program) => Ok(MetalShader {
-                definition,
-                program: Some(program),
-            }),
-            Err(error) => Err(AssetLoadFailure::with_decoded(
-                error,
-                MetalShader {
-                    definition,
-                    program: None,
-                },
-            )),
+            custom_mesh::compile(&device, definition)
         }
     })
 }
@@ -143,53 +90,4 @@ fn compile_paint(device: &Device, definition: &ShaderDefinition) -> Result<Objec
     source.push_str(&body);
     source.push_str("\n}\n#undef sceneLightDirection\n#undef sceneLightRadiance\n");
     device.canvas_program(&source)
-}
-
-pub(super) struct AuthoredPaint<'a> {
-    program: &'a Object,
-    values: [[f32; 4]; MAX_PAINT_PARAMETERS],
-    count: usize,
-}
-
-impl<'a> AuthoredPaint<'a> {
-    pub(super) fn resolve(
-        host: &'a HostRuntime,
-        publication: WorldPublicationId,
-        paint: &CanvasPaintInstance,
-    ) -> Option<Self> {
-        let shader = host
-            .publication_resource(publication, paint.shader?)?
-            .data()?
-            .as_any()
-            .downcast_ref::<MetalShader>()?;
-        if !shader.definition.is_paint() {
-            return None;
-        }
-        let program = shader.program.as_ref()?;
-        let count = shader.definition.parameters.len();
-        let mut values = [[0.0; 4]; MAX_PAINT_PARAMETERS];
-        for (index, (name, kind)) in shader.definition.parameters.iter().enumerate() {
-            let (_, value) = paint
-                .properties
-                .iter()
-                .find(|(parameter, _)| parameter.as_ref() == name)?;
-            if ShaderParameterKind::from_value(value).ok()? != *kind || value.validate().is_err() {
-                return None;
-            }
-            let floats = value.floats()?;
-            values[index][..floats.len()].copy_from_slice(floats);
-        }
-        Some(Self {
-            program,
-            values,
-            count,
-        })
-    }
-
-    pub(super) fn parameters(&self) -> PaintParameters<'_> {
-        PaintParameters {
-            program: self.program,
-            values: &self.values[..self.count],
-        }
-    }
 }

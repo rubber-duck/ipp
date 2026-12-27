@@ -64,6 +64,7 @@ struct PendingFrame {
     after: u64,
     publication: Option<PresentationIdentity>,
     capture_bytes: usize,
+    protected: bool,
     expires: Duration,
     outputs: Vec<(ipp_core::OutputRef, u64)>,
 }
@@ -139,14 +140,14 @@ impl PresentationCoordinator {
     }
 
     pub(crate) fn retained_output_bytes(&self, bulk: &super::bulk_read::BulkReadService) -> usize {
-        // One draw destination serves every matching capture waiter. Completed
-        // recipients share one Arc; backing adopted by bulk is already charged.
-        let scratch = self
-            .pending
-            .values()
-            .map(|pending| pending.capture_bytes)
-            .max()
-            .unwrap_or(0);
+        // A mixed draw can need both the display and a protected copy.
+        // Waiters in one mode share the same backing.
+        let mut scratch_by_mode = [0usize; 2];
+        for pending in self.pending.values() {
+            let slot = &mut scratch_by_mode[usize::from(pending.protected)];
+            *slot = (*slot).max(pending.capture_bytes);
+        }
+        let scratch = scratch_by_mode.iter().sum::<usize>();
         let mut seen = std::collections::BTreeSet::new();
         self.completed_captures
             .values()
@@ -310,7 +311,7 @@ impl PresentationCoordinator {
                 {
                     return Err(PresentationError::Capacity);
                 }
-                let capture_bytes = if capture {
+                let capture_bytes = if capture != PresentationCapture::None {
                     let viewport = view.binding.viewport;
                     usize::try_from(viewport.width)
                         .ok()
@@ -331,6 +332,7 @@ impl PresentationCoordinator {
                         after: after_sequence.unwrap_or(self.sequence).max(self.sequence),
                         publication,
                         capture_bytes,
+                        protected: capture == PresentationCapture::Protected,
                         expires: frame_deadline(received_at),
                         outputs,
                     },
@@ -542,7 +544,6 @@ impl PresentationCoordinator {
             failed_draw_calls: summary.failed_draw_calls,
             sources: Vec::new(),
         };
-        let pixels = (capture_bytes != 0).then(|| Arc::new(pixels));
         let ready: Vec<_> = self
             .pending
             .iter()
@@ -563,6 +564,30 @@ impl PresentationCoordinator {
             })
             .map(|(key, _)| *key)
             .collect();
+        // The same completed draw may serve a display and a protected
+        // reader. Never mutate the display buffer or fall back to it.
+        let mut display = Arc::new(pixels);
+        let mut protected = None;
+        if ready.iter().any(|key| self.pending[key].protected) {
+            let mixed = ready.iter().any(|key| {
+                let pending = &self.pending[key];
+                pending.capture_bytes != 0 && !pending.protected
+            });
+            let mut copy = Vec::new();
+            if !mixed {
+                std::mem::swap(&mut copy, Arc::get_mut(&mut display).expect("unique frame"));
+            } else if copy.try_reserve_exact(capture_bytes).is_ok() {
+                copy.extend_from_slice(&display);
+            }
+
+            if copy.len() == capture_bytes
+                && super::protected_capture::protect(host, output, publication, viewport, &mut copy)
+                    .is_some()
+            {
+                protected = Some(Arc::new(copy));
+            }
+        }
+
         for (connection, request) in ready {
             let pending = self
                 .pending
@@ -592,18 +617,28 @@ impl PresentationCoordinator {
                 })
                 .collect();
             let reply = if pending.capture_bytes != 0 {
-                self.completed_captures.insert(
-                    (connection, request),
-                    pixels.as_ref().expect("requested capture").clone(),
-                );
+                let pixels = if pending.protected {
+                    let Some(pixels) = &protected else {
+                        self.completed.push((
+                            connection,
+                            request,
+                            PresentationResponse::Error(PresentationError::Unavailable),
+                        ));
+                        continue;
+                    };
+                    pixels
+                } else {
+                    &display
+                };
+                self.completed_captures
+                    .insert((connection, request), pixels.clone());
                 PresentationResponse::Capture {
                     frame,
                     read: ipp_protocol::bulk_read::BulkReadReference {
                         connection,
                         read: 0,
                     },
-                    bytes: u64::try_from(pixels.as_ref().expect("requested capture").len())
-                        .expect("bounded capture length"),
+                    bytes: u64::try_from(pixels.len()).expect("bounded capture length"),
                 }
             } else {
                 PresentationResponse::Frame(frame)

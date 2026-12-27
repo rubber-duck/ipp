@@ -3,8 +3,7 @@
 use super::AnimationSystemState;
 use crate::systems::{
     System, SystemAssetContext, SystemCommandContext, SystemCommitContext, SystemDependency,
-    SystemFactory, SystemId, SystemInitContext, SystemInitError, SystemTeardownContext,
-    SystemUpdateContext,
+    SystemId, SystemTeardownContext, SystemUpdateContext,
 };
 
 /// Fresh runtime state owned by one World.
@@ -68,53 +67,29 @@ impl AnimationSystem {
     }
 }
 
-crate::system_parameter!(AnimationSystem);
-
 /// Reusable factory; it retains no mutable world state.
 #[derive(Default)]
 pub struct AnimationSystemFactory;
 
-impl SystemFactory for AnimationSystemFactory {
-    fn id(&self) -> SystemId {
-        AnimationSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    AnimationSystemFactory for AnimationSystem {
+        capabilities {
+            operations [Animation];
+            operations [JointAnimation] requires crate::systems::skeleton::SkeletonSystem::ID;
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        let mut capabilities = crate::systems::SystemCapabilities::new(
-            [],
-            [crate::systems::WorldOperation::Animation],
-        );
-        capabilities
-            .operations
-            .push(crate::systems::SystemCapability::requiring(
-                crate::systems::WorldOperation::JointAnimation,
-                [crate::systems::skeleton::SkeletonSystem::ID],
-            ));
-        capabilities
-    }
-
-    // Constraints write their targets first; animation contributions apply on top.
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
+        // Animation contributions apply after constraints write their targets.
+        dependencies: &[
             SystemDependency::After(crate::systems::constraints::ConstraintSystem::ID),
             SystemDependency::After(crate::systems::gui::GuiSystem::ID),
-        ]
-    }
+        ];
 
-    fn capacity_hints(&self) -> crate::WorldSystemCapacityHints {
-        crate::WorldSystemCapacityHints::new([("controllers", 128)])
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(AnimationSystem {
+        create(self, context) => AnimationSystem {
             gui: context
                 .dependency::<crate::systems::gui::GuiSystem>(crate::systems::gui::GuiSystem::ID)
                 .ok(),
             ..Default::default()
-        }))
+        }
     }
 }
 
@@ -143,6 +118,8 @@ impl System for AnimationSystem {
             } => access.control_playback(id, control),
         }
     }
+
+    operation_hooks!(After);
 
     fn after_operation(
         &mut self,
@@ -193,9 +170,7 @@ impl System for AnimationSystem {
             context.world.asset_acquisition,
             event.key,
         );
-        for (entity, value) in restorations {
-            context.restore_evaluated_component(entity, value);
-        }
+        context.world.world.lifecycle_cleanup.extend(restorations);
     }
 
     fn validate_commit(&self, context: &SystemCommitContext<'_>) -> Result<(), crate::ErrorReason> {
@@ -253,14 +228,6 @@ impl System for AnimationSystem {
         }
         .restore_animation_controllers(persistent)
         .map_err(|reason| format!("Invalid persistent animation: {reason:?}"))
-    }
-
-    fn reserve_capacity(
-        &mut self,
-        hints: &crate::WorldSystemCapacityHints,
-    ) -> Result<(), crate::ErrorReason> {
-        let _ = hints;
-        Ok(())
     }
 
     fn teardown(&mut self, _context: &mut SystemTeardownContext<'_>) {

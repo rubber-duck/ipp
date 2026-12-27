@@ -2040,41 +2040,6 @@ fn structural_bindings_count_toward_queued_controller_budget() {
 }
 
 #[test]
-fn reservation_hints_have_no_estimated_byte_ceiling() {
-    let hints = |controllers| WorldCapacityHints {
-        entities: 1,
-        systems: std::collections::BTreeMap::from([(
-            "ipp.animation".into(),
-            WorldSystemCapacityHints::new([("controllers", controllers)]),
-        )]),
-    };
-    let mut host = crate::support::task_scheduler::host();
-    // The AnimationSystem uses a BTreeMap and currently needs no preallocation.
-    // Its former estimate rejected these hints despite reserving no controller storage.
-    let id = host
-        .create_world_with_options(
-            WorldLimits::default(),
-            WorldCreateOptions {
-                capacity_hints: hints(1 << 20),
-                ..WorldCreateOptions::new(select(&[ASSETS, CONSTRAINTS]))
-            },
-        )
-        .unwrap();
-    let mut world = host.world_mut(id).unwrap();
-    assert_eq!(
-        world.capacity_hints().systems["ipp.animation"].get("controllers"),
-        1 << 20
-    );
-    world.set_capacity_hints(hints(2 << 20)).unwrap();
-    assert_eq!(
-        world.capacity_hints().systems["ipp.animation"].get("controllers"),
-        2 << 20
-    );
-    let target = create(&mut world, 7.0);
-    assert_eq!(scalar(&world, target), 7.0);
-}
-
-#[test]
 fn client_write_during_animation_survives_stop_shifted_by_the_contribution() {
     let mut host = crate::support::task_scheduler::host();
     let id = host

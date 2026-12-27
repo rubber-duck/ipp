@@ -1,7 +1,7 @@
 //! Ordered Canvas publication access, placement, coverage parameters and projected triangles.
 use crate::analytic_surface::AnalyticSurface;
 use ipp_core::{
-    HostRuntime, OutputRef, WorldAttachmentMode, WorldPublication, WorldPublicationId,
+    HostRuntime, OutputKind, OutputRef, WorldAttachmentMode, WorldPublication, WorldPublicationId,
     services::asset_management::AssetKey,
     systems::{
         canvas::{
@@ -74,6 +74,31 @@ pub struct CanvasPaint {
     pub paint_data: [f32; 4],
 }
 
+impl CanvasPaint {
+    /// A complete premultiplied image, already clipped by its destination placement.
+    pub fn image(placement: &CanvasPlacement, extent: [f32; 2]) -> Self {
+        Self {
+            tint: [1.0, 1.0, 1.0, placement.opacity],
+            bounds: [0.0, 0.0, extent[0], extent[1]],
+            options: [0.0, 2.0, 0.0, 0.0],
+            clip: [-f32::MAX, -f32::MAX, f32::MAX, f32::MAX],
+            ..Default::default()
+        }
+    }
+}
+
+/// A child mapped into the current Canvas placement.
+pub enum PlacedChild<'a> {
+    /// Recurse in the child's logical coordinate system.
+    Canvas(CanvasScene<'a>, CanvasPlacement),
+    /// Sample a completed Camera image over the slot's physical extent.
+    Camera(OutputRef, WorldPublicationId, CanvasPlacement),
+}
+
+/// A matching attachment exists, but its selected Canvas is unavailable.
+#[derive(Debug)]
+pub struct InvalidCanvas;
+
 #[derive(Clone, Copy)]
 /// Canvas output paired with the publication providing its assets and attachments.
 pub struct CanvasScene<'a> {
@@ -110,6 +135,29 @@ impl<'a> CanvasScene<'a> {
                 )
         })?;
         Some((edge.output?, host.attached_publication(edge)?.id))
+    }
+
+    /// Resolve and clip an attachment identically for image discovery and drawing.
+    pub fn placed_child(
+        self,
+        host: &'a HostRuntime,
+        placement: &CanvasPlacement,
+        slot: &CanvasAttachmentSlot,
+    ) -> Result<Option<PlacedChild<'a>>, InvalidCanvas> {
+        let Some((output, id)) = self.child(host, slot) else {
+            return Ok(None);
+        };
+        Ok(match output.kind() {
+            OutputKind::Canvas => {
+                let child = Self::new(host, output, id).ok_or(InvalidCanvas)?;
+                placement
+                    .slot(slot, child.canvas.logical_extent)
+                    .map(|p| PlacedChild::Canvas(child, p))
+            }
+            OutputKind::Camera => placement
+                .slot(slot, slot.physical_extent.map(|v| v as f32))
+                .map(|p| PlacedChild::Camera(output, id, p)),
+        })
     }
 }
 
@@ -312,6 +360,32 @@ impl CanvasProjection<'_> {
             matrix,
             world: None,
         }
+    }
+
+    /// Project an unlit quad without computing a world-space basis at every
+    /// vertex. Each backend chooses its own triangle or strip ordering.
+    pub fn unlit_quad(
+        &self,
+        placement: &CanvasPlacement,
+        inverse: CanvasAffine,
+    ) -> Option<[CanvasVertex; 4]> {
+        let Self::Plane {
+            matrix,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let corners: [[f32; 2]; 4] = placement.polygon.as_ref().try_into().ok()?;
+        let vertices = corners.map(|[x, y]| CanvasVertex {
+            clip: std::array::from_fn(|i| matrix[12 + i] + matrix[i] * x + matrix[4 + i] * y),
+            local: inverse.point([x, y]),
+            ..bytemuck::Zeroable::zeroed()
+        });
+        vertices
+            .iter()
+            .all(|v| v.clip.iter().all(|c| c.is_finite()))
+            .then_some(vertices)
     }
 
     /// Project a point and its local paint coordinates to a raster vertex.
@@ -957,6 +1031,38 @@ pub fn plane_pixel_extent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlit_quad_preserves_projection_and_local_coordinates() {
+        let mut placement = CanvasPlacement::rectangle([3., 7., 61., 35.]);
+        let inverse = CanvasAffine {
+            axes: [[0., -0.5], [2., 0.]],
+            origin: [8., 13.],
+        };
+        let mut matrix = inverse.matrix();
+        matrix[3] = 0.25;
+        let projection = CanvasProjection::Plane {
+            matrix,
+            world: Some(matrix),
+        };
+        let vertices = projection.unlit_quad(&placement, inverse).unwrap();
+
+        for (root, fast) in placement.polygon.iter().zip(vertices) {
+            let full = projection.vertex(*root, inverse.point(*root)).unwrap();
+            assert_eq!(fast.clip, full.clip);
+            assert_eq!(fast.local, full.local);
+            assert_eq!(fast.world, [0.; 4]);
+        }
+
+        matrix[0] = f32::NAN;
+        let invalid = CanvasProjection::Plane {
+            matrix,
+            world: None,
+        };
+        assert!(invalid.unlit_quad(&placement, inverse).is_none());
+        placement.polygon.push([1., 15.]);
+        assert!(projection.unlit_quad(&placement, inverse).is_none());
+    }
 
     #[test]
     fn projected_pixel_accounts_for_both_axes_and_target_dimensions() {

@@ -838,7 +838,6 @@ async function rawHandshake(
   };
   const create = request(1n, 2);
   create.string("raw-worker-probe");
-  create.hints();
   // An explicit, empty System selection: the probe authors no components.
   create.u8(1);
   create.u32(0);

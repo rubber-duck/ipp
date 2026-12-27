@@ -6,31 +6,35 @@ use crate::components::schema::{ComponentAssetReference, ComponentLifecycle};
 use crate::services::asset_management::AssetDemandSelection;
 use crate::services::asset_management::formats::font::FONT_TYPE;
 use crate::services::data::DataRowId;
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// One series. Its stable row slot is its picking and label identity.
 /// Empty optional selectors use the chart's documented constant defaults.
-#[derive(Clone, Debug, PartialEq, SchemaRow)]
+#[derive(Clone, Debug, PartialEq, SchemaRow, SchemaDefault)]
 pub struct PlotSeriesRow {
     /// Client-authored legend text.
     #[schema(text = 256)]
     pub name: Arc<str>,
     /// Horizontal coordinate output.
     #[schema(text = 256)]
+    #[default_value("x".into())]
     pub x: Arc<str>,
     /// Vertical coordinate output (height in 3D).
     #[schema(text = 256)]
+    #[default_value("y".into())]
     pub y: Arc<str>,
     /// Optional lower boundary for a 2D line fill. Empty uses fill_baseline.
     #[schema(text = 256)]
     pub lower: Arc<str>,
     /// Depth coordinate output.
     #[schema(text = 256)]
+    #[default_value("z".into())]
     pub z: Arc<str>,
     /// Bar value or pie share output.
     #[schema(text = 256)]
+    #[default_value("value".into())]
     pub value: Arc<str>,
     /// Optional variable pie radius output.
     #[schema(text = 256)]
@@ -42,39 +46,24 @@ pub struct PlotSeriesRow {
     #[schema(text = 256)]
     pub color_column: Arc<str>,
     /// Constant straight linear RGBA when no colour output is selected.
+    #[default_value([0.0, 0.8, 1.0, 1.0])]
     pub color: [f32; 4],
     /// Whether this series participates in bounds and presentation.
+    #[default_value(true)]
     pub visible: bool,
-}
-
-impl Default for PlotSeriesRow {
-    fn default() -> Self {
-        Self {
-            name: Arc::default(),
-            x: "x".into(),
-            y: "y".into(),
-            lower: Arc::default(),
-            z: "z".into(),
-            value: "value".into(),
-            radius: Arc::default(),
-            height: Arc::default(),
-            color_column: Arc::default(),
-            color: [0.0, 0.8, 1.0, 1.0],
-            visible: true,
-        }
-    }
 }
 
 /// An explicitly authored label or highlight, qualified by its series slot.
 /// Rows have no u64 scalar type: `row_id` is the canonical decimal representation
 /// of the full source-row u64, never a floating point number. Typed clients accept
 /// bigint and stringify it. Picking still carries a native u64.
-#[derive(Clone, Debug, PartialEq, SchemaRow)]
+#[derive(Clone, Debug, PartialEq, SchemaRow, SchemaDefault)]
 pub struct PlotLabelRow {
     /// Stable slot of the selected PlotSeriesRow.
     pub series: u32,
     /// Exact source-row identity, decimal digits without leading zeroes.
     #[schema(text = 20)]
+    #[default_value("0".into())]
     pub row_id: Arc<str>,
     /// Preserved client-authored text; empty text permits highlight-only rows.
     #[schema(text = 4096)]
@@ -84,20 +73,8 @@ pub struct PlotLabelRow {
     /// Label displacement, +Y down; 3D pies use its magnitude as radial clearance.
     pub offset: [f32; 2],
     /// Whether to connect the label to the mark.
+    #[default_value(true)]
     pub connector: bool,
-}
-
-impl Default for PlotLabelRow {
-    fn default() -> Self {
-        Self {
-            series: 0,
-            row_id: "0".into(),
-            text: Arc::default(),
-            highlighted: false,
-            offset: [0.0; 2],
-            connector: true,
-        }
-    }
 }
 
 impl PlotLabelRow {
@@ -117,33 +94,44 @@ impl PlotLabelRow {
 /// One linear Cartesian frame shared by all series on this chart entity.
 /// Pies use its extent/font/style while retaining independent radial layout.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct PlotFrame2d {
     /// Local logical extent, before CanvasStyle placement.
+    #[default_value(600.0)]
     pub width: f32,
     /// Local logical height.
+    #[default_value(320.0)]
     pub height: f32,
     /// Left, top, right and bottom margins in logical units.
+    #[default_value(56.0)]
     pub padding_left: f32,
     /// Top margin.
+    #[default_value(24.0)]
     pub padding_top: f32,
     /// Right margin.
+    #[default_value(20.0)]
     pub padding_right: f32,
     /// Bottom margin.
+    #[default_value(48.0)]
     pub padding_bottom: f32,
     /// Fixed lower bounds when the corresponding automatic flag is false.
     pub min_x: f32,
     /// Fixed vertical lower bound.
     pub min_y: f32,
     /// Fixed upper bounds.
+    #[default_value(10.0)]
     pub max_x: f32,
     /// Fixed vertical upper bound.
+    #[default_value(100.0)]
     pub max_y: f32,
     /// Derive horizontal bounds from every visible series.
+    #[default_value(true)]
     pub automatic_x: bool,
     /// Derive vertical bounds from every visible series.
+    #[default_value(true)]
     pub automatic_y: bool,
     /// Number of evenly spaced axis intervals.
+    #[default_value(5)]
     pub ticks: u32,
     /// Horizontal axis title.
     pub x_title: Arc<str>,
@@ -154,91 +142,67 @@ pub struct PlotFrame2d {
     /// Font variant.
     pub variant: u32,
     /// Logical units per em.
+    #[default_value(14.0)]
     pub font_size: f32,
     /// Straight linear RGBA for axes and label text.
+    #[default_value(0.45)]
     pub red: f32,
     /// Linear green.
+    #[default_value(0.8)]
     pub green: f32,
     /// Linear blue.
+    #[default_value(1.0)]
     pub blue: f32,
     /// Linear coverage alpha.
+    #[default_value(1.0)]
     pub alpha: f32,
     /// Straight linear RGBA for grid lines.
+    #[default_value(0.04)]
     pub grid_red: f32,
     /// Grid linear green.
+    #[default_value(0.18)]
     pub grid_green: f32,
     /// Grid linear blue.
+    #[default_value(0.24)]
     pub grid_blue: f32,
     /// Grid linear coverage alpha.
+    #[default_value(0.7)]
     pub grid_alpha: f32,
     /// Straight linear RGBA for highlighted marks and their labels.
+    #[default_value(1.0)]
     pub highlight_red: f32,
     /// Highlight linear green.
+    #[default_value(1.0)]
     pub highlight_green: f32,
     /// Highlight linear blue.
+    #[default_value(1.0)]
     pub highlight_blue: f32,
     /// Highlight linear coverage alpha.
+    #[default_value(1.0)]
     pub highlight_alpha: f32,
     /// Shaft width relative to the grid and tick line width.
+    #[default_value(1.0)]
     pub axis_width_scale: f32,
     /// Maximum horizontal lean per unit of bar height. The zero end tilts across the baseline.
     pub bar_lean: f32,
     /// Grid/axis line thickness in local logical units.
+    #[default_value(1.0)]
     pub line_width: f32,
-}
-
-impl Default for PlotFrame2d {
-    fn default() -> Self {
-        let highlight = [1.0; 4];
-
-        Self {
-            width: 600.0,
-            height: 320.0,
-            padding_left: 56.0,
-            padding_top: 24.0,
-            padding_right: 20.0,
-            padding_bottom: 48.0,
-            min_x: 0.0,
-            min_y: 0.0,
-            max_x: 10.0,
-            max_y: 100.0,
-            automatic_x: true,
-            automatic_y: true,
-            ticks: 5,
-            x_title: Arc::default(),
-            y_title: Arc::default(),
-            source: Arc::default(),
-            variant: 0,
-            font_size: 14.0,
-            red: 0.45,
-            green: 0.8,
-            blue: 1.0,
-            alpha: 1.0,
-            grid_red: 0.04,
-            grid_green: 0.18,
-            grid_blue: 0.24,
-            grid_alpha: 0.7,
-            highlight_red: highlight[0],
-            highlight_green: highlight[1],
-            highlight_blue: highlight[2],
-            highlight_alpha: highlight[3],
-            axis_width_scale: 1.0,
-            bar_lean: 0.0,
-            line_width: 1.0,
-        }
-    }
 }
 
 /// Entity-local 3D linear frame; +X right, +Y height and +Z depth.
 /// Text is prepared on ordinary scene-depth planes by Plot, without child Worlds.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct PlotFrame3d {
     /// Local physical axis extents in metres.
+    #[default_value(10.0)]
     pub width: f32,
     /// Local physical height.
+    #[default_value(5.0)]
     pub height: f32,
     /// Local physical depth.
+    #[default_value(10.0)]
     pub depth: f32,
     /// Fixed lower bounds.
     pub min_x: f32,
@@ -247,21 +211,28 @@ pub struct PlotFrame3d {
     /// Fixed depth lower bound.
     pub min_z: f32,
     /// Fixed upper bounds.
+    #[default_value(10.0)]
     pub max_x: f32,
     /// Fixed height upper bound.
+    #[default_value(100.0)]
     pub max_y: f32,
     /// Fixed depth upper bound.
+    #[default_value(10.0)]
     pub max_z: f32,
     /// Derive X bounds from visible series.
+    #[default_value(true)]
     pub automatic_x: bool,
     /// Derive height bounds from visible series.
+    #[default_value(true)]
     pub automatic_y: bool,
     /// Derive depth bounds from visible series.
+    #[default_value(true)]
     pub automatic_z: bool,
     /// Allow selected-view axes to adapt while the client enables chart interaction.
     /// False preserves the last displayed perimeter station, initially the standard edges.
     pub adaptive_axes: bool,
     /// Number of evenly spaced axis intervals.
+    #[default_value(5)]
     pub ticks: u32,
     /// X axis title.
     pub x_title: Arc<str>,
@@ -274,73 +245,46 @@ pub struct PlotFrame3d {
     /// Font variant.
     pub variant: u32,
     /// Metres per em on text planes.
+    #[default_value(0.25)]
     pub font_size: f32,
     /// Straight linear RGBA for axes and text.
+    #[default_value(0.45)]
     pub red: f32,
     /// Linear green.
+    #[default_value(0.8)]
     pub green: f32,
     /// Linear blue.
+    #[default_value(1.0)]
     pub blue: f32,
     /// Linear coverage alpha.
+    #[default_value(1.0)]
     pub alpha: f32,
     /// Straight linear RGBA for grid lines.
+    #[default_value(0.04)]
     pub grid_red: f32,
     /// Grid linear green.
+    #[default_value(0.18)]
     pub grid_green: f32,
     /// Grid linear blue.
+    #[default_value(0.24)]
     pub grid_blue: f32,
     /// Grid linear coverage alpha.
+    #[default_value(0.7)]
     pub grid_alpha: f32,
     /// Shaft width relative to the grid and tick line width.
+    #[default_value(1.0)]
     pub axis_width_scale: f32,
     /// Draw the horizontal X/Z grid, independently of the vertical walls and axes.
+    #[default_value(true)]
     pub floor_grid: bool,
     /// Width of a bar cap chamfer as a fraction of its shortest dimension.
     pub bar_bevel: f32,
     /// Show mark outlines, including highlighted edges; materials may provide their own feedback.
+    #[default_value(true)]
     pub mark_outlines: bool,
     /// Local physical line width.
+    #[default_value(0.015)]
     pub line_width: f32,
-}
-
-impl Default for PlotFrame3d {
-    fn default() -> Self {
-        Self {
-            width: 10.0,
-            height: 5.0,
-            depth: 10.0,
-            min_x: 0.0,
-            min_y: 0.0,
-            min_z: 0.0,
-            max_x: 10.0,
-            max_y: 100.0,
-            max_z: 10.0,
-            automatic_x: true,
-            automatic_y: true,
-            automatic_z: true,
-            adaptive_axes: false,
-            ticks: 5,
-            x_title: Arc::default(),
-            y_title: Arc::default(),
-            z_title: Arc::default(),
-            source: Arc::default(),
-            variant: 0,
-            font_size: 0.25,
-            red: 0.45,
-            green: 0.8,
-            blue: 1.0,
-            alpha: 1.0,
-            grid_red: 0.04,
-            grid_green: 0.18,
-            grid_blue: 0.24,
-            grid_alpha: 0.7,
-            mark_outlines: true,
-            axis_width_scale: 1.0,
-            floor_grid: true,
-            bar_bevel: 0.0,
-            line_width: 0.015,
-        }
-    }
 }
 
 macro_rules! frame_lifecycle {
@@ -399,7 +343,7 @@ macro_rules! chart_component {
     ($name:ident, $frame:ident, $required:ident, { $( $(#[$doc:meta])* $field:ident : $ty:ty = $default:expr ),* $(,)? }) => {
         /// Data-bound chart presentation. Series and labels are compact rows, not entities.
         #[repr(C)]
-        #[derive(Clone, Debug, PartialEq, SchemaComponent)]
+        #[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
         pub struct $name {
             /// Named prepared outputs from the binding on this entity.
             #[schema(rows)]
@@ -407,17 +351,7 @@ macro_rules! chart_component {
             /// Explicit source-row labels and highlights.
             #[schema(rows)]
             pub labels: Rows<PlotLabelRow>,
-            $( $(#[$doc])* pub $field: $ty, )*
-        }
-
-        impl Default for $name {
-            fn default() -> Self {
-                Self {
-                    series: Rows::default(),
-                    labels: Rows::default(),
-                    $( $field: $default, )*
-                }
-            }
+            $( $(#[$doc])* #[default_value($default)] pub $field: $ty, )*
         }
 
         impl ComponentLifecycle for $name {

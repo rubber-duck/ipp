@@ -28,10 +28,12 @@ fn fixture() -> (LifecycleWatchOutput, LifecycleWatchId, LifecycleObservation) {
     .unwrap();
     let entity = EntityId::from_bits(9);
     let member = output
-        .new_member(
-            LifecycleWatchTarget::Entity(entity),
-            LifecycleWatchKinds::ENTITY_DELETED,
-        )
+        .new_member(LifecycleWatchTarget {
+            entity,
+            component: 1,
+            lifetime: true,
+            fields: Default::default(),
+        })
         .unwrap();
     (
         output,
@@ -71,8 +73,6 @@ fn traffic_counts_only_retained_events_and_keeps_full_charge_after_drain_and_rem
     let retained = output.traffic().unwrap();
     assert_eq!(retained.queued_events, 2);
     assert_eq!(retained.queued_bytes, 2 * charged);
-    output.0.remove(member);
-    assert!(output.pop_front().is_none());
     assert_eq!(output.traffic(), Some(retained));
     output.0.retire();
     assert!(output.pop_front().is_none());

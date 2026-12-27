@@ -7,15 +7,16 @@ use crate::{
 use ipp_core::{
     HostRuntime, WorldPublicationId,
     services::asset_management::{
-        MAX_JOINTS,
+        MAX_SKIN_JOINTS,
         formats::{
             ipp_shader::{IppShaderTarget, lower},
             shader::{ShaderDefinition, ShaderParameterKind as Kind},
         },
     },
-    systems::render::{PublishedCustomMaterial, PublishedMaterialProperty},
+    systems::render::PublishedCustomMaterial,
 };
-use std::{collections::BTreeMap, fmt::Write};
+use ipp_render_scene::material::{record_count, varying_declarations};
+use std::fmt::Write;
 
 pub(super) struct MaterialProgram {
     pub shadow: Option<wgpu::RenderPipeline>,
@@ -135,7 +136,7 @@ pub(super) async fn compile(
     let lights = ipp_render_scene::lighting::MAX_DOMAIN_LIGHTS * 4;
     let lit = u8::from(definition.recipe.features & 8 != 0);
     let header = format!(
-        "#version 450\n#define IPP_MAX_JOINTS {MAX_JOINTS}\n#define IPP_MAX_LIGHTS {}\n#define IPP_SHADER_INTERFACE_VERSION 1\n#define IPP_PASS_SHADOW 0\n#define IPP_RECEIVES_LIGHT {lit}\nlayout(set=0,binding=0,std140) uniform Camera {{mat4 projection;vec4 u_camera;vec4 ambient_count;vec4 u_lights[{lights}];}};\n#define u_light_count int(ambient_count.w)\n#define u_ambient ambient_count.xyz\nlayout(set=3,binding=0,std140) uniform Properties {{uvec4 params[{words}];}};\n{declarations}",
+        "#version 450\n#define IPP_MAX_JOINTS {MAX_SKIN_JOINTS}\n#define IPP_MAX_LIGHTS {}\n#define IPP_SHADER_INTERFACE_VERSION 1\n#define IPP_PASS_SHADOW 0\n#define IPP_RECEIVES_LIGHT {lit}\nlayout(set=0,binding=0,std140) uniform Camera {{mat4 projection;vec4 u_camera;vec4 ambient_count;vec4 u_lights[{lights}];}};\n#define u_light_count int(ambient_count.w)\n#define u_ambient ambient_count.xyz\nlayout(set=3,binding=0,std140) uniform Properties {{uvec4 params[{words}];}};\n{declarations}",
         lights / 4
     );
     let vertex_body = if vertex.trim().is_empty() {
@@ -259,50 +260,13 @@ pub(super) async fn compile(
     })
 }
 
-fn varying_declarations<'a>(
-    source: &'a str,
-    qualifier: &str,
-) -> Result<(String, BTreeMap<&'a str, &'a str>), String> {
-    let mut result = String::new();
-    let mut varyings = BTreeMap::new();
-    for line in source.lines() {
-        let mut words = line.split_ascii_whitespace();
-        if words.next() == Some(qualifier) {
-            let ty = words.next().ok_or("Missing material varying type")?;
-            let name = words
-                .next()
-                .and_then(|name| name.strip_suffix(';'))
-                .ok_or("Invalid material varying declaration")?;
-            let mut characters = name.chars();
-            if !characters
-                .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-                || !characters.all(|value| value.is_ascii_alphanumeric() || value == '_')
-                || varyings.insert(name, ty).is_some()
-            {
-                return Err("Invalid or repeated material varying name".into());
-            }
-        } else {
-            writeln!(result, "{line}").unwrap();
-        }
-    }
-    Ok((result, varyings))
-}
-
-fn record_count(kind: Kind) -> usize {
-    match kind {
-        Kind::Mat2 => 2,
-        Kind::Mat3 => 3,
-        Kind::Mat4 => 4,
-        _ => 1,
-    }
-}
-
+#[derive(Clone)]
 pub(super) struct CustomDraw<'a> {
     pub program: &'a MaterialProgram,
     pub values: Vec<[u32; 4]>,
     pub textures: Vec<&'a wgpu::TextureView>,
     pub blended: bool,
+    pub casts_shadows: bool,
 }
 
 impl<'a> CustomDraw<'a> {
@@ -314,59 +278,25 @@ impl<'a> CustomDraw<'a> {
     ) -> Option<Self> {
         let shader =
             crate::scene::resource::<WebGpuShader>(host, publication, material.shader?.to_u64())?;
-        let Program::Mesh(program) = shader.program.as_ref()? else {
+        let Program::Mesh(program) = shader.gpu.as_ref()? else {
             return None;
         };
-        let definition = &shader.definition;
-        if definition.required_attributes & attributes != definition.required_attributes {
-            return None;
-        }
-        let mut values = vec![[material.alpha_mode, material.alpha_cutoff.to_bits(), 0, 0]];
-        let mut textures = Vec::new();
-        for (name, kind) in &definition.parameters {
-            match material.properties.get(name.as_str())? {
-                PublishedMaterialProperty::Resource(Some(key)) if *kind == Kind::Texture2D => {
-                    textures.push(
-                        &crate::scene::resource::<crate::assets::WebGpuTexture>(
-                            host,
-                            publication,
-                            key.to_u64(),
-                        )?
-                        .texture
-                        .as_ref()?
-                        .2,
-                    );
-                }
-                PublishedMaterialProperty::Value(value)
-                    if Kind::from_value(value).ok()? == *kind =>
-                {
-                    if let Some(floats) = value.floats() {
-                        let count = record_count(*kind);
-                        for column in floats.chunks(floats.len() / count) {
-                            let mut record = [0; 4];
-                            for (output, input) in record.iter_mut().zip(column) {
-                                *output = input.to_bits();
-                            }
-                            values.push(record);
-                        }
-                    } else {
-                        let word = match value {
-                            ipp_core::DynamicValue::I32(value) => *value as u32,
-                            ipp_core::DynamicValue::U32(value) => *value,
-                            ipp_core::DynamicValue::Bool(value) => u32::from(*value),
-                            _ => return None,
-                        };
-                        values.push([word, 0, 0, 0]);
-                    }
-                }
-                _ => return None,
-            }
-        }
+        let parameters = ipp_render_scene::material::resolve(
+            &shader.source,
+            material,
+            attributes,
+            program.shadow.is_some(),
+            vec![[material.alpha_mode, material.alpha_cutoff.to_bits(), 0, 0]],
+            |key| {
+                Some(&crate::assets::WebGpuTexture::allocation(host, publication, key.to_u64())?.2)
+            },
+        )?;
         Some(Self {
             program,
-            values,
-            textures,
-            blended: material.alpha_mode == 2,
+            values: parameters.values,
+            textures: parameters.textures,
+            blended: parameters.blended,
+            casts_shadows: parameters.casts_shadows,
         })
     }
 

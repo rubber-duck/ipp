@@ -50,6 +50,7 @@ fn main() {
                     "surface-intersection-fragment.glsl",
                 ),
                 ("// CANVAS_CLIP", "canvas-clip.glsl"),
+                ("// REFLECTION_RECEIVER", "reflection.glsl"),
             ] {
                 if source.contains(marker) {
                     let shared = std::fs::read_to_string(source_directory.join(file))

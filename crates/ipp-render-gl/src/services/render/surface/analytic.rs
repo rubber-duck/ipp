@@ -40,7 +40,7 @@ pub(in crate::services::render) fn eligible(surface: &SceneOutputSurface) -> boo
 
 /// Invert the completed clip transform in f64, including perspective and shear.
 /// Partial pivoting avoids assumptions about camera or model matrix layout.
-fn inverse(matrix: [f32; 16]) -> Result<[f32; 16], RenderError> {
+pub(in crate::services::render) fn inverse(matrix: [f32; 16]) -> Result<[f32; 16], RenderError> {
     let mut rows = [[0.0_f64; 8]; 4];
     for row in 0..4 {
         for column in 0..4 {

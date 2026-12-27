@@ -569,6 +569,10 @@
       "browser"
     ]
   },
+  "dist/tests/rendering/skinning.native.test.js": {
+    "builds": ["typescript", "skinning-fixtures", "gles-host-instrumentation", "browser:render-instrumentation"],
+    "requirements": ["node", "npm", "browser", "gles"]
+  },
   "dist/tests/rendering/skinning.test.js": {
     "builds": [
       "typescript",
@@ -769,15 +773,7 @@
       "browser"
     ]
   },
-  "dist/tests/gallery/platformer.browser.test.js": {
-    "builds": ["typescript", "gallery", "gallery-fixtures"],
-    "requirements": ["node", "npm", "browser"]
-  },
   "dist/tests/gallery/cockpit-camera.browser.test.js": {
-    "builds": ["typescript", "gallery", "gallery-fixtures"],
-    "requirements": ["node", "npm", "browser"]
-  },
-  "dist/tests/gallery/cockpit-lights.browser.test.js": {
     "builds": ["typescript", "gallery", "gallery-fixtures"],
     "requirements": ["node", "npm", "browser"]
   },

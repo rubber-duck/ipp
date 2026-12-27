@@ -1,7 +1,7 @@
 import { useTextMeasurements } from "../text-measurement.js";
 import { KitLayout, useGuiKitLayout, LAYOUT_COLUMN, Row } from "../layout.js";
 
-import type { ValueChangeHandler } from "./value-synchronization.js";
+import type { SliderChangeHandler } from "./value-synchronization.js";
 import { useEntityId } from "../../scope/identity.js";
 /**
  * A rotary knob: the runtime's slider presented as a dial in its cut
@@ -56,7 +56,7 @@ export interface KnobProps extends SliderCompositeProps {
   /** The initial value while `value` is omitted; the origin, or the minimum. */
   readonly defaultValue?: number;
   /** The runtime committed a new value; return async acceptance before convergence. */
-  readonly onChange?: ValueChangeHandler<number>;
+  readonly onChange?: SliderChangeHandler<number>;
   /** The value the arc runs from, such as zero on a bipolar knob. */
   readonly origin?: number;
   /** Captions of the minimum and maximum at the sweep's ends; shown by default. */
@@ -106,8 +106,9 @@ export function Knob(inputProps: KnobProps) {
   const state = useScalarValue(
     value === undefined ? undefined : [value],
     [initial],
-    onChange && ((values) => onChange(values[0]!)),
+    onChange && ((values, isLatest) => onChange(values[0]!, isLatest)),
     ref,
+    true,
   );
   const tones = textTones(disabled);
   const text = (number: number) => withUnits(format(number), units);

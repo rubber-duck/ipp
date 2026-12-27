@@ -38,7 +38,7 @@ export interface CockpitWheelDriver extends CockpitDriver {
 function renderedFocus(state: CockpitState) {
   const camera = cockpitFields(
     state.scene,
-    "cockpit-camera",
+    "gallery-camera",
     state.componentIds.Transform!,
   );
   const surface = state.scene.entities.find(
@@ -105,7 +105,7 @@ export async function exerciseCockpitWheel(driver: CockpitWheelDriver) {
     );
   const camera = cockpitFields(
     initial.scene,
-    "cockpit-camera",
+    "gallery-camera",
     initial.componentIds.Transform!,
   );
   const timings: number[] = [];
@@ -209,7 +209,9 @@ export async function exerciseCockpitWheel(driver: CockpitWheelDriver) {
     "the native scroll fixture actually overflows",
   );
   const amount = Math.min(20, Number(bodyBefore.capacity_y) / 2);
-  const scrolled = await wheel(0, "cockpit-content-0", [0, amount], 0.96);
+  // Aim at the gap between the two columns, clear of the right-hand controls
+  // and the scrollbar that appears when this fixture shortens the viewport.
+  const scrolled = await wheel(0, "cockpit-content-0", [0, amount], 0.485);
   close(
     await focus(),
     0,
@@ -233,19 +235,19 @@ export async function exerciseCockpitWheel(driver: CockpitWheelDriver) {
   );
 
   await driver.contentHeight(0, null);
-  await driver.options({ gain: 1 });
-  await wheel(0, "cockpit-gain/slider", [0, -40]);
+  await driver.options({ panelOpacity: 1 });
+  await wheel(0, "cockpit-opacity/slider", [0, -40]);
   close(
     await focus(),
     0,
     "a value control at its bound still owns wheel input",
   );
   close(
-    Number((await driver.state()).options.gain),
+    Number((await driver.state()).options.panelOpacity),
     1,
     "the bound value remains clamped",
   );
-  await wheel(0, "cockpit-pulse", [40, 0]);
+  await wheel(0, "cockpit-next", [40, 0]);
   close(await focus(), 0, "button hits never become unused chrome");
   await wheel("background", "", [40, 0]);
   close(await focus(), 0, "the scene background does not move the windows");
@@ -270,7 +272,6 @@ export async function exerciseCockpitWheel(driver: CockpitWheelDriver) {
   await driver.capture("cockpit-wheel-flat");
   await driver.options({ carousel: 0 });
   await driver.advance(0.3);
-  await driver.press(0, "cockpit-control-tab/gui");
   const previous = await navigationControl("cockpit-previous", false);
   // Prepare wheel tracking while already clamped at zero. Later deltas reuse
   // that controller without reauthoring the surrounding pane Worlds.
@@ -304,7 +305,7 @@ export async function exerciseCockpitWheel(driver: CockpitWheelDriver) {
   await driver.capture("cockpit-wheel-last");
   const final = await driver.state();
   assert.deepEqual(
-    cockpitFields(final.scene, "cockpit-camera", final.componentIds.Transform!),
+    cockpitFields(final.scene, "gallery-camera", final.componentIds.Transform!),
     camera,
     "wheel movement keeps the authored Camera fixed",
   );

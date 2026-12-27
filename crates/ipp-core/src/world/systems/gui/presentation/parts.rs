@@ -8,6 +8,8 @@
 //! shapes can extend it without changing existing indices.
 
 use super::part_style::GuiSkinState;
+use crate::components::rows::SchemaRow;
+use crate::services::asset_management::AssetSource;
 use crate::{DynamicPropertyKind, DynamicValue, ErrorReason};
 
 /// Stable named paint part of one GUI entity's generated primitives.
@@ -68,80 +70,52 @@ pub enum GuiPrimitivePart {
     Marker,
 }
 
-impl GuiPrimitivePart {
-    /// Stable part name; a skin base part's name is its authored skin name.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Background => "background",
-            Self::Fill => "fill",
-            Self::Label => "label",
-            Self::Icon => "icon",
-            Self::FocusRing => "focusRing",
-            Self::Caret => "caret",
-            Self::Selection => "selection",
-            Self::Composition => "composition",
-            Self::ScrollTrackX => "scrollTrackX",
-            Self::ScrollThumbX => "scrollThumbX",
-            Self::ScrollTrackY => "scrollTrackY",
-            Self::ScrollThumbY => "scrollThumbY",
-            Self::Track => "track",
-            Self::Ticks => "ticks",
-            Self::Decrement => "decrement",
-            Self::Increment => "increment",
-            Self::DecrementMark => "decrementMark",
-            Self::IncrementMark => "incrementMark",
-            Self::Marker => "marker",
+// The skin contract predates some paint identities. Its indices are
+// independent of enum order, which also participates in paint sorting.
+macro_rules! base_parts {
+    ($($index:literal => $part:ident: $name:literal),+ $(,)?) => {
+        /// Base parts in part-index order.
+        pub const GUI_BASE_PARTS: [GuiPrimitivePart; 18] = [$(GuiPrimitivePart::$part),+];
+
+        impl GuiPrimitivePart {
+            /// Stable part name used by authoring clients.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$part => $name,)+
+                    Self::Composition => "composition",
+                }
+            }
         }
-    }
+
+        /// Provisional composition uses the skin of the label it underlines.
+        pub const fn base_part_index(part: GuiPrimitivePart) -> u32 {
+            match part {
+                $(GuiPrimitivePart::$part => $index,)+
+                GuiPrimitivePart::Composition => base_part_index(GuiPrimitivePart::Label),
+            }
+        }
+    };
 }
 
-/// Base parts in part-index order.
-pub const GUI_BASE_PARTS: [GuiPrimitivePart; 18] = [
-    GuiPrimitivePart::Background,
-    GuiPrimitivePart::Fill,
-    GuiPrimitivePart::Label,
-    GuiPrimitivePart::Icon,
-    GuiPrimitivePart::FocusRing,
-    GuiPrimitivePart::ScrollTrackX,
-    GuiPrimitivePart::ScrollThumbX,
-    GuiPrimitivePart::ScrollTrackY,
-    GuiPrimitivePart::ScrollThumbY,
-    GuiPrimitivePart::Caret,
-    GuiPrimitivePart::Selection,
-    GuiPrimitivePart::Track,
-    GuiPrimitivePart::Ticks,
-    GuiPrimitivePart::Decrement,
-    GuiPrimitivePart::Increment,
-    GuiPrimitivePart::DecrementMark,
-    GuiPrimitivePart::IncrementMark,
-    GuiPrimitivePart::Marker,
-];
-
-/// Index of a base part in [`GUI_BASE_PARTS`].
-///
-/// The provisional composition underline is a paint identity, not a skin
-/// part: it resolves through the `Label` it underlines.
-pub const fn base_part_index(part: GuiPrimitivePart) -> u32 {
-    match part {
-        GuiPrimitivePart::Background => 0,
-        GuiPrimitivePart::Fill => 1,
-        GuiPrimitivePart::Label | GuiPrimitivePart::Composition => 2,
-        GuiPrimitivePart::Icon => 3,
-        GuiPrimitivePart::FocusRing => 4,
-        GuiPrimitivePart::ScrollTrackX => 5,
-        GuiPrimitivePart::ScrollThumbX => 6,
-        GuiPrimitivePart::ScrollTrackY => 7,
-        GuiPrimitivePart::ScrollThumbY => 8,
-        GuiPrimitivePart::Caret => 9,
-        GuiPrimitivePart::Selection => 10,
-        GuiPrimitivePart::Track => 11,
-        GuiPrimitivePart::Ticks => 12,
-        GuiPrimitivePart::Decrement => 13,
-        GuiPrimitivePart::Increment => 14,
-        GuiPrimitivePart::DecrementMark => 15,
-        GuiPrimitivePart::IncrementMark => 16,
-        GuiPrimitivePart::Marker => 17,
-    }
+base_parts! {
+    0 => Background: "background",
+    1 => Fill: "fill",
+    2 => Label: "label",
+    3 => Icon: "icon",
+    4 => FocusRing: "focusRing",
+    5 => ScrollTrackX: "scrollTrackX",
+    6 => ScrollThumbX: "scrollThumbX",
+    7 => ScrollTrackY: "scrollTrackY",
+    8 => ScrollThumbY: "scrollThumbY",
+    9 => Caret: "caret",
+    10 => Selection: "selection",
+    11 => Track: "track",
+    12 => Ticks: "ticks",
+    13 => Decrement: "decrement",
+    14 => Increment: "increment",
+    15 => DecrementMark: "decrementMark",
+    16 => IncrementMark: "incrementMark",
+    17 => Marker: "marker",
 }
 
 /// Base part at an index of [`GUI_BASE_PARTS`].
@@ -282,32 +256,86 @@ impl GuiPartId {
     }
 }
 
-/// One skin part appearance property in stable property order, which every
-/// paint part row keeps at the same index.
-///
-/// Lengths are final logical units unless stated otherwise. Per-corner Vec4
-/// properties run `[top-left, top-right, bottom-right, bottom-left]` in the part's
-/// own orientation, and paint clamps each corner's length so the lengths of two
-/// corners never overlap along the side they share.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GuiPartProperty {
+// The persisted row and the resolved style share property order and types.
+// Only the row carries a key. Only the style remembers which entity supplied paint.
+macro_rules! paint_properties {
+    ($($(#[$doc:meta])* $variant:ident => $field:ident: $ty:ty),+ $(,)?) => {
+        /// Skin appearance in stable row order. Lengths are final logical units
+        /// unless stated otherwise. Corners run clockwise from the top left.
+        #[repr(u32)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum GuiPartProperty {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl GuiPartProperty {
+            /// Number of appearance properties, excluding the row key.
+            pub const COUNT: u32 = GuiPaintPart::LAYOUT.property_count() - 1;
+
+            /// Every property in layout order.
+            pub const ALL: [Self; Self::COUNT as usize] = [$(Self::$variant),+];
+        }
+
+        /// One compact theme or skin row, addressed by its part identity.
+        #[derive(Clone, Debug, Default, PartialEq, SchemaRow)]
+        pub struct GuiPaintPart {
+            $($(#[$doc])* pub $field: Option<$ty>,)+
+            /// Encoded GuiPartId.
+            pub part: u32,
+        }
+
+        impl GuiPaintPart {
+            pub(super) fn style(&self) -> GuiPartStyle {
+                GuiPartStyle {
+                    authored: true,
+                    $($field: Clone::clone(&self.$field),)+
+                    paint_owner: None,
+                }
+            }
+        }
+
+        /// Appearance resolved from a control's overrides and its theme.
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct GuiPartStyle {
+            pub(crate) authored: bool,
+            $($(#[$doc])* pub $field: Option<$ty>,)+
+            pub(crate) paint_owner: Option<crate::EntityId>,
+        }
+
+        impl GuiPartStyle {
+            /// Fill absent properties from a less specific source.
+            pub(in crate::world::systems::gui) fn inherit(&mut self, next: &Self) {
+                self.authored |= next.authored;
+                if self.paint.is_none() {
+                    self.paint_owner = next.paint_owner;
+                }
+                $(
+                    if self.$field.is_none() {
+                        self.$field.clone_from(&next.$field);
+                    }
+                )+
+            }
+        }
+    };
+}
+
+paint_properties! {
     /// `color`: Vec4 in 0..=1; the solid fill or stroke colour.
-    Color = 0,
+    Color => color: [f32; 4],
     /// `opacity`: F32 in 0..=1.
-    Opacity,
+    Opacity => opacity: f32,
     /// `scale`: Vec2.
-    Scale,
-    /// `align_x`: F32; horizontal placement of an indicator part, clamped when painted.
-    AlignX,
+    Scale => scale: [f32; 2],
+    /// `align_x`: F32; horizontal placement of a checkbox indicator, clamped to -1..=1 when painted.
+    AlignX => align_x: f32,
     /// `asset`: Asset; drawing or bitmap source.
-    Asset,
+    Asset => asset: AssetSource,
     /// `corner_radius`: Vec2, non-negative; elliptical radii of every uncut corner.
-    CornerRadius,
+    CornerRadius => corner_radius: [f32; 2],
     /// `border_width`: F32, non-negative; border ring width, or stroke thickness.
-    BorderWidth,
+    BorderWidth => border_width: f32,
     /// `border_color`: Vec4 in 0..=1.
-    BorderColor,
+    BorderColor => border_color: [f32; 4],
     /// `fill_mode`: F32; 0 solid, 1 linear, 2 radial, 3 hue, 4 saturation-value.
     /// Hue paints the hue circle along the gradient axis, from red at
     /// `gradient_start` through yellow, green, cyan, blue and magenta to red at
@@ -316,127 +344,85 @@ pub enum GuiPartProperty {
     /// orientation. Both paint the HSV model's opaque sRGB colour at every point,
     /// which `color` does not change; `opacity` and an inherited tint or opacity
     /// apply as to every fill.
-    FillMode,
+    FillMode => fill_mode: f32,
     /// `gradient_start`: Vec2.
-    GradientStart,
+    GradientStart => gradient_start: [f32; 2],
     /// `gradient_end`: Vec2.
-    GradientEnd,
+    GradientEnd => gradient_end: [f32; 2],
     /// `gradient_color0`: Vec4 in 0..=1.
-    GradientColor0,
+    GradientColor0 => gradient_color0: [f32; 4],
     /// `gradient_color1`: Vec4 in 0..=1.
-    GradientColor1,
+    GradientColor1 => gradient_color1: [f32; 4],
     /// `gradient_radius`: F32, non-negative.
-    GradientRadius,
+    GradientRadius => gradient_radius: f32,
     /// `glow_color`: Vec4 in 0..=1.
-    GlowColor,
+    GlowColor => glow_color: [f32; 4],
     /// `glow_intensity`: F32, non-negative.
-    GlowIntensity,
+    GlowIntensity => glow_intensity: f32,
     /// `glow_radius`: F32, non-negative; outward reach from the outer contour.
-    GlowRadius,
+    GlowRadius => glow_radius: f32,
     /// `glow_falloff`: F32, non-negative.
-    GlowFalloff,
+    GlowFalloff => glow_falloff: f32,
     /// `glow_inner_radius`: F32, non-negative; inward reach from the outer contour,
     /// over the fill and beneath the border.
-    GlowInnerRadius,
+    GlowInnerRadius => glow_inner_radius: f32,
     /// `corner_cut`: Vec4, non-negative; 45-degree cut length per corner. An uncut
     /// corner keeps `corner_radius`.
-    CornerCut,
+    CornerCut => corner_cut: [f32; 4],
     /// `corner_accent`: Vec4, non-negative; span per corner, along both edges from
     /// the rectangle's corner, where the border is `corner_accent_width` thick.
-    CornerAccent,
+    CornerAccent => corner_accent: [f32; 4],
     /// `corner_accent_width`: F32, non-negative; border width inside accent spans,
     /// which keep `border_width` while it is absent.
-    CornerAccentWidth,
+    CornerAccentWidth => corner_accent_width: f32,
     /// `shape`: F32; 0 box, 1 stroke, 2 arc. A stroke and an arc are painted by
     /// the fill, `border_width` thick, without a border ring.
-    Shape,
+    Shape => shape: f32,
     /// `stroke_a`: Vec4 in 0..=1; first stroke segment `[x0, y0, x1, y1]`
     /// normalised to the part rectangle, with butt caps. Segments meeting at an end
     /// point leave a notch outside the joint unless one extends past it.
-    StrokeA,
+    StrokeA => stroke_a: [f32; 4],
     /// `stroke_b`: Vec4 in 0..=1; second stroke segment, painting nothing when
     /// its end points coincide.
-    StrokeB,
+    StrokeB => stroke_b: [f32; 4],
     /// `arc_start`: F32, any finite value; the arc's first end in turns,
     /// clockwise from twelve o'clock, taken modulo one turn, so a looping clip
     /// from 0 to 1 turns an arc without a jump. Absent is 0. The arc's ring has
     /// its outer edge on the circle inscribed in the shorter side of the part
     /// rectangle and is `border_width` thick, with butt ends.
-    ArcStart,
+    ArcStart => arc_start: f32,
     /// `arc_sweep`: F32, any finite value; the arc's extent in turns from
     /// `arc_start`, clockwise when positive and counter-clockwise when negative.
     /// A whole turn or more is the full ring and zero paints nothing; absent is
     /// the full ring.
-    ArcSweep,
+    ArcSweep => arc_sweep: f32,
     /// `arc_dashes`: Vec2 `[cells, duty]`; dash cells per turn laid from
     /// `arc_start` along the sweep, non-negative, zero for a solid arc, and the
     /// fraction in 0..=1 of each cell its centred dash covers. A whole number of
     /// cells divides a full ring evenly. Absent is solid.
-    ArcDashes,
+    ArcDashes => arc_dashes: [f32; 2],
     /// `fill_hue`: F32, any finite value; the saturation-value fill's hue in turns
     /// from red, taken modulo one turn. Absent is red.
-    FillHue,
+    FillHue => fill_hue: f32,
     /// `checker_size`: F32, non-negative; cell side of a checkerboard beneath a
     /// box's fill, inside its border, from the part's top-left corner. Zero or
     /// absent paints none. A translucent fill composites over it in linear light,
     /// its alpha being linear coverage. A box with a checker paints no corner
     /// accents, and strokes and arcs paint no checker.
-    CheckerSize,
+    CheckerSize => checker_size: f32,
     /// `checker_color0`: Vec4 in 0..=1; the corner cell's colour. Absent is white.
-    CheckerColor0,
+    CheckerColor0 => checker_color0: [f32; 4],
     /// `checker_color1`: Vec4 in 0..=1; the other cells' colour. Absent is black.
-    CheckerColor1,
+    CheckerColor1 => checker_color1: [f32; 4],
     /// `paint`: Bool; select the row owner's CanvasPaint.
-    Paint,
+    Paint => paint: bool,
     /// `paint_data`: Vec4 of finite per-part paint inputs.
-    PaintData,
+    PaintData => paint_data: [f32; 4],
     /// `outset`: Vec2 of signed paint-only logical lengths.
-    Outset,
+    Outset => outset: [f32; 2],
 }
 
 impl GuiPartProperty {
-    /// Number of part properties.
-    pub const COUNT: u32 = 35;
-
-    /// Every property in layout order; `ALL[i] as u32 == i`.
-    pub const ALL: [Self; Self::COUNT as usize] = [
-        Self::Color,
-        Self::Opacity,
-        Self::Scale,
-        Self::AlignX,
-        Self::Asset,
-        Self::CornerRadius,
-        Self::BorderWidth,
-        Self::BorderColor,
-        Self::FillMode,
-        Self::GradientStart,
-        Self::GradientEnd,
-        Self::GradientColor0,
-        Self::GradientColor1,
-        Self::GradientRadius,
-        Self::GlowColor,
-        Self::GlowIntensity,
-        Self::GlowRadius,
-        Self::GlowFalloff,
-        Self::GlowInnerRadius,
-        Self::CornerCut,
-        Self::CornerAccent,
-        Self::CornerAccentWidth,
-        Self::Shape,
-        Self::StrokeA,
-        Self::StrokeB,
-        Self::ArcStart,
-        Self::ArcSweep,
-        Self::ArcDashes,
-        Self::FillHue,
-        Self::CheckerSize,
-        Self::CheckerColor0,
-        Self::CheckerColor1,
-        Self::Paint,
-        Self::PaintData,
-        Self::Outset,
-    ];
-
     /// Property at a layout index.
     pub const fn from_index(index: u32) -> Option<Self> {
         if index < Self::COUNT {
@@ -451,86 +437,14 @@ impl GuiPartProperty {
         self as u32
     }
 
-    /// Row property name, as generated clients see it.
+    /// Row property name as generated clients see it.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Color => "color",
-            Self::Opacity => "opacity",
-            Self::Scale => "scale",
-            Self::AlignX => "align_x",
-            Self::Asset => "asset",
-            Self::CornerRadius => "corner_radius",
-            Self::BorderWidth => "border_width",
-            Self::BorderColor => "border_color",
-            Self::FillMode => "fill_mode",
-            Self::GradientStart => "gradient_start",
-            Self::GradientEnd => "gradient_end",
-            Self::GradientColor0 => "gradient_color0",
-            Self::GradientColor1 => "gradient_color1",
-            Self::GradientRadius => "gradient_radius",
-            Self::GlowColor => "glow_color",
-            Self::GlowIntensity => "glow_intensity",
-            Self::GlowRadius => "glow_radius",
-            Self::GlowFalloff => "glow_falloff",
-            Self::GlowInnerRadius => "glow_inner_radius",
-            Self::CornerCut => "corner_cut",
-            Self::CornerAccent => "corner_accent",
-            Self::CornerAccentWidth => "corner_accent_width",
-            Self::Shape => "shape",
-            Self::StrokeA => "stroke_a",
-            Self::StrokeB => "stroke_b",
-            Self::ArcStart => "arc_start",
-            Self::ArcSweep => "arc_sweep",
-            Self::ArcDashes => "arc_dashes",
-            Self::FillHue => "fill_hue",
-            Self::CheckerSize => "checker_size",
-            Self::CheckerColor0 => "checker_color0",
-            Self::CheckerColor1 => "checker_color1",
-            Self::Paint => "paint",
-            Self::PaintData => "paint_data",
-            Self::Outset => "outset",
-        }
+        GuiPaintPart::LAYOUT.properties[self.index() as usize].name
     }
 
     /// Exact storage type.
     pub const fn kind(self) -> DynamicPropertyKind {
-        match self {
-            Self::Color
-            | Self::BorderColor
-            | Self::GradientColor0
-            | Self::GradientColor1
-            | Self::GlowColor
-            | Self::CornerCut
-            | Self::CornerAccent
-            | Self::StrokeA
-            | Self::StrokeB
-            | Self::CheckerColor0
-            | Self::CheckerColor1
-            | Self::PaintData => DynamicPropertyKind::Vec4,
-            Self::Scale
-            | Self::CornerRadius
-            | Self::GradientStart
-            | Self::GradientEnd
-            | Self::ArcDashes
-            | Self::Outset => DynamicPropertyKind::Vec2,
-            Self::Paint => DynamicPropertyKind::Bool,
-            Self::Asset => DynamicPropertyKind::Asset,
-            Self::Opacity
-            | Self::AlignX
-            | Self::BorderWidth
-            | Self::FillMode
-            | Self::GradientRadius
-            | Self::GlowIntensity
-            | Self::GlowRadius
-            | Self::GlowFalloff
-            | Self::GlowInnerRadius
-            | Self::CornerAccentWidth
-            | Self::Shape
-            | Self::ArcStart
-            | Self::ArcSweep
-            | Self::FillHue
-            | Self::CheckerSize => DynamicPropertyKind::F32,
-        }
+        GuiPaintPart::LAYOUT.properties[self.index() as usize].kind
     }
 
     /// Whether numeric animation may target it: numeric properties only.

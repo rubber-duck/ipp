@@ -55,6 +55,12 @@ const routedKeys: ReadonlySet<string> = new Set([
 ]);
 
 export interface CanvasGuiInputOptions extends GuiPhysicalContextOptions {
+  /** Let a custom host keep its own canvas gestures and shortcuts. Captured pointers stay routed until release. */
+  readonly acceptCanvasEvent?: (
+    event: PointerEvent | WheelEvent | KeyboardEvent,
+  ) => boolean;
+  /** In multiline fields, submit with plain Enter and insert a break with Shift+Enter. */
+  readonly submitOnEnter?: boolean;
   readonly unhandledInputGate?: GuiUnhandledInputGate;
   /** Opt one exact focused input into an application HTML form. */
   readonly textForm?: (
@@ -131,7 +137,7 @@ export function attachCanvasGuiInput(
   canvas: HTMLCanvasElement,
   context: GuiPhysicalContext,
   options: CanvasGuiInputOptions,
-): () => void {
+): (() => void) & { flushText(): Promise<void> } {
   let live = true;
   let htmlInput: HtmlInputBinding | undefined;
   const gateGeneration = openUnhandledInputGate(options.unhandledInputGate);
@@ -139,6 +145,7 @@ export function attachCanvasGuiInput(
   let epoch = 0;
   let clientComposition = "";
   let working = false;
+  let editing = Promise.resolve();
   let nativePendingBytes = 0;
   const nativePending: {
     command: BrowserGuiInputCommand;
@@ -158,7 +165,6 @@ export function attachCanvasGuiInput(
     wheelStep = DEFAULT_GUI_WHEEL_STEP;
   }
   const drainNative = async () => {
-    if (working) return;
     working = true;
     try {
       while (live && !context.isClosed && nativePending.length) {
@@ -290,11 +296,12 @@ export function attachCanvasGuiInput(
         throw new Error("Native text ingress capacity exceeded");
       nativePendingBytes += bytes;
       nativePending.push({ command, epoch, bytes });
-      void drainNative();
+      if (!working) editing = drainNative();
     },
   };
   const bridge = attachTextBridge(canvas.parentElement ?? document.body, sink, {
     onError: report,
+    submitOnEnter: options.submitOnEnter ?? false,
     retainFocus: (target) => htmlInput?.contains(target) ?? false,
     getFocusToken: model.token,
     readCommitted: () => {
@@ -597,7 +604,13 @@ export function attachCanvasGuiInput(
     }
   };
   const down = (event: PointerEvent) => {
-    if (!live || event.button < 0 || event.button > 2) return;
+    if (
+      !live ||
+      event.button < 0 ||
+      event.button > 2 ||
+      options.acceptCanvasEvent?.(event) === false
+    )
+      return;
     if (event.button !== 0) {
       event.preventDefault();
       send({
@@ -623,6 +636,11 @@ export function attachCanvasGuiInput(
     event.preventDefault();
   };
   const move = (event: PointerEvent) => {
+    if (
+      !captures.has(pointerId(event)) &&
+      options.acceptCanvasEvent?.(event) === false
+    )
+      return;
     const input: GuiPhysicalInput = {
       kind: "pointerMove",
       pointer: pointerId(event),
@@ -639,6 +657,11 @@ export function attachCanvasGuiInput(
   };
   const up = (event: PointerEvent) => {
     if (event.button < 0 || event.button > 2) return;
+    if (
+      !captures.has(pointerId(event)) &&
+      options.acceptCanvasEvent?.(event) === false
+    )
+      return;
     if (event.button !== 0) {
       send({
         kind: "pointerUp",
@@ -671,6 +694,7 @@ export function attachCanvasGuiInput(
     release(pointerId(event));
   };
   const wheel = (event: WheelEvent) => {
+    if (options.acceptCanvasEvent?.(event) === false) return;
     const [x, y] = wheelDeltaToLogical(
       event.deltaX,
       event.deltaY,
@@ -686,6 +710,7 @@ export function attachCanvasGuiInput(
     event.preventDefault();
   };
   const key = (event: KeyboardEvent) => {
+    if (options.acceptCanvasEvent?.(event) === false) return;
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey)
       return;
     const key = keyboardKeyToGuiKey(event.key, event.shiftKey);
@@ -780,11 +805,14 @@ export function attachCanvasGuiInput(
       notifyCancellation(pointer);
     }
   });
-  return () => {
+  function disconnect() {
     unsubscribe();
     cancelNative();
     detach();
-  };
+  }
+  // An external submit button or a view change must not overtake edits
+  // already received by the native bridge.
+  return Object.assign(disconnect, { flushText: () => editing });
 }
 
 /** Snapshot the configuration retained by a physical context and DOM listeners. */
@@ -823,6 +851,8 @@ function sameInputConfiguration(
       right.wheelStep ?? DEFAULT_GUI_WHEEL_STEP,
     ) &&
     left.awaitPointerDown === right.awaitPointerDown &&
+    left.acceptCanvasEvent === right.acceptCanvasEvent &&
+    left.submitOnEnter === right.submitOnEnter &&
     left.unhandledInputGate === right.unhandledInputGate &&
     a.length === b.length &&
     a.every((value, index) => value === b[index])

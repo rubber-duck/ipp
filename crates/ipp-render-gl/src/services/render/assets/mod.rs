@@ -11,4 +11,3 @@ pub(super) mod loaders;
 pub(super) mod paths;
 mod strokes;
 pub(super) mod surface_resources;
-mod triangle_order;

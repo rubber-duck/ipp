@@ -10,7 +10,7 @@ import {
   type GuiKitLayout,
 } from "../layout.js";
 
-import type { ValueChangeHandler } from "./value-synchronization.js";
+import type { SliderChangeHandler } from "./value-synchronization.js";
 import { useEntityId } from "../../scope/identity.js";
 /**
  * A slider with its caption, a formatted readout of its value with units,
@@ -61,7 +61,7 @@ export interface LabelledSliderProps extends SliderCompositeProps {
   /** The initial value while `value` is omitted; the origin, or the minimum. */
   readonly defaultValue?: number;
   /** The runtime committed a new value; return async acceptance before convergence. */
-  readonly onChange?: ValueChangeHandler<number>;
+  readonly onChange?: SliderChangeHandler<number>;
   /** The value the fill runs from, such as zero on a bipolar slider. */
   readonly origin?: number;
   /** Along a vertical rail, minimum at the bottom. */
@@ -110,8 +110,9 @@ export function LabelledSlider(inputProps: LabelledSliderProps) {
   const state = useScalarValue(
     value === undefined ? undefined : [value],
     [initial],
-    onChange && ((values) => onChange(values[0]!)),
+    onChange && ((values, isLatest) => onChange(values[0]!, isLatest)),
     ref,
+    true,
   );
   const tones = textTones(disabled);
   const text = (number: number) => withUnits(format(number), units);

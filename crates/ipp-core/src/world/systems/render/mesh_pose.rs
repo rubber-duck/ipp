@@ -4,14 +4,11 @@ use super::RenderReadAccess;
 use crate::{
     ComponentValue, EntityId, ErrorReason, MeshKey,
     components::schema::ComponentLifecycle,
-    services::asset_management::{
-        AssetDemandSelection, AssetManagementService, formats::mesh_metadata::MeshMetadata,
-    },
+    services::asset_management::{AssetManagementService, formats::mesh_metadata::MeshMetadata},
     systems::asset_dependencies::{AssetSourceKeyCache, cached_source_key, source_key_from_fields},
     world::{WorldMutationState, WorldSimulationState},
 };
 use ipp_schema_derive::SchemaComponent;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Interpolate the entity's MeshInstance toward a corresponding immutable mesh.
@@ -27,13 +24,7 @@ pub struct MeshPose {
 }
 
 impl ComponentLifecycle for MeshPose {
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 1,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
+    crate::components::lifecycle::asset_fields!(crate::MESH_TYPE => source, variant);
 
     fn validate_field(&self, offset: u32) -> Result<(), ErrorReason> {
         if offset == std::mem::offset_of!(Self, source) as u32 {
@@ -55,16 +46,6 @@ impl ComponentLifecycle for MeshPose {
             return Err(ErrorReason::InvalidValue);
         }
         Ok(())
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::MESH_TYPE,
-                &self.source,
-                self.variant,
-            ));
-        }
     }
 }
 

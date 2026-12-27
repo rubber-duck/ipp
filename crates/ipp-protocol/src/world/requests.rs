@@ -448,17 +448,6 @@ pub fn decode_world_request(
         REQUEST_LIFECYCLE_DIAGNOSTICS => {
             RequestBody::LifecycleDiagnostics(r.lifecycle_diagnostic_query()?)
         }
-        REQUEST_LIFECYCLE_SUBSCRIBE => RequestBody::LifecycleSubscription(
-            ipp_core::systems::lifecycle_publisher::LifecyclePublisherCommand::Subscribe {
-                subscription: r.lifecycle_subscription_id()?,
-                filter: r.lifecycle_filter()?,
-            },
-        ),
-        REQUEST_LIFECYCLE_UNSUBSCRIBE => RequestBody::LifecycleSubscription(
-            ipp_core::systems::lifecycle_publisher::LifecyclePublisherCommand::Unsubscribe {
-                subscription: r.lifecycle_subscription_id()?,
-            },
-        ),
         REQUEST_PLAYBACK => RequestBody::AnimationPlaybackCommand {
             controller: r.controller_id()?,
             control: r.playback_control()?,
@@ -506,6 +495,12 @@ pub fn decode_world_request(
             y: r.f32()?,
             include_view_plane: r.boolean()?,
         }),
+        REQUEST_PHYSICS_ACTION => RequestBody::PhysicsAction {
+            body: EntityId::from_bits(r.u64()?),
+            description: r.string()?,
+        },
+        REQUEST_PHYSICS_READ => RequestBody::PhysicsRead(r.string()?),
+        REQUEST_PHYSICS_QUERY => RequestBody::PhysicsQuery(r.string()?),
         REQUEST_CAMERA_PROJECT => RequestBody::CameraProjectQuery(CameraProjectQuery {
             view: r.view_target()?,
             x: r.f32()?,

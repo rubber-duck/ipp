@@ -134,6 +134,8 @@ export function OtpInput({
           <TextLine
             key={i}
             id={`${id}/slot/${i}`}
+            sensitive
+            clip
             text={i >= current.length ? "–" : props.masked ? "•" : current[i]!}
             tone={i < current.length ? "accent" : "neutral"}
           />

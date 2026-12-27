@@ -269,11 +269,10 @@ fn queue(host: &mut HostRuntime, world: WorldRef, input: Input) {
         .unwrap();
 }
 
-fn group(host: &mut HostRuntime, world: WorldRef, inputs: Vec<Input>) {
-    host.world_mut(world.id())
-        .unwrap()
-        .enqueue_system_command_batch_with_reply(PROBE, 1, 1, inputs)
-        .unwrap();
+fn queue_all(host: &mut HostRuntime, world: WorldRef, inputs: Vec<Input>) {
+    for input in inputs {
+        queue(host, world, input);
+    }
 }
 
 fn remove_camera(output: OutputRef) -> Command {
@@ -371,12 +370,12 @@ fn same_frame_parent_mutation_is_visible_before_child_validation() {
 }
 
 #[test]
-fn each_group_command_reborrows_local_mutations_and_its_own_foreign_declarations() {
+fn each_command_reborrows_local_mutations_and_its_own_foreign_declarations() {
     let (mut host, shared) = fixture();
     let target = world(&mut host);
     let foreign = world(&mut host);
     let output = camera(&mut host, target);
-    group(
+    queue_all(
         &mut host,
         target,
         vec![
@@ -398,11 +397,10 @@ fn each_group_command_reborrows_local_mutations_and_its_own_foreign_declarations
     let outcome = &frame.worlds[&target.id()]
         .as_ref()
         .unwrap()
-        .system_command_outcomes[0];
-    assert_eq!(outcome.applied, 3);
+        .system_command_outcomes[3];
     assert_eq!(outcome.result, Err(ErrorReason::InvalidEntity));
     let observations = shared.lock().unwrap();
-    assert_eq!(observations.reads.len(), 2);
+    assert_eq!(observations.reads.len(), 3);
     assert!(!observations.reads[0].active);
     assert!(!observations.reads[0].output_live);
 }
@@ -414,7 +412,7 @@ fn local_replacement_does_not_retarget_old_output_and_unscoped_output_read_fails
     let remote = world(&mut host);
     let local_output = camera(&mut host, target);
     let remote_output = camera(&mut host, remote);
-    group(
+    queue_all(
         &mut host,
         target,
         vec![
@@ -634,7 +632,7 @@ fn retained_source_is_not_latest_and_pending_asset_release_is_not_availability()
             vec![parent],
         )
     };
-    group(
+    queue_all(
         &mut host,
         child,
         vec![input(), Input::new(Action::Revoke(key)), input()],
@@ -710,17 +708,11 @@ fn owned_tickets_cancel_on_session_filter_and_world_destroy_without_a_frame() {
     context
         .enqueue_system_command(PROBE, 1, ticket(&ledger, 1, Action::Fail))
         .unwrap();
-    context
-        .enqueue_system_command_batch_with_reply(
-            PROBE,
-            1,
-            1,
-            vec![
-                ticket(&ledger, 2, Action::Fail),
-                ticket(&ledger, 3, Action::Fail),
-            ],
-        )
-        .unwrap();
+    for id in [2, 3] {
+        context
+            .enqueue_system_command_with_reply(PROBE, 1, id, ticket(&ledger, id, Action::Fail))
+            .unwrap();
+    }
     context
         .enqueue_system_command(PROBE, 2, ticket(&ledger, 4, Action::Fail))
         .unwrap();
@@ -744,11 +736,11 @@ fn owned_tickets_cancel_on_session_filter_and_world_destroy_without_a_frame() {
 }
 
 #[test]
-fn group_prefix_failure_and_abandoned_tail_drop_once_and_return_every_permit() {
+fn command_failure_returns_permits_without_cancelling_other_requests() {
     let (mut host, shared) = fixture();
     let target = world(&mut host);
     let ledger = Arc::new(Mutex::new(Ledger::default()));
-    group(
+    queue_all(
         &mut host,
         target,
         vec![
@@ -761,10 +753,9 @@ fn group_prefix_failure_and_abandoned_tail_drop_once_and_return_every_permit() {
     let outcome = &frame.worlds[&target.id()]
         .as_ref()
         .unwrap()
-        .system_command_outcomes[0];
-    assert_eq!(outcome.applied, 1);
+        .system_command_outcomes[1];
     assert_eq!(outcome.result, Err(ErrorReason::InvalidValue));
-    assert_eq!(shared.lock().unwrap().reads.len(), 1);
+    assert_eq!(shared.lock().unwrap().reads.len(), 2);
     let ledger = ledger.lock().unwrap();
     assert_eq!(ledger.permits, 0);
     assert_eq!(
@@ -772,7 +763,7 @@ fn group_prefix_failure_and_abandoned_tail_drop_once_and_return_every_permit() {
         BTreeMap::from([
             (1, Terminal::Applied),
             (2, Terminal::Rejected),
-            (3, Terminal::Cancelled)
+            (3, Terminal::Applied)
         ])
     );
     assert!(ledger.attempts.values().all(|attempts| *attempts == 1));

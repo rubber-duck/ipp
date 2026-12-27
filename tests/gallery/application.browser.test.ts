@@ -155,9 +155,6 @@ test("cockpit carousel browser swipe, wheel priority and cancellation", {
       await app.waitForOption("scene", "cockpit");
       await app.call("options", {
         carousel: 1,
-        lightsPlaying: false,
-        atmospherePlaying: false,
-        scanning: false,
       });
       const stopped = async () =>
         app.waitFor(
@@ -249,14 +246,15 @@ test("cockpit carousel browser swipe, wheel priority and cancellation", {
         const beforeWidget = await app.state();
         const slider = await app.cockpitCoordinates(
           0,
-          "cockpit-gain/slider",
+          "cockpit-opacity/slider",
           0.25,
         );
         await app.drag([slider.x, slider.y], [slider.x + 100, slider.y]);
         const widgetDeadline = performance.now() + 15_000;
         let afterWidget = await app.state();
         while (
-          afterWidget.options.gain === beforeWidget.options.gain ||
+          afterWidget.options.panelOpacity ===
+            beforeWidget.options.panelOpacity ||
           afterWidget.options.carouselDragging !== false
         ) {
           assert.ok(
@@ -271,14 +269,14 @@ test("cockpit carousel browser swipe, wheel priority and cancellation", {
           "A native slider owns its pointer without rotating the carousel",
         );
         assert.notEqual(
-          afterWidget.options.gain,
-          beforeWidget.options.gain,
+          afterWidget.options.panelOpacity,
+          beforeWidget.options.panelOpacity,
           "The projected slider receives the drag",
         );
         await environment.evidence.record("cockpit-input-progress", {
           phase: "widget-drag",
           carousel: afterWidget.options.carousel,
-          gain: afterWidget.options.gain,
+          panelOpacity: afterWidget.options.panelOpacity,
         });
 
         const waitForWheelFocus = async (expected: number) => {
@@ -316,11 +314,11 @@ test("cockpit carousel browser swipe, wheel priority and cancellation", {
         );
         await waitForWheelFocus(2);
         await stopped();
-        await app.call("options", { carousel: 0, gain: 1 });
+        await app.call("options", { carousel: 0, panelOpacity: 1 });
         await stopped();
         const wheelValue = await app.cockpitCoordinates(
           0,
-          "cockpit-gain/slider",
+          "cockpit-opacity/slider",
         );
         await app.page.mouse.move(wheelValue.x, wheelValue.y);
         await app.page.mouse.wheel(0, -100);

@@ -30,8 +30,6 @@ export interface ClientContext {
   readonly workspace: string;
   /** Application build products of the checkout providing the running Host. */
   readonly assetRoot: string;
-  /** Read-only source namespaces configured by the Host owner. */
-  readonly assetPrefixes?: readonly string[];
   /** Exclusive desktop input stream, present only for a windowed Host. */
   readonly windowUrl?: string;
   readonly cefUrl?: string;

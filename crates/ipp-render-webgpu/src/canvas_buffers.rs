@@ -37,7 +37,7 @@ impl CanvasBuffers {
         empty_path: &RecordBuffer,
         summary: &mut FrameSummary,
         upload: bool,
-        forward: Option<wgpu::RenderBundle>,
+        forward: Option<crate::camera_commands::CameraBundles>,
     ) -> Result<(), RenderError> {
         let load = if forward.is_some() {
             CanvasLoad::Root
@@ -178,9 +178,6 @@ impl CanvasBuffers {
             }),
             ..Default::default()
         });
-        if let Some(bundle) = &forward {
-            pass.execute_bundles(std::iter::once(bundle));
-        }
         if let Some([x, y, w, h]) = scissor
             && w > 0
             && h > 0
@@ -191,36 +188,46 @@ impl CanvasBuffers {
             summary.draws += 1;
             summary.triangles += 1;
         }
-        if !draws.runs.is_empty() {
-            pass.set_vertex_buffer(0, self.vertices.as_ref().unwrap().slice(..));
-            pass.set_bind_group(0, &self.records.as_ref().unwrap().bind, &[]);
-            for run in &draws.runs {
-                let program = run.program.as_ref().unwrap_or(&gpu.canvas.ordinary);
-                let kind = if load == CanvasLoad::Owner {
-                    CanvasPipeline::Owner
-                } else {
-                    run.pipeline
-                };
-                let mask = self
-                    .masks
-                    .read
-                    .as_ref()
-                    .filter(|_| run.masked && kind == CanvasPipeline::DepthTested);
-                pass.set_pipeline(if mask.is_some() {
-                    &gpu.canvas.masks.as_ref().unwrap().read
-                } else {
-                    &program[kind]
-                });
-                pass.set_bind_group(1, run.image.as_ref().unwrap_or(white), &[]);
-                pass.set_bind_group(
-                    2,
-                    mask.or(run.path.as_ref()).unwrap_or(&empty_path.bind),
-                    &[],
-                );
-                pass.draw(run.start..run.end, 0..1);
-                summary.draws += 1;
-                summary.triangles += (run.end - run.start) / 3;
+        let mut bundles = forward.iter().flatten().peekable();
+        for (index, run) in draws.runs.iter().enumerate() {
+            let mut bind_canvas = index == 0;
+            while let Some((_, bundle)) = bundles.next_if(|(offset, _)| *offset == index) {
+                pass.execute_bundles(std::iter::once(bundle));
+                bind_canvas = true;
             }
+            // execute_bundles clears all previously bound state.
+            if bind_canvas {
+                pass.set_vertex_buffer(0, self.vertices.as_ref().unwrap().slice(..));
+                pass.set_bind_group(0, &self.records.as_ref().unwrap().bind, &[]);
+            }
+            let program = run.program.as_ref().unwrap_or(&gpu.canvas.ordinary);
+            let kind = if load == CanvasLoad::Owner {
+                CanvasPipeline::Owner
+            } else {
+                run.pipeline
+            };
+            let mask = self
+                .masks
+                .read
+                .as_ref()
+                .filter(|_| run.masked && kind == CanvasPipeline::DepthTested);
+            pass.set_pipeline(if mask.is_some() {
+                &gpu.canvas.masks.as_ref().unwrap().read
+            } else {
+                &program[kind]
+            });
+            pass.set_bind_group(1, run.image.as_ref().unwrap_or(white), &[]);
+            pass.set_bind_group(
+                2,
+                mask.or(run.path.as_ref()).unwrap_or(&empty_path.bind),
+                &[],
+            );
+            pass.draw(run.start..run.end, 0..1);
+            summary.draws += 1;
+            summary.triangles += (run.end - run.start) / 3;
+        }
+        if bundles.peek().is_some() {
+            pass.execute_bundles(bundles.map(|(_, bundle)| bundle));
         }
         Ok(())
     }

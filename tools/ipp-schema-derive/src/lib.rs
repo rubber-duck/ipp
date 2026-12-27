@@ -1,4 +1,4 @@
-//! Target-evaluated component access, registry generation and typed System adapters.
+//! Target-evaluated component access and registry generation.
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
@@ -7,8 +7,8 @@ mod component_registry;
 mod identifier;
 mod paths;
 mod schema_component;
+mod schema_default;
 mod schema_row;
-mod system_update;
 
 /// Derives exact typed access and target layout export for a named `repr(C)` struct.
 /// Fields marked `#[schema(ignore)]` remain local. Supported fields use `SchemaField`;
@@ -20,6 +20,15 @@ pub fn component(input: TokenStream) -> TokenStream {
         Ok(v) => v.into(),
         Err(e) => e.into_compile_error().into(),
     }
+}
+
+/// Derive default values for a component or row. Fields without a
+/// `#[default_value(expression)]` use their type's ordinary `Default`.
+#[proc_macro_derive(SchemaDefault, attributes(default_value))]
+pub fn schema_default(input: TokenStream) -> TokenStream {
+    schema_default::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(|error| error.into_compile_error())
+        .into()
 }
 
 /// Derives a schema row layout and indexed property access for a named struct whose
@@ -40,12 +49,4 @@ pub fn row(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn component_registry(input: TokenStream) -> TokenStream {
     component_registry::expand(input)
-}
-
-/// Generate dependency metadata and update adapters from typed method parameters.
-#[proc_macro_attribute]
-pub fn system_update(attributes: TokenStream, input: TokenStream) -> TokenStream {
-    system_update::expand(attributes.into(), input.into())
-        .unwrap_or_else(|error| error.into_compile_error())
-        .into()
 }

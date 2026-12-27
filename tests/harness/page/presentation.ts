@@ -98,13 +98,13 @@ export class RootPresentation {
     return diagnostics;
   }
 
-  /** Explicitly select another Camera of the same World, or another viewport. */
-  async select(camera: bigint, viewport: RootViewport = this.viewport) {
-    const output = await this.host.bindOutput(
-      this.selected.output.world,
-      camera,
-      "camera",
-    );
+  /** Select a camera and viewport, optionally in another World on the same Host. */
+  async select(
+    camera: bigint,
+    viewport: RootViewport = this.viewport,
+    world: WorldReference = this.selected.output.world,
+  ) {
+    const output = await this.host.bindOutput(world, camera, "camera");
     if (sameOutputReference(output, this.selected.output))
       await this.resize(viewport);
     else

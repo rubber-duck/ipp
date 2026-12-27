@@ -32,11 +32,14 @@ pub(in crate::world::systems::gui) mod parts;
 mod publication;
 mod retained;
 
-pub use component::{GUI_DEFAULT_FONT_SIZE, GuiFont, GuiPaintPart, GuiSkin, GuiTheme};
+pub use component::{GUI_DEFAULT_FONT_SIZE, GuiFont, GuiSkin, GuiTheme};
 pub(crate) use contract::write_paint_contract;
 pub(in crate::world::systems) use paint::{GuiPaintedControl, control_paint, skinned_background};
-pub use part_style::{GuiPartStyle, GuiSkinState};
-pub use parts::{GUI_BASE_PARTS, GuiPartId, GuiPartProperty, GuiPartVariant, GuiPrimitivePart};
+pub use part_style::GuiSkinState;
+pub use parts::{
+    GUI_BASE_PARTS, GuiPaintPart, GuiPartId, GuiPartProperty, GuiPartStyle, GuiPartVariant,
+    GuiPrimitivePart,
+};
 pub use publication::{
     GuiCanvasPublication, GuiCanvasSemanticView, GuiControlObservation, GuiControlRecord,
     GuiGroupItem, GuiNumberGeometry, GuiOverlayObservation, GuiRoutingValue, GuiSemanticActionKind,

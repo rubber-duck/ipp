@@ -1,11 +1,21 @@
 //! Connection lifecycle: opening, ingress admission and hysteresis, output order, maintenance
 //! and closing.
 
+use super::messages::{RequestLane, request_lane};
 use super::persistence::TRANSFER_INACTIVITY;
 use super::*;
 use std::time::Duration;
 
 const CONGESTED: &str = "connection congestion: Host ingress capacity exhausted";
+
+impl HostConnectionService {
+    pub(crate) fn connection_for_session(&self, session: u64) -> u64 {
+        self.states
+            .iter()
+            .find_map(|(&id, connection)| connection.sessions.contains(&session).then_some(id))
+            .unwrap_or(session)
+    }
+}
 
 impl HostConnectionState {
     fn pending_requests(&self, sessions: &BTreeMap<u64, WorldSession>) -> usize {
@@ -222,25 +232,21 @@ impl<P: HostServices> Host<P> {
             connection.ready = true;
             return Ok(());
         }
-        #[cfg(feature = "instrumentation")]
-        if bytes.starts_with(b"IPDT") {
-            return self.receive_bulk_test(id, bytes);
-        }
-        if bytes.starts_with(ipp_protocol::bulk_read::REQUEST_MAGIC) {
-            return self.receive_bulk_read(id, bytes);
-        }
-        if bytes.starts_with(ipp_protocol::dataset::REQUEST_MAGIC) {
-            return self.receive_dataset(id, bytes);
-        }
-        if bytes.starts_with(ipp_protocol::asset_source::REQUEST_MAGIC) {
-            return self.receive_asset_source(id, bytes);
+        let lane = request_lane(bytes);
+        match lane {
+            #[cfg(feature = "instrumentation")]
+            RequestLane::BulkTest => return self.receive_bulk_test(id, bytes),
+            RequestLane::BulkRead => return self.receive_bulk_read(id, bytes),
+            RequestLane::Dataset => return self.receive_dataset(id, bytes),
+            RequestLane::AssetSource => return self.receive_asset_source(id, bytes),
+            RequestLane::Contract | RequestLane::Host | RequestLane::World => {}
         }
         if bytes.len() > ipp_protocol::MAX_MESSAGE_BYTES {
             return Err(CONGESTED.into());
         }
         // Batch pages are admitted by their batch: only a page that opens one counts.
         let congested = connection.admitted_requests(&self.sessions) >= crate::MAX_PENDING;
-        if bytes == ipp_protocol::contract::CONTRACT_REQUEST {
+        if lane == RequestLane::Contract {
             // An admitted request whose reply is charged until physical delivery.
             if congested {
                 return Err(CONGESTED.into());
@@ -270,7 +276,7 @@ impl<P: HostServices> Host<P> {
                 });
             return Ok(());
         }
-        if bytes.starts_with(host::HOST_REQUEST_MAGIC) {
+        if lane == RequestLane::Host {
             if congested {
                 return Err(CONGESTED.into());
             }

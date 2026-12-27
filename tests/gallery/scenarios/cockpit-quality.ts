@@ -19,27 +19,25 @@ function cachePolicy(state: CockpitState, panel: number) {
   )?.fields;
 }
 
-function clearance(state: CockpitState) {
+function panelRadius(state: CockpitState) {
   const camera = cockpitFields(
     state.scene,
-    "cockpit-camera",
+    "gallery-camera",
     state.componentIds.Transform!,
   );
-  for (let panel = 0; panel < 3; panel++) {
+  for (let panel = 0; panel < 4; panel++) {
     for (const u of [0, 0.25, 0.5, 0.75, 1]) {
       const point = cameraCoordinates(
         surfaceSample(state.scene, state.componentIds, panel, u, 1).position,
         camera,
       );
-      // The exported console's upper strip reaches radius 8.60 at y=-1.35.
-      // Flat tangents and curved sheets must both stay outside that envelope.
       assert.ok(
         Math.hypot(point[0]!, point[2]!) >= 8.799,
-        "panel bottom clears the front dashboard",
+        "panel edges respect the minimum radius",
       );
       assert.ok(
-        point[1]! >= -1.351,
-        "panel bottom stays above the lower console",
+        Math.abs(point[1]! + 2) < 0.0001,
+        "panel bottom stays two metres below eye level",
       );
     }
   }
@@ -57,12 +55,12 @@ export function assertCockpitChartPixels(
   );
   const camera = cockpitFields(
     state.scene,
-    "cockpit-camera",
+    "gallery-camera",
     state.componentIds.Transform!,
   );
   const projection = cockpitFields(
     state.scene,
-    "cockpit-camera",
+    "gallery-camera",
     state.componentIds.Camera!,
   );
   const points = [0, 1].flatMap((u) =>
@@ -130,21 +128,10 @@ export async function exerciseCockpitQuality(
     assert.equal(
       state.options.projection,
       8.8,
-      "all distance paths clamp to dashboard clearance",
+      "all distance paths clamp to the minimum viewing distance",
     );
-    clearance(state);
-    await driver.capture(`clearance-${surface}`);
-    await driver.press(0, "cockpit-control-tab/gui");
-    const deadline = performance.now() + 10_000;
-    while (
-      !(await driver.state()).panels[0]!.entities.some(
-        (entity) =>
-          entity.metadata.symbolicId === "cockpit-surface-caching/off",
-      )
-    ) {
-      assert.ok(performance.now() < deadline, "GUI tab mounts cache controls");
-      await driver.advance(0.025);
-    }
+    panelRadius(state);
+    await driver.capture(`radius-${surface}`);
     for (const caching of ["auto", "force", "off"]) {
       await driver.press(0, `cockpit-surface-caching/${caching}`);
       await driver.advance(0.5);
@@ -155,7 +142,7 @@ export async function exerciseCockpitQuality(
         panelWorlds,
         "cache controls preserve the panel Worlds and their state",
       );
-      for (let panel = 0; panel < 3; panel++) {
+      for (let panel = 0; panel < 4; panel++) {
         const policy = cachePolicy(changed, panel);
         const live = caching === "off" || (caching === "auto" && panel === 0);
         if (live) {
@@ -218,7 +205,7 @@ export async function exerciseCockpitQuality(
       await driver.advance(0.5);
       const changed = await driver.state();
       assert.deepEqual(changed.panelWorlds, panelWorlds);
-      for (let panel = 0; panel < 3; panel++) {
+      for (let panel = 0; panel < 4; panel++) {
         const policy = cockpitFields(
           changed.scene,
           `cockpit-screen-${panel}`,
@@ -271,7 +258,7 @@ export async function exerciseCockpitQuality(
       await driver.advance(0.025);
       state = await driver.state();
     }
-    clearance(state);
+    panelRadius(state);
     for (let index = 0; index < 3; index++) {
       const policy = cachePolicy(state, index);
       const near = Math.abs(focus - index) < 1;

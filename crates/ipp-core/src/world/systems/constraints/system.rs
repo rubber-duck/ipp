@@ -1,10 +1,7 @@
 //! ConstraintSystem: factory configuration and exclusively owned per-world state.
 
 use super::ConstraintSystemState;
-use crate::systems::{
-    System, SystemFactory, SystemId, SystemInitContext, SystemInitError, SystemTeardownContext,
-    SystemUpdateContext,
-};
+use crate::systems::{System, SystemId, SystemTeardownContext, SystemUpdateContext};
 
 /// Fresh runtime state owned by one World.
 #[derive(Default)]
@@ -21,39 +18,24 @@ impl ConstraintSystem {
 #[derive(Default)]
 pub struct ConstraintSystemFactory;
 
-impl SystemFactory for ConstraintSystemFactory {
-    fn id(&self) -> SystemId {
-        ConstraintSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    ConstraintSystemFactory for ConstraintSystem {
+        capabilities {
+            // Drivers own admission of the scalar values they read and write.
+            components [SCALAR, LINEAR_DRIVER];
+            components [
+                EXPRESSION_DRIVER,
+            ] requires crate::systems::asset_dependencies::AssetDependencySystem::ID;
+            operations [Constraints];
+        }
 
-    // The Scalar values that drivers read and write are admitted with them;
-    // no other System owns the Scalar component.
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        let mut capabilities = crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::SCALAR,
-                crate::ComponentValue::LINEAR_DRIVER,
-            ],
-            [crate::systems::WorldOperation::Constraints],
-        );
-        capabilities
-            .components
-            .push(crate::systems::SystemCapability::requiring(
-                crate::ComponentValue::EXPRESSION_DRIVER,
-                [crate::systems::asset_dependencies::AssetDependencySystem::ID],
-            ));
-        capabilities
-    }
-
-    fn create(
-        &self,
-        _context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(ConstraintSystem::default()))
+        create(self, _context) => ConstraintSystem::default()
     }
 }
 
 impl System for ConstraintSystem {
+    operation_hooks!(After);
+
     fn after_operation(
         &mut self,
         context: &mut crate::systems::SystemOperationContext<'_>,

@@ -2,7 +2,7 @@
 
 use crate::{
     ErrorReason,
-    services::asset_management::formats::skeleton::{MAX_JOINTS, header, source_asset, u32_at},
+    services::asset_management::formats::skeleton::{source_asset, u32_at},
     services::asset_management::*,
 };
 
@@ -32,31 +32,7 @@ impl SkinAsset {
 
     /// IPPB v1: magic, version/count u32, then joint u32 + 16 column-major f32.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        let count = header(bytes, b"IPPB", 68)?;
-        let mut joints = Vec::with_capacity(count);
-        for bytes in bytes[12..].as_chunks::<68>().0 {
-            let joint = u32_at(bytes, 0) as usize;
-            let inverse_bind = std::array::from_fn(|i| f32::from_bits(u32_at(bytes, 4 + i * 4)));
-            if joint >= MAX_JOINTS
-                || !inverse_bind.iter().all(|v| v.is_finite())
-                || [
-                    inverse_bind[3],
-                    inverse_bind[7],
-                    inverse_bind[11],
-                    inverse_bind[15],
-                ] != [0.0, 0.0, 0.0, 1.0]
-                || !crate::math::invertible(inverse_bind)
-            {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            joints.push(SkinJoint {
-                joint,
-                inverse_bind,
-            });
-        }
-        Ok(Self {
-            joints,
-        })
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 
@@ -87,13 +63,15 @@ impl SkinAsset {
     pub async fn decode_reader(reader: &mut dyn IoReader) -> Result<Self, String> {
         let mut input = decode::AssetReader::new(reader);
         let count = super::skeleton::read_header(&mut input, b"IPPB").await?;
+        if count > MAX_SKIN_JOINTS {
+            return Err("Skin palette exceeds 32 joints".into());
+        }
         let mut joints = Vec::with_capacity(count);
         for _ in 0..count {
             let record = input.array::<68>().await?;
             let joint = u32_at(&record, 0) as usize;
             let inverse_bind = std::array::from_fn(|i| f32::from_bits(u32_at(&record, 4 + i * 4)));
-            if joint >= MAX_JOINTS
-                || !inverse_bind.iter().all(|value| value.is_finite())
+            if !inverse_bind.iter().all(|value| value.is_finite())
                 || [
                     inverse_bind[3],
                     inverse_bind[7],

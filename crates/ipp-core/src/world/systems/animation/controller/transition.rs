@@ -77,31 +77,87 @@ pub(in crate::world::systems::animation) struct AnimationTransitionProgram {
     staged: Vec<(TransitionChannelValue, Option<AnimationValue>)>,
 }
 
+type ChannelBindings = BTreeMap<TransitionChannelKey, (TransitionChannelValue, TransitionOutput)>;
+
 impl AnimationTransitionProgram {
     /// Crossfade between two controllers' contributions.
     pub(in crate::world::systems::animation) fn bind(
-        source: Option<&mut AnimationController>,
-        destination: &mut AnimationController,
+        source: Option<&AnimationController>,
+        destination: &AnimationController,
         storage: &ComponentStorage,
     ) -> Result<Self, ErrorReason> {
-        if let Some(source) = source.as_ref() {
-            validate_drivers(&source.drivers)?;
+        let mut bindings = ChannelBindings::new();
+        if let Some(source) = source {
+            collect_channels(&source.drivers, storage, &mut bindings)?;
         }
-        validate_drivers(&destination.drivers)?;
+        collect_channels(&destination.drivers, storage, &mut bindings)?;
+        Ok(Self::compile(bindings, source, destination, false))
+    }
 
-        let mut keys =
-            BTreeMap::<TransitionChannelKey, (TransitionChannelValue, TransitionOutput)>::new();
-        if let Some(source) = source.as_deref() {
-            collect_channels(&source.drivers, storage, &mut keys)?;
+    /// Retain the outgoing bindings across an interruption. Only restoring a
+    /// frozen transition from a snapshot needs to bind source-only channels.
+    pub(in crate::world::systems::animation) fn bind_frozen(
+        prepared: Option<Self>,
+        destination: &AnimationController,
+        frozen: &[AnimationRuntimeFrozenTransitionValue],
+        storage: &ComponentStorage,
+    ) -> Result<Self, ErrorReason> {
+        let mut bindings = ChannelBindings::new();
+        collect_channels(&destination.drivers, storage, &mut bindings)?;
+        if let Some(program) = prepared {
+            for channel in program.channels {
+                bindings
+                    .entry(channel.key)
+                    .or_insert((channel.baseline, channel.output));
+            }
+        } else {
+            for value in frozen {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    bindings.entry(frozen_key(value)?)
+                {
+                    let output = match entry.key() {
+                        TransitionChannelKey::Property(identity) => TransitionOutput::Value(
+                            bind_frozen_transition_output(
+                                identity.clone(),
+                                &value.baseline,
+                                storage,
+                            )
+                            .ok_or(ErrorReason::InvalidField)?,
+                        ),
+                        TransitionChannelKey::Joint {
+                            entity,
+                            joint,
+                            ..
+                        } => TransitionOutput::Joint(*entity, *joint),
+                    };
+                    entry.insert((channel_value(&value.baseline)?, output));
+                }
+            }
         }
-        collect_channels(&destination.drivers, storage, &mut keys)?;
-        let key_indices: BTreeMap<_, _> = keys
-            .keys()
-            .cloned()
-            .enumerate()
-            .map(|(index, key)| (key, index))
-            .collect();
-        let channels = keys
+
+        let mut program = Self::compile(bindings, None, destination, true);
+        for value in frozen {
+            let key = frozen_key(value)?;
+            let index = program
+                .channels
+                .binary_search_by(|channel| channel.key.cmp(&key))
+                .map_err(|_| ErrorReason::InvalidField)?;
+            let channel = &mut program.channels[index];
+            channel.baseline = channel_value(&value.baseline)?;
+            channel.source = channel_value(&value.value)?;
+        }
+        Ok(program)
+    }
+
+    /// Consume the final union in key order. The sorted channels are also
+    /// the index used to prepare both sides' operations and pose buffers.
+    fn compile(
+        bindings: ChannelBindings,
+        source: Option<&AnimationController>,
+        destination: &AnimationController,
+        frozen_source: bool,
+    ) -> Self {
+        let channels: Vec<_> = bindings
             .into_iter()
             .map(|(key, (baseline, output))| TransitionChannel {
                 key,
@@ -111,124 +167,7 @@ impl AnimationTransitionProgram {
                 output,
             })
             .collect();
-        let source_operations = source
-            .as_deref()
-            .map_or_else(Vec::new, |source| operations(&source.drivers, &key_indices));
-        let destination_operations = operations(&destination.drivers, &key_indices);
-        let mut program = Self {
-            channels,
-            source_operations,
-            destination_operations,
-            numeric_targets: Vec::new(),
-            frozen_source: false,
-            staged: Vec::new(),
-        };
-        program.refresh_numeric_targets();
-        Ok(program)
-    }
-
-    /// Fade a captured contribution out while the destination fades in.
-    pub(in crate::world::systems::animation) fn bind_frozen(
-        _bindings: &mut AnimationController,
-        destination: &mut AnimationController,
-        frozen: &[AnimationRuntimeFrozenTransitionValue],
-        storage: &ComponentStorage,
-    ) -> Result<Self, ErrorReason> {
-        let mut program = Self::bind(None, destination, storage)?;
-        program.source_operations.clear();
-        program.frozen_source = true;
-        for value in frozen {
-            let key = frozen_key(value)?;
-            if !program.channels.iter().any(|channel| channel.key == key) {
-                let output = match &key {
-                    TransitionChannelKey::Property(identity) => TransitionOutput::Value(
-                        bind_frozen_transition_output(identity.clone(), &value.baseline, storage)
-                            .ok_or(ErrorReason::InvalidField)?,
-                    ),
-                    TransitionChannelKey::Joint {
-                        entity,
-                        joint,
-                        ..
-                    } => TransitionOutput::Joint(*entity, *joint),
-                };
-                program.channels.push(TransitionChannel {
-                    key: key.clone(),
-                    source: channel_value(&value.value)?,
-                    destination: channel_value(&value.baseline)?,
-                    baseline: channel_value(&value.baseline)?,
-                    output,
-                });
-            }
-            let channel = program
-                .channels
-                .iter_mut()
-                .find(|channel| channel.key == key)
-                .expect("frozen transition channel inserted");
-            channel.baseline = channel_value(&value.baseline)?;
-            channel.source = channel_value(&value.value)?;
-        }
-        program.channels.sort_by(|a, b| a.key.cmp(&b.key));
-        let key_indices: BTreeMap<_, _> = program
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(index, channel)| (channel.key.clone(), index))
-            .collect();
-        program.destination_operations = operations(&destination.drivers, &key_indices);
-        program.refresh_numeric_targets();
-        Ok(program)
-    }
-
-    pub(in crate::world::systems::animation) fn retarget_frozen(
-        mut self,
-        destination: &mut AnimationController,
-        frozen: &[AnimationRuntimeFrozenTransitionValue],
-        storage: &ComponentStorage,
-    ) -> Result<Self, ErrorReason> {
-        validate_drivers(&destination.drivers)?;
-        let mut additions = BTreeMap::new();
-        collect_channels(&destination.drivers, storage, &mut additions)?;
-        for (key, (baseline, output)) in additions {
-            if let Some(channel) = self.channels.iter_mut().find(|channel| channel.key == key) {
-                channel.destination = baseline;
-                channel.output = output;
-            } else {
-                self.channels.push(TransitionChannel {
-                    key,
-                    source: baseline.clone(),
-                    destination: baseline.clone(),
-                    baseline,
-                    output,
-                });
-            }
-        }
-        self.channels.sort_by(|a, b| a.key.cmp(&b.key));
-        let key_indices: BTreeMap<_, _> = self
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(index, channel)| (channel.key.clone(), index))
-            .collect();
-        self.source_operations.clear();
-        self.destination_operations = operations(&destination.drivers, &key_indices);
-        self.frozen_source = true;
-        for value in frozen {
-            let key = frozen_key(value)?;
-            let channel = self
-                .channels
-                .iter_mut()
-                .find(|channel| channel.key == key)
-                .ok_or(ErrorReason::InvalidField)?;
-            channel.baseline = channel_value(&value.baseline)?;
-            channel.source = channel_value(&value.value)?;
-        }
-        self.refresh_numeric_targets();
-        Ok(self)
-    }
-
-    fn refresh_numeric_targets(&mut self) {
-        self.numeric_targets = self
-            .channels
+        let mut numeric_targets: Vec<_> = channels
             .iter()
             .filter_map(|channel| match &channel.key {
                 TransitionChannelKey::Property(identity) => {
@@ -239,8 +178,18 @@ impl AnimationTransitionProgram {
                 } => None,
             })
             .collect();
-        self.numeric_targets.sort_unstable();
-        self.numeric_targets.dedup();
+        numeric_targets.sort_unstable();
+        numeric_targets.dedup();
+
+        Self {
+            source_operations: source
+                .map_or_else(Vec::new, |source| operations(&source.drivers, &channels)),
+            destination_operations: operations(&destination.drivers, &channels),
+            channels,
+            numeric_targets,
+            frozen_source,
+            staged: Vec::new(),
+        }
     }
 
     /// Capture what the crossfade has in its fields, for an interrupting one to
@@ -609,8 +558,9 @@ fn validate_drivers(drivers: &[Box<dyn AnimationDriverBinding>]) -> Result<(), E
 fn collect_channels(
     drivers: &[Box<dyn AnimationDriverBinding>],
     storage: &ComponentStorage,
-    channels: &mut BTreeMap<TransitionChannelKey, (TransitionChannelValue, TransitionOutput)>,
+    channels: &mut ChannelBindings,
 ) -> Result<(), ErrorReason> {
+    validate_drivers(drivers)?;
     for driver in drivers {
         let baseline = super::contribution::identity_value(driver.template());
         if let AnimationTrackTarget::Joints(joints) = &driver.identity().property {
@@ -643,8 +593,13 @@ fn collect_channels(
 
 fn operations(
     drivers: &[Box<dyn AnimationDriverBinding>],
-    channels: &BTreeMap<TransitionChannelKey, usize>,
+    channels: &[TransitionChannel],
 ) -> Vec<TransitionOperation> {
+    let index = |key: TransitionChannelKey| {
+        channels
+            .binary_search_by(|channel| channel.key.cmp(&key))
+            .expect("driver collected before compilation")
+    };
     drivers
         .iter()
         .enumerate()
@@ -653,11 +608,11 @@ fn operations(
                 let indices: Vec<_> = joints
                     .iter()
                     .map(|&joint| {
-                        channels[&TransitionChannelKey::Joint {
+                        index(TransitionChannelKey::Joint {
                             entity: driver.identity().entity,
                             incarnation: driver.identity().incarnation,
                             joint,
-                        }]
+                        })
                     })
                     .collect();
                 return TransitionOperation::Pose {
@@ -669,7 +624,7 @@ fn operations(
             }
             TransitionOperation::Property {
                 driver: driver_index,
-                channel: channels[&TransitionChannelKey::Property(driver.identity().clone())],
+                channel: index(TransitionChannelKey::Property(driver.identity().clone())),
             }
         })
         .collect()

@@ -21,11 +21,6 @@ test("cockpit background drag looks around Y while GUI retains its gestures", {
       const app = await openApplication(environment, {
         entryPath: "/examples/demos/index.html#cockpit",
       });
-      await app.call("options", {
-        lightsPlaying: false,
-        atmospherePlaying: false,
-        scanning: false,
-      });
       type Geometry = Awaited<
         ReturnType<typeof import("./pages/application.js").cockpitGeometry>
       >;
@@ -43,7 +38,7 @@ test("cockpit background drag looks around Y while GUI retains its gestures", {
       );
       assert.ok(
         difference.changedPixels > 1600 * 900 * 0.1,
-        "real drag changes the visible bridge",
+        "real drag changes the visible panels",
       );
       await app.drag([30, 870], [30, 790]);
       await page.mouse.move(30, 870);
@@ -81,7 +76,16 @@ test("cockpit background drag looks around Y while GUI retains its gestures", {
         "dragging a pane header does not rotate the camera",
       );
       await app.capture("cockpit-camera-gui-drag");
-      await app.call("options", { carousel: 0, illumination: 0.75 });
+      // Center the thumb in the 55–100% range before sampling its lower edge.
+      await app.call("options", { carousel: 0, panelOpacity: 0.775 });
+      await app.waitFor(
+        (state) =>
+          state.controllers?.every(
+            (controller) =>
+              !controller.transition &&
+              (!controller.motion || controller.state !== "playing"),
+          ) ?? false,
+      );
       const touch = await page.context().newCDPSession(page);
       type Point = { x: number; y: number };
       const touchDrag = async (from: Point, to: Point) => {
@@ -100,15 +104,16 @@ test("cockpit background drag looks around Y while GUI retains its gestures", {
         await app.settle();
       };
       try {
-        const slider = "cockpit-illumination/slider";
+        const slider = "cockpit-opacity/slider";
         await touchDrag(
           await app.cockpitCoordinates(0, slider, 0.5, 0.8),
           await app.cockpitCoordinates(0, slider, 0.78, 0.8),
         );
         assert.ok(
-          Number((await app.state()).options.illumination) > 0.9,
+          Number((await app.state()).options.panelOpacity) > 0.85,
           "the lower edge of the thumb accepts a drag away from the rail",
         );
+        await app.call("constrainControlPanel");
         const scroll = async () => {
           const geometry = await app.call<Geometry>("cockpitGeometry");
           const fields = (kind: string) =>

@@ -89,6 +89,15 @@ class BuildReuseTests(unittest.TestCase):
         self.assertNotEqual(step["manifest"], step["reusedFrom"])
         self.assertIn("Reused verified", Path(step["log"]).read_text())
 
+    def test_gallery_repackages_external_distribution_at_the_same_path(self):
+        site = self.task("build:gallery-site", outputs=("target/product",))
+        with patch.dict(os.environ, {"SANDCASTLE_DIST": ""}):
+            self.assert_reused(self.run_tasks(site), False)
+            self.assert_reused(self.run_tasks(site))
+        with patch.dict(os.environ, {"SANDCASTLE_DIST": str(self.root / "dist")}):
+            self.assert_reused(self.run_tasks(site), False)
+            self.assert_reused(self.run_tasks(site), False)
+
     def test_changed_added_deleted_and_mode_changed_source_rebuild(self):
         self.run_tasks()
         for operation in (

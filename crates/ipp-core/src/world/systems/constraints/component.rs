@@ -1,25 +1,17 @@
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
 /// Linear constraint authored inputs. Runtime bindings remain outside this value.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct LinearDriver {
     /// Source scalar's generational entity identity.
+    #[default_value(crate::EntityId::from_bits(0))]
     pub source: crate::EntityId,
     /// Multiplicative factor.
+    #[default_value(1.0)]
     pub scale: f32,
     /// Additive bias.
     pub bias: f32,
-}
-
-impl Default for LinearDriver {
-    fn default() -> Self {
-        Self {
-            source: crate::EntityId::from_bits(0),
-            scale: 1.0,
-            bias: 0.0,
-        }
-    }
 }
 
 impl crate::components::schema::ComponentLifecycle for LinearDriver {
@@ -54,33 +46,23 @@ impl crate::components::schema::ComponentLifecycle for LinearDriver {
 /// selectors use generated schema/metadata addresses, never native pointers.
 /// Plan, input access, scratch and status are reconstructible System state.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct ExpressionDriver {
     /// Same-World source entity; typed so persistence remaps the handle.
+    #[default_value(crate::EntityId::from_bits(0))]
     pub source: crate::EntityId,
     /// Ordinary immutable ExpressionAsset (kind 19) source reference.
     pub expression_source: std::sync::Arc<str>,
     /// Expression asset variant.
     pub expression_variant: u32,
     /// Registered destination component ID, checked to fit u16.
+    #[default_value(u32::from(crate::ComponentValue::SCALAR))]
     pub target_component: u32,
     /// Exact field/row address or dynamic metadata key on this entity.
+    #[default_value(std::mem::offset_of!(crate::components::Scalar, value) as u32)]
     pub target_offset: u32,
     /// Canonical consumer selectors; see [`super::encode_expression_driver_inputs`].
     pub inputs: Vec<u8>,
-}
-
-impl Default for ExpressionDriver {
-    fn default() -> Self {
-        Self {
-            source: crate::EntityId::from_bits(0),
-            expression_source: Default::default(),
-            expression_variant: 0,
-            target_component: u32::from(crate::ComponentValue::SCALAR),
-            target_offset: std::mem::offset_of!(crate::components::Scalar, value) as u32,
-            inputs: Vec::new(),
-        }
-    }
 }
 
 impl crate::components::schema::ComponentLifecycle for ExpressionDriver {
@@ -111,28 +93,7 @@ impl crate::components::schema::ComponentLifecycle for ExpressionDriver {
         crate::services::asset_management::validate_source(&self.expression_source)
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: crate::services::asset_management::formats::expression::EXPRESSION_TYPE.0,
-            source_offset: std::mem::offset_of!(Self, expression_source) as u32,
-            variant_offset: std::mem::offset_of!(Self, expression_variant) as u32,
-        }]
-    }
-
-    fn resource_demand(
-        &self,
-        demand: &mut std::collections::BTreeSet<
-            crate::services::asset_management::AssetDemandSelection,
-        >,
-    ) {
-        if !self.expression_source.is_empty() {
-            demand.insert(
-                crate::services::asset_management::AssetDemandSelection::new(
-                    crate::services::asset_management::formats::expression::EXPRESSION_TYPE,
-                    &self.expression_source,
-                    self.expression_variant,
-                ),
-            );
-        }
+    crate::components::lifecycle::asset_fields! {
+        crate::services::asset_management::formats::expression::EXPRESSION_TYPE => expression_source, expression_variant;
     }
 }

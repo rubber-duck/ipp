@@ -444,3 +444,20 @@ export {
   type TriggerOption,
   type TriggerMatch,
 } from "./gui-kit/overlays/trigger-menu.js";
+export {
+  WindowSurface,
+  WindowStack,
+  windowStackLayout,
+  type WindowBounds,
+  type WindowSlot,
+  type WindowStackOptions,
+  type WindowSurfaceProps,
+  type WindowStackProps,
+} from "./gui-kit/containers/window-stack.js";
+export {
+  WindowHeader,
+  WindowSidebar,
+  type WindowStatus,
+  type WindowHeaderProps,
+  type WindowSidebarProps,
+} from "./gui-kit/containers/window-chrome.js";

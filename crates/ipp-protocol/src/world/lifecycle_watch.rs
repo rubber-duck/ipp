@@ -51,7 +51,7 @@ pub struct LifecycleWatchRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleWatchChange {
     /// Mint fresh registrations in selection order, including duplicate targets.
-    Add(Vec<(LifecycleWatchTarget, LifecycleWatchKinds)>),
+    Add(Vec<LifecycleWatchTarget>),
     /// Remove only the sorted unique acknowledged generations in this page.
     Remove {
         /// Exact endpoint lifetime, not a reusable World-local index.
@@ -62,6 +62,13 @@ pub enum LifecycleWatchChange {
 }
 
 impl Reader<'_> {
+    fn lifecycle_identity(&mut self) -> Result<u64, ProtocolError> {
+        match self.u64()? {
+            0 => Err(ProtocolError::Malformed("zero lifecycle identity")),
+            id => Ok(id),
+        }
+    }
+
     pub(crate) fn lifecycle_watch_request(
         &mut self,
     ) -> Result<LifecycleWatchRequest, ProtocolError> {
@@ -72,86 +79,54 @@ impl Reader<'_> {
         let change = match self.u8()? {
             LIFECYCLE_WATCH_ADD => {
                 let count = self.count(MAX_LIFECYCLE_MEMBERS)?;
-                if count == 0 || count > (self.bytes.len() - self.at) / 10 {
+                if count == 0 || count > (self.bytes.len() - self.at) / 15 {
                     return Err(ProtocolError::Malformed("lifecycle add page"));
                 }
                 // The sole ACK echoes every target, so value fields must fit its page too.
                 let mut acknowledgement = LIFECYCLE_ACK_BYTES;
                 let mut targets = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let tag = self.u8()?;
                     let entity = EntityId::from_bits(self.u64()?);
-                    if entity.to_bits() == 0 {
+                    let component = self.u16()?;
+                    let lifetime = self.boolean()?;
+                    let count = self.count(MAX_LIFECYCLE_VALUE_FIELDS)?;
+                    if entity.to_bits() == 0 || component == 0 || (!lifetime && count == 0) {
                         return Err(ProtocolError::Malformed("lifecycle target"));
                     }
-                    let (target, mask) = match tag {
-                        LIFECYCLE_WATCH_ENTITY => (
-                            LifecycleWatchTarget::Entity(entity),
-                            LIFECYCLE_WATCH_ENTITY_CREATED
-                                | LIFECYCLE_WATCH_ENTITY_METADATA_CHANGED
-                                | LIFECYCLE_WATCH_ENTITY_DELETED,
-                        ),
-                        LIFECYCLE_WATCH_COMPONENT => {
-                            let component = self.u16()?;
-                            if component == 0 {
-                                return Err(ProtocolError::Malformed("lifecycle component"));
-                            }
-                            (
-                                LifecycleWatchTarget::Component(entity, component),
-                                LIFECYCLE_WATCH_COMPONENT_INSERTED
-                                    | LIFECYCLE_WATCH_COMPONENT_UPDATED
-                                    | LIFECYCLE_WATCH_COMPONENT_REPLACED
-                                    | LIFECYCLE_WATCH_COMPONENT_REMOVED,
-                            )
+                    let mut fields = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let offset = self.u32()?;
+                        if fields.last().is_some_and(|previous| *previous >= offset) {
+                            return Err(ProtocolError::Malformed(
+                                "unsorted lifecycle value fields",
+                            ));
                         }
-                        LIFECYCLE_WATCH_VALUE => {
-                            let component = self.u16()?;
-                            if component == 0 {
-                                return Err(ProtocolError::Malformed("lifecycle component"));
-                            }
-                            let fields = self.count(MAX_LIFECYCLE_VALUE_FIELDS)?;
-                            if fields == 0 {
-                                return Err(ProtocolError::Malformed("lifecycle value fields"));
-                            }
-                            let mut offsets = Vec::with_capacity(fields);
-                            for _ in 0..fields {
-                                let offset = self.u32()?;
-                                if offsets.last().is_some_and(|previous| *previous >= offset) {
-                                    return Err(ProtocolError::Malformed(
-                                        "unsorted lifecycle value fields",
-                                    ));
-                                }
-                                offsets.push(offset);
-                            }
-                            (
-                                LifecycleWatchTarget::Value(entity, component, offsets.into()),
-                                LIFECYCLE_WATCH_VALUE_CHANGED,
-                            )
-                        }
-                        _ => return Err(ProtocolError::Malformed("lifecycle target kind")),
+                        fields.push(offset);
+                    }
+                    let target = LifecycleWatchTarget {
+                        entity,
+                        component,
+                        lifetime,
+                        fields: fields.into(),
                     };
                     acknowledgement = LIFECYCLE_WATCH_ENCODING
                         .baseline_capacity(&target)
                         .and_then(|bytes| acknowledgement.checked_add(bytes))
                         .filter(|bytes| *bytes <= MAX_MESSAGE_BYTES)
                         .ok_or(ProtocolError::Limit("lifecycle add page"))?;
-                    let bits = self.u8()?;
-                    let kinds = LifecycleWatchKinds::from_bits(bits)
-                        .filter(|_| bits & !mask == 0)
-                        .ok_or(ProtocolError::Malformed("lifecycle kinds"))?;
-                    targets.push((target, kinds));
+                    targets.push(target);
                 }
                 LifecycleWatchChange::Add(targets)
             }
             LIFECYCLE_WATCH_REMOVE => {
-                let output = self.lifecycle_subscription_id()?;
+                let output = self.lifecycle_identity()?;
                 let count = self.count(MAX_LIFECYCLE_MEMBERS)?;
                 if count == 0 || count > (self.bytes.len() - self.at) / 8 {
                     return Err(ProtocolError::Malformed("lifecycle remove page"));
                 }
                 let mut generations = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let generation = self.lifecycle_subscription_id()?;
+                    let generation = self.lifecycle_identity()?;
                     if generations
                         .last()
                         .is_some_and(|previous| *previous >= generation)
@@ -228,12 +203,6 @@ fn write_record(
                         writer.u64(baseline.member.generation)?;
                         writer.lifecycle_watch_target(&baseline.target)?;
                         match baseline.lifetime {
-                            LifecycleTargetLifetime::Entity {
-                                live,
-                            } => {
-                                writer.u8(LIFECYCLE_LIFETIME_ENTITY)?;
-                                writer.u8(u8::from(live))?;
-                            }
                             LifecycleTargetLifetime::Component {
                                 entity_live,
                                 incarnation,
@@ -290,13 +259,9 @@ fn write_record(
             match observation {
                 LifecycleObservation::Entity {
                     entity,
-                    kind,
+                    ..
                 } => {
-                    writer.u8(match kind {
-                        EntityLifecycleKind::Created => LIFECYCLE_ENTITY_CREATED,
-                        EntityLifecycleKind::MetadataChanged => LIFECYCLE_ENTITY_METADATA_CHANGED,
-                        EntityLifecycleKind::Deleted => LIFECYCLE_ENTITY_DELETED,
-                    })?;
+                    writer.u8(LIFECYCLE_ENTITY_DELETED)?;
                     writer.u64(entity.to_bits())?;
                 }
                 LifecycleObservation::Component {
@@ -308,7 +273,6 @@ fn write_record(
                 } => {
                     writer.u8(match kind {
                         ComponentLifecycleKind::Inserted => LIFECYCLE_COMPONENT_INSERTED,
-                        ComponentLifecycleKind::Updated => LIFECYCLE_COMPONENT_UPDATED,
                         ComponentLifecycleKind::Replaced => LIFECYCLE_COMPONENT_REPLACED,
                         ComponentLifecycleKind::Removed => LIFECYCLE_COMPONENT_REMOVED,
                     })?;
@@ -316,13 +280,6 @@ fn write_record(
                     writer.u16(*component)?;
                     writer.u64(previous_incarnation.unwrap_or(0))?;
                     writer.u64(incarnation.unwrap_or(0))?;
-                }
-                LifecycleObservation::Asset {
-                    ..
-                } => {
-                    return Err(ProtocolError::Malformed(
-                        "asset in targeted lifecycle output",
-                    ));
                 }
             }
         }
@@ -357,25 +314,12 @@ impl Writer {
         &mut self,
         target: &LifecycleWatchTarget,
     ) -> Result<(), ProtocolError> {
-        match target {
-            LifecycleWatchTarget::Entity(entity) => {
-                self.u8(LIFECYCLE_WATCH_ENTITY)?;
-                self.u64(entity.to_bits())?;
-            }
-            LifecycleWatchTarget::Component(entity, component) => {
-                self.u8(LIFECYCLE_WATCH_COMPONENT)?;
-                self.u64(entity.to_bits())?;
-                self.u16(*component)?;
-            }
-            LifecycleWatchTarget::Value(entity, component, fields) => {
-                self.u8(LIFECYCLE_WATCH_VALUE)?;
-                self.u64(entity.to_bits())?;
-                self.u16(*component)?;
-                self.count(fields.len(), MAX_LIFECYCLE_VALUE_FIELDS)?;
-                for offset in fields.iter() {
-                    self.u32(*offset)?;
-                }
-            }
+        self.u64(target.entity.to_bits())?;
+        self.u16(target.component)?;
+        self.u8(u8::from(target.lifetime))?;
+        self.count(target.fields.len(), MAX_LIFECYCLE_VALUE_FIELDS)?;
+        for offset in target.fields.iter() {
+            self.u32(*offset)?;
         }
         Ok(())
     }

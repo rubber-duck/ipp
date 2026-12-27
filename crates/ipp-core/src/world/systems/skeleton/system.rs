@@ -2,8 +2,7 @@
 
 use super::SkeletonSystemState;
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemId, SystemTeardownContext, SystemUpdateContext,
 };
 
 /// Fresh runtime state owned by one World.
@@ -17,45 +16,28 @@ impl SkeletonSystem {
     pub const ID: SystemId = SystemId("ipp.skeleton");
 }
 
-crate::system_parameter!(SkeletonSystem);
-
 /// Reusable factory; it retains no mutable world state.
 #[derive(Default)]
 pub struct SkeletonSystemFactory;
 
-impl SystemFactory for SkeletonSystemFactory {
-    fn id(&self) -> SystemId {
-        SkeletonSystem::ID
-    }
-
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities {
-            components: vec![
-                crate::systems::SystemCapability::new(crate::ComponentValue::SKELETON),
-                crate::systems::SystemCapability::requiring(
-                    crate::ComponentValue::PARENT_JOINT,
-                    [crate::systems::hierarchy::HierarchySystem::ID],
-                ),
-            ],
-            operations: Vec::new(),
+crate::systems::composition::system_factory! {
+    SkeletonSystemFactory for SkeletonSystem {
+        capabilities {
+            components [SKELETON];
+            components [PARENT_JOINT] requires crate::systems::hierarchy::HierarchySystem::ID;
         }
-    }
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::Required(SystemId("ipp.asset-dependencies")),
-            SystemDependency::After(SystemId("ipp.constraints")),
-        ]
-    }
+        dependencies: &[
+            SystemDependency::Required(crate::systems::asset_dependencies::AssetDependencySystem::ID),
+            SystemDependency::After(crate::systems::constraints::ConstraintSystem::ID),
+        ];
 
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        context.dependency::<crate::systems::asset_dependencies::AssetDependencySystem>(
-            crate::systems::asset_dependencies::AssetDependencySystem::ID,
-        )?;
-        Ok(Box::new(SkeletonSystem::default()))
+        create(self, context) => {
+            context.dependency::<crate::systems::asset_dependencies::AssetDependencySystem>(
+                crate::systems::asset_dependencies::AssetDependencySystem::ID,
+            )?;
+            SkeletonSystem::default()
+        }
     }
 }
 

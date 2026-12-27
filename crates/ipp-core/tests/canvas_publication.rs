@@ -1729,6 +1729,7 @@ fn ordinary_text_and_glyph_components_acquire_fonts_and_publish_after_readiness(
         &mut host,
         world,
         vec![ComponentValue::CanvasText(CanvasText {
+            sensitive: false,
             text: "AA".into(),
             source: source.uri.clone(),
             variant: source.variant,
@@ -1851,6 +1852,7 @@ fn measured_text_reuses_glyph_storage_and_host_retains_exact_source_lease() {
         vec![
             ComponentValue::CanvasStyle(CanvasStyle::default()),
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: source.uri.clone(),
                 variant: 0,

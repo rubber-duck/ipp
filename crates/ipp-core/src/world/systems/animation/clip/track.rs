@@ -793,7 +793,7 @@ impl AnimationValue {
             }
             Self::Pose(joints) => {
                 use crate::components::schema::ComponentLifecycle;
-                if joints.is_empty() || joints.len() > crate::MAX_JOINTS {
+                if joints.is_empty() || u32::try_from(joints.len()).is_err() {
                     return Err(ErrorReason::InvalidAsset);
                 }
                 for joint in joints {

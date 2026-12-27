@@ -35,17 +35,17 @@ TEMPLATE_BOUNDS = (
 
 # Names of mirrored limits that no hand-written TypeScript or GLSL may define.
 MIRRORED_NAMES = re.compile(
-    r"\b(?:const|let|var)\s+(MAX_JOINTS|MAX_LIGHTS|MAX_POINTERS|MAX_CONNECTIONS|"
+    r"\b(?:const|let|var)\s+(MAX_SKIN_JOINTS|MAX_LIGHTS|MAX_POINTERS|MAX_CONNECTIONS|"
     r"MAX_WORKER_CONNECTIONS|MAX_DELIVERIES|INGRESS_CREDIT_MESSAGES|ROW_REGION_SPAN|"
     r"MAX_ROW_PROPERTIES|MAX_MESH_VERTICES|SURFACE_CACHE_MAX_DIMENSION|"
-    r"MAX_LIFECYCLE_PUBLICATIONS|BATCH_OUTCOME_ALIASES|COMMAND_PAGE_(?:BYTES|COMMANDS))"
+    r"BATCH_OUTCOME_ALIASES|COMMAND_PAGE_(?:BYTES|COMMANDS))"
     r"\s*=\s*\d"
 )
 
 # Limits with one Rust definition; another literal definition is a drifting copy.
 RUST_SOURCES = (
     "GUI_INPUT_MAX_POINTERS",
-    "MAX_JOINTS",
+    "MAX_SKIN_JOINTS",
     "MAX_LIGHTS",
     "MAX_MESH_VERTICES",
     "MAX_MESSAGE_BYTES",
@@ -122,9 +122,9 @@ VERIFIED_COPIES = (
     ),
     (
         "integrations/blender/ipp_blender/assets.py",
-        r"MAX_JOINTS = ([\d_]+)",
+        r"MAX_SKIN_JOINTS = ([\d_]+)",
         "crates/ipp-core/src/services/asset_management/mod.rs",
-        r"pub const MAX_JOINTS: usize = ([\d_]+);",
+        r"pub const MAX_SKIN_JOINTS: usize = ([\d_]+);",
     ),
     (
         "integrations/blender/ipp_blender/assets.py",
@@ -141,7 +141,7 @@ VERIFIED_COPIES = (
 )
 
 # Names a verified copy may define, keyed by file.
-VERIFIED_NAMES = {"integrations/blender/ipp_blender/assets.py": {"MAX_JOINTS"}}
+VERIFIED_NAMES = {"integrations/blender/ipp_blender/assets.py": {"MAX_SKIN_JOINTS"}}
 
 
 def mirrored_limit_errors(root: Path, names: list[str]) -> list[str]:

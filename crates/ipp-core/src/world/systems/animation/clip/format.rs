@@ -84,94 +84,7 @@ impl AnimationClip {
 
     /// Decode exact owned data, rejecting unknown tags, trailing bytes and malformed lengths.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        let mut r = AnimationClipReader {
-            bytes,
-            cursor: 0,
-        };
-        if r.take(4)? != b"IPPA" {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let version = r.u32()?;
-        if version != 4 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let duration = r.f64()?;
-        let count = r.u32()? as usize;
-        let mut tracks = Vec::new();
-        for _ in 0..count {
-            let tag = r.byte()?;
-            let target = match tag {
-                3 => AnimationTrackTarget::EntityLink,
-                2 => {
-                    let component = u16::from_le_bytes(r.array()?);
-                    let length = r.u32()? as usize;
-                    let name = std::str::from_utf8(r.take(length)?)
-                        .map_err(|_| ErrorReason::InvalidAsset)?
-                        .to_owned();
-                    AnimationTrackTarget::DynamicProperty {
-                        component,
-                        name,
-                    }
-                }
-                0 => {
-                    let component = u16::from_le_bytes(r.array()?);
-                    let n = r.byte()?;
-                    if !matches!(n, 1 | 4) {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                    let mut offsets = Vec::new();
-                    for _ in 0..n {
-                        offsets.push(r.u32()?);
-                    }
-                    AnimationTrackTarget::AnimationProperty(AnimationProperty {
-                        component,
-                        offsets,
-                    })
-                }
-                1 => {
-                    let n = r.u32()? as usize;
-                    if n == 0 || n > crate::MAX_JOINTS {
-                        return Err(ErrorReason::InvalidAsset);
-                    }
-                    let mut joints = Vec::with_capacity(n);
-                    for _ in 0..n {
-                        joints.push(r.u32()?);
-                    }
-                    AnimationTrackTarget::Joints(joints)
-                }
-                _ => return Err(ErrorReason::InvalidAsset),
-            };
-            let count = r.u32()? as usize;
-            let mut keys = Vec::new();
-            for _ in 0..count {
-                let time = r.f64()?;
-                let value = r.value()?;
-                let interpolation = match r.byte()? {
-                    0 => AnimationInterpolation::Step,
-                    1 => AnimationInterpolation::Linear,
-                    2 => AnimationInterpolation::Bezier {
-                        time1: r.f64()?,
-                        value1: r.value()?,
-                        time2: r.f64()?,
-                        value2: r.value()?,
-                    },
-                    _ => return Err(ErrorReason::InvalidAsset),
-                };
-                keys.push(AnimationKeyframe {
-                    time,
-                    value,
-                    interpolation,
-                });
-            }
-            tracks.push(AnimationTrack {
-                target,
-                keys,
-            });
-        }
-        if r.cursor != bytes.len() {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        Self::new(duration, tracks)
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 
@@ -350,112 +263,6 @@ pub(in crate::world::systems::animation) async fn encode_keys<T: AnimationSample
     Ok(())
 }
 
-struct AnimationClipReader<'a> {
-    bytes: &'a [u8],
-    cursor: usize,
-}
-
-impl<'a> AnimationClipReader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ErrorReason> {
-        let end = self
-            .cursor
-            .checked_add(n)
-            .ok_or(ErrorReason::InvalidAsset)?;
-        let value = self
-            .bytes
-            .get(self.cursor..end)
-            .ok_or(ErrorReason::InvalidAsset)?;
-        self.cursor = end;
-        Ok(value)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], ErrorReason> {
-        Ok(self.take(N)?.try_into().unwrap())
-    }
-
-    fn byte(&mut self) -> Result<u8, ErrorReason> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u32(&mut self) -> Result<u32, ErrorReason> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
-
-    fn f64(&mut self) -> Result<f64, ErrorReason> {
-        Ok(f64::from_le_bytes(self.array()?))
-    }
-
-    fn value(&mut self) -> Result<AnimationValue, ErrorReason> {
-        let tag = self.byte()?;
-        let value = match tag {
-            11 => {
-                let length = self.u32()? as usize;
-                FieldValue::Dynamic(
-                    crate::DynamicValue::decode(self.take(length)?)
-                        .map_err(|_| ErrorReason::InvalidAsset)?,
-                )
-            }
-            1 => FieldValue::F32(f32::from_le_bytes(self.array()?)),
-            2 => FieldValue::Entity(EntityId::from_bits(u64::from_le_bytes(self.array()?))),
-            3 => FieldValue::U32(self.u32()?),
-            4 => FieldValue::U64(u64::from_le_bytes(self.array()?)),
-            5 | 6 => {
-                let len = self.u32()? as usize;
-                let bytes = self.take(len)?;
-                if tag == FieldKind::String as u8 {
-                    FieldValue::String(
-                        std::str::from_utf8(bytes)
-                            .map_err(|_| ErrorReason::InvalidAsset)?
-                            .into(),
-                    )
-                } else {
-                    FieldValue::Bytes(bytes.to_vec())
-                }
-            }
-            7 => FieldValue::Bool(match self.byte()? {
-                0 => false,
-                1 => true,
-                _ => return Err(ErrorReason::InvalidAsset),
-            }),
-            8 => {
-                return Ok(AnimationValue::Rotation([
-                    f32::from_le_bytes(self.array()?),
-                    f32::from_le_bytes(self.array()?),
-                    f32::from_le_bytes(self.array()?),
-                    f32::from_le_bytes(self.array()?),
-                ]));
-            }
-            10 => {
-                let parent = self.u32()?;
-                let before = self.u32()?;
-                return Ok(AnimationValue::EntityPlacement(
-                    AnimationEntityPlacementKey {
-                        parent: (parent != u32::MAX).then_some(parent),
-                        before: (before != u32::MAX).then_some(before),
-                    },
-                ));
-            }
-            9 => {
-                let count = self.u32()? as usize;
-                if count == 0 || count > crate::MAX_JOINTS {
-                    return Err(ErrorReason::InvalidAsset);
-                }
-                let mut pose = Vec::with_capacity(count);
-                for _ in 0..count {
-                    pose.push(
-                        crate::services::asset_management::formats::skeleton::transform(
-                            self.take(40)?,
-                        )?,
-                    );
-                }
-                return Ok(AnimationValue::Pose(pose));
-            }
-            _ => return Err(ErrorReason::InvalidAsset),
-        };
-        Ok(AnimationValue::Field(value))
-    }
-}
-
 impl Asset for AnimationClip {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -531,12 +338,12 @@ impl AnimationClip {
                 }
                 1 => {
                     let count = input.u32().await? as usize;
-                    if count == 0 || count > crate::MAX_JOINTS {
+                    if count == 0 {
                         return Err("Invalid animation joint count".into());
                     }
-                    let mut joints = Vec::with_capacity(count);
+                    let mut joints = Vec::new();
                     for _ in 0..count {
-                        joints.push(input.u32().await?);
+                        push(&mut joints, input.u32().await?)?;
                     }
                     AnimationTrackTarget::Joints(joints)
                 }
@@ -663,17 +470,18 @@ async fn read_animation_value(
         }
         9 => {
             let count = input.u32().await? as usize;
-            if count == 0 || count > crate::MAX_JOINTS {
+            if count == 0 {
                 return Err("Invalid animation pose count".into());
             }
-            let mut pose = Vec::with_capacity(count);
+            let mut pose = Vec::new();
             for _ in 0..count {
-                pose.push(
+                decode::push(
+                    &mut pose,
                     crate::services::asset_management::formats::skeleton::transform(
                         &input.array::<40>().await?,
                     )
                     .map_err(|error| error.to_string())?,
-                );
+                )?;
             }
             return Ok(AnimationValue::Pose(pose));
         }

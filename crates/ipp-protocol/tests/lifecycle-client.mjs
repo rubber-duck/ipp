@@ -1,4 +1,4 @@
-// Focused codec/admission evidence supplements real native/browser subscription scenarios.
+// Exercise a combined lifetime and field member over the generated client transport.
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -14,29 +14,16 @@ const { codec } = client;
 const layout = (name, values) => encodeManifestLayout(client, name, values);
 const tag = (name) => manifestVariant(client, name);
 
-function response(name, requestId, fields = {}) {
-  return layout(`response-lifecycle-${name}`, {
+function response(request_id, record) {
+  return layout("response-lifecycle-watch", {
     session: 7n,
-    request_id: requestId,
-    tick: 3n,
-    tag: tag(`RESPONSE_LIFECYCLE_${name.toUpperCase()}`),
-    ...fields,
+    request_id,
+    tick: 0n,
+    tag: tag("RESPONSE_LIFECYCLE_WATCH"),
+    world: layout("world-reference", { id: 1n, incarnation: 1n }),
+    output: 9n,
+    record,
   }).bytes;
-}
-
-function publication(subscription = 1n) {
-  return layout("lifecycle-publication", {
-    subscription,
-    sequence: 2n,
-    tick: 2n,
-    observation: layout("lifecycle-component", {
-      tag: tag("LIFECYCLE_COMPONENT_REPLACED"),
-      entity: 9n,
-      component: codec.Scalar.id,
-      previous_incarnation: 4n,
-      incarnation: 5n,
-    }),
-  });
 }
 
 async function connect() {
@@ -72,118 +59,93 @@ function lastRequestId(sent) {
   ).getBigUint64(8, true);
 }
 
-test("baseline contracts expose entity, component and asset subscription domains", () => {
-  const body = { kind: "subscribeLifecycle", subscription: 1n, filter: {} };
-  const bytes = codec.encodeRequest({ session: 7n, requestId: 10n, body });
-  assert.deepEqual(
-    bytes,
-    layout("request-lifecycle-subscribe", {
-      session: 7n,
-      request_id: 10n,
-      tag: tag("REQUEST_LIFECYCLE_SUBSCRIBE"),
-      subscription: 1n,
-      domains: 7,
-      asset: 0n,
-      entity: 0n,
-      component: 0,
-    }).bytes,
-  );
-  assert.equal("LIFECYCLE_ASSET_STATUS_CHANGED" in codec.WIRE, true);
-  assert.equal("LIFECYCLE_ASSET_REMOVED" in codec.WIRE, true);
-  assert.doesNotThrow(() =>
-    codec.encodeRequest({
-      session: 7n,
-      requestId: 10n,
-      body: { ...body, filter: { assets: true } },
-    }),
-  );
-  assert.throws(() =>
-    codec.encodeRequest({
-      session: 7n,
-      requestId: 10n,
-      body: {
-        ...body,
-        filter: { entities: false, components: false, assets: false },
-      },
-    }),
-  );
-  assert.throws(() =>
-    codec.encodeRequest({ session: 7n, requestId: 0n, body }),
-  );
-  assert.throws(() =>
-    codec.encodeRequest({
-      session: 7n,
-      requestId: 10n,
-      body: { ...body, subscription: 0n },
-    }),
-  );
-});
-
-test("lifecycle decoder preserves effect tick and incarnations and rejects invalid envelopes", () => {
-  const bytes = response("events", 0n, { events: [publication()] });
-  const decoded = codec.decodeResponse(bytes, 7n);
-  assert.equal(decoded.body.kind, "lifecycleEvents");
-  assert.deepEqual(decoded.body.events[0], {
-    subscription: 1n,
-    sequence: 2n,
-    tick: 2n,
-    observation: {
-      kind: "component",
-      entity: 9n,
-      component: codec.Scalar.id,
-      change: "replaced",
-      previousIncarnation: 4n,
-      incarnation: 5n,
-    },
-  });
-  assert.throws(() => codec.decodeResponse(bytes, 8n));
-  assert.throws(() =>
-    codec.decodeResponse(
-      response("events", 1n, { events: [publication()] }),
-      7n,
-    ),
-  );
-  assert.throws(() =>
-    codec.decodeResponse(response("events", 0n, { events: [] }), 7n),
-  );
-  assert.throws(() =>
-    codec.decodeResponse(
-      response("events", 0n, { events: [publication(0n)] }),
-      7n,
-    ),
-  );
-});
-
-test("subscription acknowledgements and release isolate local observers", async () => {
+test("combined watch activates before the promise resolves and retires after queued deletions", async () => {
   const { client, sent, emit } = await connect();
-  const events = [];
+  const target = {
+    kind: "component",
+    entity: 9n,
+    component: codec.Scalar.id,
+    fields: [codec.Scalar.fields.value.offset],
+  };
+  const generation = 4n;
+  const ack = (add) =>
+    response(
+      lastRequestId(sent),
+      layout("lifecycle-watch-ack", {
+        tag: tag("LIFECYCLE_WATCH_ACK"),
+        action: tag(add ? "LIFECYCLE_WATCH_ADD" : "LIFECYCLE_WATCH_REMOVE"),
+        cut: layout("lifecycle-watch-cut", {
+          sequence: add ? 1n : 3n,
+          tick: 3n,
+        }),
+        result: layout("lifecycle-watch-applied", {
+          tag: tag("LIFECYCLE_MEMBERSHIP_APPLIED"),
+          baselines: [
+            layout("lifecycle-watch-baseline", {
+              generation,
+              target: layout("lifecycle-watch-target", {
+                entity: target.entity,
+                component: target.component,
+                lifetime: true,
+                fields: target.fields,
+              }),
+              lifetime: add
+                ? layout("lifecycle-lifetime-component", {
+                    tag: tag("LIFECYCLE_LIFETIME_COMPONENT"),
+                    entity_live: true,
+                    incarnation: 0n,
+                  })
+                : layout("lifecycle-lifetime-removed", {
+                    tag: tag("LIFECYCLE_LIFETIME_REMOVED"),
+                  }),
+            }),
+          ],
+        }),
+      }),
+    );
   try {
-    const pending = client.subscribeLifecycle({}, (event) =>
+    const events = [];
+    const pending = client.watchLifecycle([target], (event) =>
       events.push(event),
     );
-    emit(response("subscription", lastRequestId(sent)));
-    const subscription = await pending;
-    emit(response("events", 0n, { events: [publication(subscription.id)] }));
-    assert.equal(events.length, 1);
-    assert.equal(events[0].tick, 2n);
-    assert.equal(events[0].kind, "change");
-    emit(response("events", 0n, { events: [publication(subscription.id)] }));
+    emit(ack(true));
+    emit(
+      response(
+        0n,
+        layout("lifecycle-watch-value-record", {
+          tag: tag("LIFECYCLE_WATCH_VALUE_RECORD"),
+          generation,
+          tick: 3n,
+          values: null,
+        }),
+      ),
+    );
+    assert.equal(events[0].kind, "value");
+    assert.equal(events[0].values, null);
+    const watch = await pending;
+    assert.deepEqual(watch.baselines[0].target, target);
+    const removed = watch.remove();
+    emit(
+      response(
+        0n,
+        layout("lifecycle-watch-event", {
+          tag: tag("LIFECYCLE_WATCH_EVENT"),
+          generation,
+          tick: 3n,
+          sequence: 2n,
+          observation: layout("lifecycle-entity", {
+            tag: tag("LIFECYCLE_ENTITY_DELETED"),
+            entity: 9n,
+          }),
+        }),
+      ),
+    );
+    emit(ack(false));
+    await removed;
     assert.equal(events.length, 2);
-    assert.equal(events[1].kind, "change");
-    const first = subscription.unsubscribe();
-    emit(response("subscription", lastRequestId(sent)));
-    await first;
-    emit(response("events", 0n, { events: [publication(subscription.id)] }));
-    assert.equal(events.length, 2);
-    const again = client.subscribeLifecycle({}, (event) => events.push(event));
-    emit(response("subscription", lastRequestId(sent)));
-    const next = await again;
-    assert.notEqual(next.id, subscription.id);
-    const release = next.unsubscribe();
-    emit(response("subscription", lastRequestId(sent)));
-    await release;
-    emit(response("events", 0n, { events: [publication(next.id)] }));
-    assert.equal(events.length, 2);
+    assert.equal(events[1].observation.change, "deleted");
+    assert.deepEqual(events[0].member, events[1].member);
+    assert.equal((await watch.closed).kind, "removed");
   } finally {
     await client.close();
   }

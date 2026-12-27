@@ -15,6 +15,7 @@ const mime = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css",
   ".js": "text/javascript",
+  ".mjs": "text/javascript",
   ".wasm": "application/wasm",
   ".json": "application/json",
 };
@@ -27,7 +28,10 @@ async function serveSite(prefix) {
     );
     try {
       assert.ok(path.startsWith(prefix), `Request escaped the site: ${path}`);
-      const file = resolve(site, path.slice(prefix.length) || "index.html");
+      const file = resolve(
+        site,
+        path.slice(prefix.length) + (path.endsWith("/") ? "index.html" : ""),
+      );
       assert.ok(file.startsWith(site + sep));
       const bytes = await readFile(file);
       // Match Pages' automatic gzip and weak validators. Recovery from an
@@ -250,29 +254,16 @@ async function captureScene(page, options = {}) {
                   source.tick >= panel.tick,
               ),
             })),
-            exterior: [
-              "cockpit-space",
-              "cockpit-planet",
-              "cockpit-atmosphere",
-              "cockpit-starfield",
-              "cockpit-bridge-upper-left",
-              "cockpit-bridge-upper-right",
-              "cockpit-bridge-lower-left",
-              "cockpit-bridge-lower-right",
-            ].map((name) => {
-              const entity = state.entities.find(
-                (entity) => entity.metadata.symbolicId === name,
-              );
-              const material = entity?.components.find(
-                (component) =>
-                  component.component === client.components.CustomMaterial.id,
-              );
-              return {
-                name,
-                custom: !!material,
-                properties: Object.keys(material?.properties ?? {}),
-              };
-            }),
+            screens: state.entities
+              .filter((entity) =>
+                entity.components.some(
+                  (component) =>
+                    component.component ===
+                    client.components.CylinderSurface.id,
+                ),
+              )
+              .map((entity) => entity.metadata.symbolicId)
+              .sort(),
           },
           entities: state.entities.length,
           sources: state.resources.map(({ source }) => source),
@@ -286,7 +277,7 @@ async function captureScene(page, options = {}) {
   }, options);
 }
 
-async function press(page, id) {
+async function press(page, id, { navigates = false } = {}) {
   // Browser mouse events enqueue transport work. A declaration flush alone
   // does not establish that the previous click opened and laid out its menu.
   await page.waitForFunction(async (id) => {
@@ -378,6 +369,7 @@ async function press(page, id) {
     }
   }, point.entity);
   await page.mouse.click(point.x, point.y);
+  if (navigates) return;
   await page.evaluate(async () => {
     const app = window.ippDemoApplication;
     await app.flush();
@@ -421,24 +413,22 @@ test("the release gallery is complete and renders at root and project URLs", {
   ])
     assert.ok(
       report.artifacts.some((entry) => entry.path === path),
-      `Missing font artifact: ${path}`,
+      `Missing release artifact: ${path}`,
     );
-  const cockpitManifest = JSON.parse(
-    await readFile(resolve(site, "assets/cockpit/manifest.json"), "utf8"),
+  assert.ok(
+    !report.artifacts.some(
+      ({ path }) =>
+        path.startsWith("assets/cockpit/") ||
+        path.startsWith("assets/platformer/") ||
+        path.startsWith("assets/drawings/"),
+    ),
+    "The gallery excludes retired scenes and dashboard artwork",
   );
-  const exteriorPaths = [
-    ...cockpitManifest.exterior.bodies.map(({ baseTexture }) => baseTexture),
-    ...Object.values(cockpitManifest.exterior.textures),
-  ].map((source) => {
-    assert.ok(
-      source.startsWith("/assets/"),
-      `Invalid exterior texture: ${source}`,
-    );
-    return `assets/cockpit/${source.slice("/assets/".length)}`;
-  });
   await mkdir(evidenceRoot, { recursive: true });
   const evidence = await mkdtemp(resolve(evidenceRoot, "run-"));
-  const browser = await chromium.launch(browserLaunchOptions());
+  const browser = await chromium.launch(
+    browserLaunchOptions(true, { webgpu: true }),
+  );
   try {
     for (const prefix of ["/", "/preview/ipp/"]) {
       const server = await serveSite(prefix);
@@ -469,14 +459,12 @@ test("the release gallery is complete and renders at root and project URLs", {
       const label = prefix === "/" ? "root" : "project";
       try {
         // The fragment also proves direct links do not require an SPA rewrite.
-        const initialScene = prefix === "/" ? "shapes" : "platformer";
+        const initialScene = prefix === "/" ? "shapes" : "lighting";
         await page.goto(`${server.url}#${initialScene}`);
         let cockpitWorlds = [];
         for (const [index, scene] of [
           initialScene,
-          "platformer",
-          "shapes",
-          "lighting",
+          initialScene === "shapes" ? "lighting" : "shapes",
           "particles",
           "charts",
           "cockpit",
@@ -555,62 +543,34 @@ test("the release gallery is complete and renders at root and project URLs", {
           if (scene === "cockpit") {
             assert.equal(
               frame.cockpit.panels.length,
-              6,
+              4,
               "all projected GUI panel Worlds load",
             );
             assert.equal(
               new Set(frame.cockpit.panels.map(({ world }) => world)).size,
-              6,
+              4,
             );
             assert.ok(
               frame.cockpit.panels.every(
                 (panel) => panel.entities > 0 && panel.sources.length > 0,
               ),
-              "all six panel Worlds load their entities and assets",
+              "all four panel Worlds load their entities and assets",
             );
             assert.ok(
               frame.cockpit.panels[frame.cockpit.focusedPanel].completed,
               "the focused panel contributes current completed output; off-focus panels may cache",
             );
-            for (const exterior of frame.cockpit.exterior) {
-              assert.ok(
-                exterior.custom,
-                `${exterior.name} uses the runtime exterior shader`,
-              );
-              const parameters = exterior.name.startsWith("cockpit-bridge-")
-                ? [
-                    "base0",
-                    "base1",
-                    "contribution0",
-                    "contribution1",
-                    "illumination",
-                    "cabinPhase",
-                    "cabinTint",
-                  ]
-                : [
-                    "base",
-                    "cities",
-                    "role",
-                    "phase",
-                    "cloudPhase",
-                    "cityPhase",
-                    "intensity",
-                    "cityGain",
-                    "starGain",
-                  ];
-              for (const name of parameters)
-                assert.ok(
-                  exterior.properties.includes(name),
-                  `${exterior.name} exposes ${name}`,
-                );
-            }
+            assert.deepEqual(
+              frame.cockpit.screens,
+              Array.from({ length: 4 }, (_, i) => `cockpit-screen-${i}`),
+            );
             assert.ok(
               frame.fallbackRed < 256,
-              "WebGL exterior and instrument shaders avoid solid-red fallback",
+              "Panel shaders avoid solid-red fallback",
             );
             assert.ok(
               frame.blueInk > 500,
-              "projected panels contribute visible instrument ink",
+              "projected panels contribute visible text and controls",
             );
             cockpitWorlds = [
               frame.cockpit.sceneWorld,
@@ -699,7 +659,7 @@ test("the release gallery is complete and renders at root and project URLs", {
                 (world) =>
                   !cockpitWorlds.includes(`${world.incarnation}:${world.id}`),
               ),
-              "returning to Shapes retires the cockpit and all six panel Worlds",
+              "returning to Shapes retires the cockpit and all four panel Worlds",
             );
             assert.equal(
               worlds.length,
@@ -726,13 +686,8 @@ test("the release gallery is complete and renders at root and project URLs", {
           "assets/shared/shure-tech-mono.ippf",
           "assets/shared/noto-sans.ippf",
           "assets/shared/lilita-one.ippf",
-          "assets/platformer/platformer.ipp",
-          "assets/platformer/pose-origins.json",
-          "assets/cockpit/cockpit.ipp",
-          "assets/cockpit/manifest.json",
-          "assets/drawings/waveform.ippd",
-          "assets/drawings/waveform-pulse.ippd",
-          ...new Set(exteriorPaths),
+          "assets/spot-marker.mesh",
+          "assets/sun-marker.mesh",
         ])
           assert.ok(
             server.requests.some(({ path }) => path === prefix + required),
@@ -760,6 +715,65 @@ test("the release gallery is complete and renders at root and project URLs", {
     await browser.close();
   }
   console.log(`Static gallery evidence: ${evidence}`);
+});
+
+test("only a co-hosted Sandcastle build is listed and opens from the gallery", {
+  timeout: 120_000,
+}, async () => {
+  const html = await readFile(resolve(site, "index.html"), "utf8");
+  // The gallery ships no character generator of its own.
+  await assert.rejects(
+    readFile(resolve(site, "assets/characters/catalog.json")),
+    { code: "ENOENT" },
+  );
+  assert.doesNotMatch(html, /data-character-worker=/);
+  if (!process.env.SANDCASTLE_DIST) {
+    assert.doesNotMatch(html, /data-sandcastle=/);
+    await assert.rejects(readFile(resolve(site, "sandcastle/index.html")), {
+      code: "ENOENT",
+    });
+    return;
+  }
+  assert.match(html, /data-sandcastle="\.\/sandcastle\/"/);
+  const browser = await chromium.launch(
+    browserLaunchOptions(true, { webgpu: true }),
+  );
+  await mkdir(evidenceRoot, { recursive: true });
+  const server = await serveSite("/ipp/");
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 1100, height: 750 },
+    });
+    await page.goto(server.url);
+    await page.waitForFunction(() => !!window.ippDemoCanvas);
+    await press(page, "demo-scene-picker");
+    await press(page, "demo-scene-picker/options/external", {
+      navigates: true,
+    });
+    // The menu action navigates asynchronously after the input batch.
+    // Wait for the new document and its live scene, not a second load event.
+    await page.waitForFunction(
+      (destination) =>
+        location.href === destination &&
+        window.ippDemoApplication?.sceneId === "sandcastle" &&
+        !!window.ippDemoCanvas,
+      server.url + "sandcastle/",
+      { timeout: 60_000 },
+    );
+    await page.evaluate(async () => {
+      await window.ippDemoApplication.ready;
+    });
+    const frame = await captureScene(page);
+    await writeFile(
+      resolve(evidenceRoot, "sandcastle.png"),
+      Buffer.from(frame.png.split(",")[1], "base64"),
+    );
+    assert.ok(frame.foreground > 50_000 && frame.drawCalls > 100);
+    assert.ok(server.requests.every(({ status }) => status === 200));
+  } finally {
+    await browser.close();
+    await server.close();
+  }
 });
 
 test("a browser without WebGPU goes straight to WebGL 2", {

@@ -9,7 +9,6 @@ pub mod view_queries;
 
 mod animation;
 mod client_input;
-mod lifecycle;
 mod requests;
 mod responses;
 
@@ -71,8 +70,6 @@ pub enum RequestBody {
     },
     /// Ordered independent applied-effect observation registration.
     GuiObservation(gui::GuiObservationRequest),
-    /// Ordered World/session lifecycle subscription control.
-    LifecycleSubscription(ipp_core::systems::lifecycle_publisher::LifecyclePublisherCommand),
     /// Ordered exact-target memberships with a sole owned typed acknowledgement.
     LifecycleWatch(lifecycle_watch::LifecycleWatchRequest),
     /// Diagnostic-only read fenced to one already acknowledged endpoint.
@@ -89,7 +86,18 @@ pub enum RequestBody {
     /// One page of a client-identified logical batch. The Host applies the
     /// whole batch once, when its final page arrives, and answers only that page.
     SubmitBatch(BatchPage),
-    /// Query final evaluated interaction geometry without advancing host time.
+    /// Sample a bounded batch of collision-scene queries after World evaluation.
+    PhysicsRead(String),
+    /// Spatial query batch.
+    PhysicsQuery(String),
+    /// Ordered edit of a soft body in this World.
+    PhysicsAction {
+        /// Soft-body owner in the receiving World.
+        body: ipp_core::EntityId,
+        /// Serialized geometry or element edit.
+        description: String,
+    },
+    /// Completed view picking request.
     GeometryPickQuery(view_queries::GeometryPickQuery),
     /// Project a viewport ray onto a world-space plane without scene mutation.
     CameraProjectQuery(view_queries::CameraProjectQuery),
@@ -185,13 +193,28 @@ pub enum ResponseBody {
         /// Bounded UTF-8 detail.
         message: String,
     },
-    /// Successful correlated lifecycle subscription change.
-    LifecycleSubscription,
-    /// Applied lifecycle observations, at most [`crate::MAX_LIFECYCLE_PUBLICATIONS`] per response.
-    LifecycleEvents(ipp_core::systems::lifecycle_publisher::LifecyclePublisherOutput),
     /// Successful controller mutation; creation returns its fresh identity.
     AnimationController(Option<ipp_core::systems::animation::AnimationControllerId>),
-    /// Ordered controller transitions, published at the completed frame.
+    /// Collider transitions in substep order from the completed frame.
+    PhysicsAction {
+        /// Topology revision immediately after this edit.
+        revision: u32,
+        /// Ordinal range of the live fragments after this edit.
+        pieces: u32,
+    },
+    /// Runtime callback results from completed fixed steps.
+    PhysicsCallbacks(Vec<ipp_core::systems::physics::PhysicsCallbackSample>),
+    /// Contact forces from completed fixed steps.
+    PhysicsContactForces(Vec<ipp_core::systems::physics::PhysicsContactForce>),
+    /// Topology changes from ordered edits or automatic fracture.
+    PhysicsTopology(Vec<ipp_core::systems::physics::PhysicsTopologyEvent>),
+    /// Collider starts and stops.
+    PhysicsCollisions(Vec<ipp_core::systems::physics::PhysicsCollision>),
+    /// Results in query order from one completed physics frame.
+    PhysicsRead(String),
+    /// Spatial query results.
+    PhysicsQuery(Vec<Vec<ipp_core::systems::physics::PhysicsQueryHit>>),
+    /// Ordered playback transitions.
     PlaybackEvents(Vec<ipp_core::systems::animation::AnimationPlaybackEvent>),
     /// Unsolicited failure of an incomplete batch whose next page did not arrive
     /// within the Host's progress deadline. Nothing of the batch was applied; its

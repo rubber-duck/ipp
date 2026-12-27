@@ -133,12 +133,15 @@ fn request_fences_and_chunk_bounds_are_independent_of_world_layout() {
     assert!(decode(&bytes, 0x1235).is_err());
     let decoded = decode(&bytes, 0x1234).unwrap();
     assert_eq!(decoded.id, 7);
-    assert!(matches!(
-        decoded.operation,
-        DatasetOperation::Chunk {
-            transfer: 2,
-            offset: 65_536,
-            bytes: [1, 2, 3]
-        }
-    ));
+    let DatasetOperation::Chunk {
+        transfer,
+        offset,
+        bytes: chunk,
+    } = decoded.operation
+    else {
+        panic!("expected a borrowed chunk");
+    };
+    assert_eq!((transfer, offset), (2, 65_536));
+    assert_eq!(chunk, [1, 2, 3]);
+    assert!(std::ptr::eq(chunk, &bytes[bytes.len() - 3..]));
 }

@@ -3,6 +3,7 @@ import type {
   AnimationWorldClient,
   Client,
   GuiWorldClient,
+  PhysicsWorldClient,
 } from "@ipp/client";
 
 /** Public metadata and asynchronous operations used by the renderer. */
@@ -32,6 +33,19 @@ export type ReactWorldClient = Pick<
       | "deleteAnimationController"
       | "controlAnimationController"
       | "onPlaybackEvent"
+    >
+  > &
+  Partial<
+    Pick<
+      PhysicsWorldClient,
+      | "readPhysics"
+      | "applyPhysics"
+      | "queryPhysics"
+      | "onPhysicsCollisions"
+      | "editPhysicsSoftBody"
+      | "onPhysicsCallbacks"
+      | "onPhysicsContactForces"
+      | "onPhysicsTopology"
     >
   > &
   Partial<Pick<GuiWorldClient, "subscribeGuiEffects" | "sendCommand">>;

@@ -1,6 +1,7 @@
 export function browserLaunchOptions(
   rendering?: boolean,
   options?: {
+    webgpu?: boolean;
     htmlInCanvas?: boolean;
     experimentalWebPlatformFeatures?: boolean;
   },

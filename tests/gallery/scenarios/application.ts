@@ -106,7 +106,7 @@ export async function exerciseApplication(driver: ApplicationDriver) {
     assert.equal(failed.failedCandidates, 0);
     content(await driver.capture(`failed-${id}`));
   }
-  await driver.action("scene", "platformer");
+  await driver.action("scene", "charts");
   await assert.rejects(driver.action("scene", "shapes"), /cleanup failed/);
   const pending = await driver.state();
   assert.equal(

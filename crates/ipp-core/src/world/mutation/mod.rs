@@ -10,4 +10,4 @@ mod operation;
 
 pub(in crate::world) use commit::commit_components;
 pub(in crate::world) use entity_aliases::EntityAliases;
-pub(in crate::world) use mutation_map::MutationMap;
+pub(in crate::world) use mutation_map::ComponentChanges;

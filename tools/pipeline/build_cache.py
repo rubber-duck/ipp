@@ -26,6 +26,7 @@ class BuildCache:
         self.report = report
         self.enabled = enabled
         self.sources = source_records(root)
+        self.external_gallery_app = bool(environment.get("SANDCASTLE_DIST"))
         self.environment = identity(
             {
                 key: value
@@ -68,6 +69,10 @@ class BuildCache:
         return self.root / "target/pipeline/products" / f"{identity(task.id)}.json"
 
     def key(self, task: Task, inputs: dict) -> str | None:
+        # A separate checkout can replace its distribution at the same path
+        # without changing any of the sources or dependencies recorded here.
+        if task.id == "build:gallery-site" and self.external_gallery_app:
+            return None
         if (
             not task.id.startswith("build:")
             or not task.outputs

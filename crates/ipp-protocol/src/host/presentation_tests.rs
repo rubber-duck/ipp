@@ -70,14 +70,14 @@ fn presentation_contract_roundtrips_exact_identities_and_rejects_truncation() {
             view,
             after_sequence: None,
             publication: None,
-            capture: false,
+            capture: PresentationCapture::None,
             after_outputs: Vec::new(),
         },
         PresentationRequest::Frame {
             view,
             after_sequence: Some(30),
             publication: Some(identity),
-            capture: true,
+            capture: PresentationCapture::Display,
             after_outputs: vec![root.output; 65],
         },
         PresentationRequest::CancelFrame {
@@ -105,7 +105,7 @@ fn presentation_contract_roundtrips_exact_identities_and_rejects_truncation() {
             view,
             after_sequence: None,
             publication: None,
-            capture: false,
+            capture: PresentationCapture::Protected,
             after_outputs: vec![root.output; MAX_PRESENTATION_SOURCES],
         }),
     };

@@ -139,6 +139,7 @@ impl RenderSurfaceService {
                 },
                 message: e.to_string(),
             })?;
+        self.statistics.record_glyphs(&frame);
         for observed in completion.outputs {
             observed.publication = (frame.failed == 0)
                 .then(|| frame.included.get(&observed.output).copied())

@@ -22,10 +22,10 @@ function writeJointTransform(w: Writer, value: JointTransform): void {
 }
 function rigHeader(magic: string, count: number): Writer {
   if (count < 1) fail("empty rig asset");
-  const w = new Writer();
+  const w = new Writer(Number.MAX_SAFE_INTEGER);
   w.raw(new TextEncoder().encode(magic));
   w.u32(1);
-  w.u32(uint(count, MAX_JOINTS));
+  w.u32(uint(count, 0xffff_ffff));
   return w;
 }
 /** Immutable hierarchy/rest source; parents precede children, roots use null. */

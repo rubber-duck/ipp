@@ -3,7 +3,7 @@ import {
   type LifecycleBaseline,
   type LifecycleMemberId,
   type LifecycleTargetEvent,
-  type LifecycleTargetSelection,
+  type LifecycleTarget,
   type LifecycleTargetWatch,
   type LifecycleValueRecord,
   type LifecycleWatchEvent,
@@ -56,7 +56,7 @@ interface TargetEntry {
   ready: ReturnType<typeof completion>;
   removal?: ReturnType<typeof completion>;
   group?: TrackingGroup;
-  members: LifecycleMemberId[];
+  member?: LifecycleMemberId;
   failure?: Error;
   lifetime?: ControlLifetime;
   value?: LifecycleValueRecord;
@@ -107,36 +107,9 @@ function entryKey(
   return fields ? `${component}:${fields.join(",")}` : String(component);
 }
 
-/** The watch members of one entry: entity, component and optional value. */
-function selections(entry: TargetEntry): LifecycleTargetSelection[] {
-  const members: LifecycleTargetSelection[] = [
-    { target: { kind: "entity", entity: entry.entity }, kinds: 4 },
-    {
-      target: {
-        kind: "component",
-        entity: entry.entity,
-        component: entry.component,
-      },
-      kinds: 104,
-    },
-  ];
-  if (entry.fields)
-    members.push({
-      target: {
-        kind: "value",
-        entity: entry.entity,
-        component: entry.component,
-        fields: entry.fields,
-      },
-      kinds: 128,
-    });
-  return members;
-}
-
 /**
  * Shared per-client lifecycle tracking of control components. One entry per
- * entity, component and value field set holds the watch members all its
- * users share.
+ * entity, component and value field set holds one shared watch member.
  */
 export class ControlTracking {
   private readonly session: bigint;
@@ -176,7 +149,6 @@ export class ControlTracking {
         users: new Set(),
         accepting: true,
         ready: completion(),
-        members: [],
       };
       components.set(key, entry);
       const owned = entry;
@@ -258,7 +230,14 @@ export class ControlTracking {
       ended: false,
     };
     for (const entry of entries) entry.group = group;
-    const members = entries.map(selections);
+    const targets: LifecycleTarget[] = entries.map(
+      ({ entity, component, fields }) => ({
+        kind: "component",
+        entity,
+        component,
+        ...(fields && { fields }),
+      }),
+    );
     // Records that arrive before the watch resolves wait, in delivery order,
     // until its baselines identify their members.
     const early: LifecycleWatchEvent[] = [];
@@ -272,12 +251,9 @@ export class ControlTracking {
       else this.valueChanged(group, event);
     };
     try {
-      const watch = await this.client.watchLifecycle!(members.flat(), changed);
-      this.retain(group, entries, members, watch);
-      if (
-        watch.baselines.length !==
-        members.reduce((count, selected) => count + selected.length, 0)
-      )
+      const watch = await this.client.watchLifecycle!(targets, changed);
+      this.retain(group, entries, watch);
+      if (watch.baselines.length !== entries.length)
         throw new Error("Control tracking omitted membership baselines");
       active = true;
       for (const event of early) changed(event);
@@ -304,7 +280,7 @@ export class ControlTracking {
           "baselines" in partial &&
           Array.isArray(partial.baselines)
         )
-          this.retain(group, entries, members, partial as LifecycleTargetWatch);
+          this.retain(group, entries, partial as LifecycleTargetWatch);
       }
       for (const entry of entries) {
         if (unsubmittedTracking(error) && !group.watch?.baselines.length)
@@ -325,19 +301,14 @@ export class ControlTracking {
   private retain(
     group: TrackingGroup,
     entries: TargetEntry[],
-    members: readonly (readonly LifecycleTargetSelection[])[],
     watch: LifecycleTargetWatch,
   ): void {
     group.watch = watch;
-    // Baselines follow the requested members: each entry's two or three.
-    const owners = entries.flatMap((entry, index) =>
-      members[index]!.map(() => entry),
-    );
     for (let index = 0; index < watch.baselines.length; index++) {
       const baseline = watch.baselines[index]!;
-      const entry = owners[index];
+      const entry = entries[index];
       if (!entry) throw new Error("Unexpected control membership baseline");
-      entry.members.push(baseline.member);
+      entry.member = baseline.member;
       group.members.set(baseline.member.generation, entry);
       this.baseline(entry, baseline);
     }
@@ -362,18 +333,15 @@ export class ControlTracking {
   private baseline(entry: TargetEntry, baseline: LifecycleBaseline): void {
     if (
       baseline.target.entity !== entry.entity ||
-      (baseline.target.kind !== "entity" &&
-        baseline.target.component !== entry.component)
+      baseline.target.kind !== "component" ||
+      baseline.target.component !== entry.component ||
+      baseline.lifetime.kind !== "component"
     )
       throw new Error("Foreign control tracking baseline");
-    if (
-      baseline.target.kind === "component" &&
-      baseline.lifetime.kind === "component"
-    )
-      entry.lifetime = {
-        entityLive: baseline.lifetime.entityLive,
-        incarnation: baseline.lifetime.incarnation,
-      };
+    entry.lifetime = {
+      entityLive: baseline.lifetime.entityLive,
+      incarnation: baseline.lifetime.incarnation,
+    };
   }
 
   /** The live entry that owns `member` in `group`; fails a foreign member. */
@@ -385,11 +353,8 @@ export class ControlTracking {
     if (!entry || !entry.accepting || entry.failure || this.client.closure)
       return undefined;
     if (
-      !entry.members.some(
-        (known) =>
-          known.generation === member.generation &&
-          known.output === member.output,
-      )
+      entry.member?.generation !== member.generation ||
+      entry.member.output !== member.output
     ) {
       this.fail(entry, new Error("Foreign control tracking generation"));
       return undefined;
@@ -471,7 +436,7 @@ export class ControlTracking {
     for (const [group, selected] of groups) {
       let failure: unknown;
       let unconfirmed: Set<bigint> | undefined;
-      const members = selected.flatMap((entry) => entry.members);
+      const members = selected.flatMap((entry) => entry.member ?? []);
       try {
         if (!this.client.closure && !group.ended && group.watch)
           await group.watch.removeMembers(members);
@@ -501,18 +466,14 @@ export class ControlTracking {
       }
       const completed: TargetEntry[] = [];
       for (const entry of selected) {
-        entry.members = entry.members.filter((member) => {
-          if (
-            failure !== undefined &&
-            (!unconfirmed || unconfirmed.has(member.generation))
-          )
-            return true;
-          group.members.delete(member.generation);
-          return false;
-        });
-        if (entry.members.length || (failure !== undefined && !unconfirmed))
+        if (
+          failure !== undefined &&
+          (!unconfirmed ||
+            (entry.member && unconfirmed.has(entry.member.generation)))
+        )
           this.finishRemoval(entry, failure);
         else {
+          if (entry.member) group.members.delete(entry.member.generation);
           group.entries.delete(entry);
           completed.push(entry);
         }

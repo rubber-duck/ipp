@@ -1,7 +1,6 @@
 //! Immutable geometry definitions and their bounded portable encoding.
 
 use super::{GeometryShape, GeometryShapeTransform};
-use crate::services::asset_management::MAX_JOINTS;
 use crate::{
     ErrorReason, components::Transform, components::schema::ComponentLifecycle,
     services::asset_management::*,
@@ -32,13 +31,54 @@ impl From<GeometryShape> for GeometryShapePart {
 }
 
 impl GeometryShapePart {
+    fn decode(record: &[u8; 80]) -> Result<Self, ErrorReason> {
+        let word = |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+        let v: [f64; 7] = std::array::from_fn(|i| f64::from(f32::from_bits(word(4 + i * 4))));
+        let shape = match word(0) {
+            0 if v[6] == 0.0 => GeometryShape::Box {
+                min: [v[0], v[1], v[2]],
+                max: [v[3], v[4], v[5]],
+            },
+            1 if v[4..].iter().all(|&v| v == 0.0) => GeometryShape::Sphere {
+                center: [v[0], v[1], v[2]],
+                radius: v[3],
+            },
+            2 => GeometryShape::Pill {
+                start: [v[0], v[1], v[2]],
+                end: [v[3], v[4], v[5]],
+                radius: v[6],
+            },
+            _ => return Err(ErrorReason::InvalidGeometry),
+        };
+        let t: [f32; 10] = std::array::from_fn(|i| f32::from_bits(word(32 + i * 4)));
+        let joints = [word(72), word(76)];
+        let part = Self {
+            shape,
+            transform: Transform {
+                x: t[0],
+                y: t[1],
+                z: t[2],
+                qx: t[3],
+                qy: t[4],
+                qz: t[5],
+                qw: t[6],
+                sx: t[7],
+                sy: t[8],
+                sz: t[9],
+            },
+            joints: (joints != [u32::MAX; 2]).then_some(joints),
+        };
+        part.validate()?;
+        Ok(part)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), ErrorReason> {
         self.shape.validate()?;
         self.transform.validate()?;
         GeometryShapeTransform::from_matrix(crate::math::model_matrix(&self.transform)?)?;
         if let Some(joints) = self.joints
-            && (joints[0] >= MAX_JOINTS as u32
-                || joints[1] >= MAX_JOINTS as u32
+            && (joints[0] == u32::MAX
+                || joints[1] == u32::MAX
                 || !matches!(self.shape, GeometryShape::Pill { start, end, .. } if start == [0.0; 3] && end == [0.0; 3]))
         {
             return Err(ErrorReason::InvalidGeometry);
@@ -121,64 +161,33 @@ impl GeometryDefinition {
 
     /// Decode a complete definition; truncated, oversized and invalid parts fail.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        if bytes.len() < 12 || &bytes[..4] != b"IPPG" || word(4) != 1 {
+        let (header, records) = bytes
+            .split_first_chunk()
+            .ok_or(ErrorReason::InvalidGeometry)?;
+        let count = Self::part_count(header)?;
+        let (records, tail) = records.as_chunks::<80>();
+        if !tail.is_empty() || count != records.len() {
             return Err(ErrorReason::InvalidGeometry);
         }
-        let count = word(8) as usize;
-        if count == 0
-            || count.checked_mul(80).and_then(|size| size.checked_add(12)) != Some(bytes.len())
-        {
-            return Err(ErrorReason::InvalidGeometry);
-        }
+
         let mut parts = Vec::new();
         parts
             .try_reserve_exact(count)
             .map_err(|_| ErrorReason::Capacity)?;
-        for index in 0..count {
-            let base = 12 + index * 80;
-            let v: [f64; 7] =
-                std::array::from_fn(|i| f64::from(f32::from_bits(word(base + 4 + i * 4))));
-            let shape = match word(base) {
-                0 if v[6] == 0.0 => GeometryShape::Box {
-                    min: [v[0], v[1], v[2]],
-                    max: [v[3], v[4], v[5]],
-                },
-                1 if v[4..].iter().all(|&v| v == 0.0) => GeometryShape::Sphere {
-                    center: [v[0], v[1], v[2]],
-                    radius: v[3],
-                },
-                2 => GeometryShape::Pill {
-                    start: [v[0], v[1], v[2]],
-                    end: [v[3], v[4], v[5]],
-                    radius: v[6],
-                },
-                _ => return Err(ErrorReason::InvalidGeometry),
-            };
-            let t: [f32; 10] = std::array::from_fn(|i| f32::from_bits(word(base + 32 + i * 4)));
-            let joints = [word(base + 72), word(base + 76)];
-            parts.push(GeometryShapePart {
-                shape,
-                transform: Transform {
-                    x: t[0],
-                    y: t[1],
-                    z: t[2],
-                    qx: t[3],
-                    qy: t[4],
-                    qz: t[5],
-                    qw: t[6],
-                    sx: t[7],
-                    sy: t[8],
-                    sz: t[9],
-                },
-                joints: (joints != [u32::MAX; 2]).then_some(joints),
-            });
+        for record in records {
+            parts.push(GeometryShapePart::decode(record)?);
         }
-        let definition = Self {
+        Ok(Self {
             parts,
-        };
-        definition.validate()?;
-        Ok(definition)
+        })
+    }
+
+    fn part_count(header: &[u8; 12]) -> Result<usize, ErrorReason> {
+        let count = u32::from_le_bytes(header[8..].try_into().unwrap());
+        if &header[..8] != b"IPPG\x01\0\0\0" || count == 0 {
+            return Err(ErrorReason::InvalidGeometry);
+        }
+        Ok(count as usize)
     }
 
     /// Check authored values independently of resource or skeleton readiness.
@@ -227,57 +236,12 @@ impl GeometryDefinition {
     pub async fn decode_reader(reader: &mut dyn IoReader) -> Result<Self, String> {
         use crate::services::asset_management::decode::{AssetReader, push};
         let mut input = AssetReader::new(reader);
-        if input.array::<4>().await? != *b"IPPG" || input.u32().await? != 1 {
-            return Err("Invalid geometry header".into());
-        }
-        let count = input.u32().await?;
-        if count == 0 {
-            return Err("Empty geometry definition".into());
-        }
+        let count =
+            Self::part_count(&input.array().await?).map_err(|_| "Invalid geometry header")?;
         let mut parts = Vec::new();
         for _ in 0..count {
-            let record = input.array::<80>().await?;
-            let word = |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-            let values: [f64; 7] =
-                std::array::from_fn(|index| f64::from(f32::from_bits(word(4 + index * 4))));
-            let shape = match word(0) {
-                0 if values[6] == 0.0 => GeometryShape::Box {
-                    min: values[..3].try_into().unwrap(),
-                    max: values[3..6].try_into().unwrap(),
-                },
-                1 if values[4..].iter().all(|&value| value == 0.0) => GeometryShape::Sphere {
-                    center: values[..3].try_into().unwrap(),
-                    radius: values[3],
-                },
-                2 => GeometryShape::Pill {
-                    start: values[..3].try_into().unwrap(),
-                    end: values[3..6].try_into().unwrap(),
-                    radius: values[6],
-                },
-                _ => return Err("Invalid geometry shape".into()),
-            };
-            let transform =
-                crate::services::asset_management::formats::skeleton::transform(&record[32..72])
-                    .map_err(|error| error.to_string())?;
-            let joints = [word(72), word(76)];
-            let part = GeometryShapePart {
-                shape,
-                transform,
-                joints: (joints != [u32::MAX; 2]).then_some(joints),
-            };
-            // The same domain validation applies to each independent shape part.
-            part.shape.validate().map_err(|error| error.to_string())?;
-            GeometryShapeTransform::from_matrix(
-                crate::math::model_matrix(&part.transform).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-            if let Some(joints) = part.joints
-                && (joints[0] >= MAX_JOINTS as u32
-                    || joints[1] >= MAX_JOINTS as u32
-                    || !matches!(part.shape, GeometryShape::Pill { start, end, .. } if start == [0.0; 3] && end == [0.0; 3]))
-            {
-                return Err("Invalid geometry joint binding".into());
-            }
+            let part = GeometryShapePart::decode(&input.array().await?)
+                .map_err(|error| error.to_string())?;
             push(&mut parts, part)?;
         }
         input.finish().await?;

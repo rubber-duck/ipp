@@ -40,7 +40,9 @@ pub(super) struct RenderEntry {
     material: MaterialBinding,
     pose: Option<ComponentBinding<MeshPose>>,
     skin: Option<ComponentBinding<crate::components::Skin>>,
+    soft_skin_slots: Option<usize>,
     particles: bool,
+    soft_surface: bool,
 }
 
 enum MaterialBinding {
@@ -105,6 +107,21 @@ impl RenderReadAccess<'_> {
                 pending_resources |= self.render_resources_pending(entity);
                 continue;
             };
+            let soft_skin = storage.physics_soft_skin(index);
+            let soft_skin_slots = if soft_skin.is_some_and(|skin| !skin.surface) {
+                // Buffer fetches address all joint lanes, even those with zero weight.
+                let Some(last) = self
+                    .mesh_metadata(item.mesh)
+                    .and_then(|mesh| mesh.max_joint_index())
+                else {
+                    pending_resources |= self.render_resources_pending(entity);
+                    continue;
+                };
+                Some(usize::from(last) + 1)
+            } else {
+                None
+            };
+
             // SAFETY: RenderSystem clears all entries synchronously before any
             // component destruction/replacement or membership change. Reads borrow
             // this World's storage; no component or asset references escape a phase.
@@ -134,6 +151,8 @@ impl RenderReadAccess<'_> {
                         .pose
                         .and_then(|_| storage.mesh_pose_ptr(index))
                         .map(|p| ComponentBinding::new(p)),
+                    soft_surface: soft_skin.is_some_and(|skin| skin.surface),
+                    soft_skin_slots,
                     skin: storage.skin_ptr(index).map(|p| ComponentBinding::new(p)),
                     particles: storage.particle_emitter(index).is_some()
                         || storage.particle_playback(index).is_some(),
@@ -152,6 +171,12 @@ impl RenderEntry {
             let s = s.get(storage);
             !s.runtime.valid || s.runtime.palette.is_none()
         }) {
+            return None;
+        }
+        if let Some(required) = self.soft_skin_slots
+            && crate::systems::skinning::palette(world, self.item.entity)
+                .is_none_or(|palette| palette.len() < required)
+        {
             return None;
         }
         item.transform = *self.transform.get(storage);
@@ -196,6 +221,31 @@ impl RenderEntry {
         items: &mut Vec<RenderItem>,
         written: &mut usize,
     ) {
+        if self.soft_surface {
+            let mut item = self.item;
+            if self.sample(world, &mut item).is_some() {
+                let skin = world
+                    .components
+                    .physics_soft_skin(item.entity.index() as usize)
+                    .expect("compiled surface");
+                for &model in &skin.faces {
+                    item.model = model;
+                    if item.pbr.is_some() || item.custom_material {
+                        item.normal = crate::systems::geometry::GeometryShapeTransform::new(
+                            model.map(f64::from),
+                        )
+                        .and_then(|t| t.render_normal_matrix());
+                    }
+                    if *written == items.len() {
+                        items.push(item);
+                    } else {
+                        items[*written] = item;
+                    }
+                    *written += 1;
+                }
+            }
+            return;
+        }
         if self.particles {
             let mut item = self.item;
             if self.sample(world, &mut item).is_some() {

@@ -65,11 +65,7 @@ fn pin(
         entity,
         property,
         kind,
-        incarnation: staged
-            .entities
-            .get(&entity)?
-            .input(property.component)?
-            .incarnation,
+        incarnation: staged.component_incarnation(entity, property.component)?,
     })
 }
 
@@ -87,18 +83,7 @@ fn retains_layout(
     access: PropertyBinding,
 ) -> bool {
     let key = (identity.entity, identity.property.component);
-    let prepared = (!staged.dirty.contains(&key))
-        .then(|| staged.prepared.get(&key))
-        .flatten();
-    let value = prepared.or_else(|| {
-        staged
-            .entities
-            .get(&identity.entity)?
-            .components
-            .get(&identity.property.component)?
-            .staged
-            .as_deref()
-    });
+    let value = staged.changed.candidate(&key);
     // No staged replacement means the compiled layout is unchanged. Cell and
     // property liveness are checked separately before this comparison.
     value.is_none_or(|value| access.retains_layout(value))
@@ -110,7 +95,7 @@ pub(super) fn expression_declaration_candidates(
 ) -> impl Iterator<Item = &(EntityId, u16)> {
     // Operation hooks must not revisit the cumulative batch. Commit also sees
     // changes installed by private restoration, which may defer these hooks.
-    staged.operation_components.iter().chain(
+    staged.operation_components.keys().chain(
         (!operation)
             .then_some(staged)
             .into_iter()
@@ -126,11 +111,8 @@ impl ConstraintSystem {
     ) {
         for (&entity, binding) in &mut self.state.expressions {
             let mut revoked = false;
-            if staged
-                .entities
-                .get(&entity)
-                .and_then(|record| record.input(ComponentValue::EXPRESSION_DRIVER))
-                .is_none_or(|input| input.incarnation != binding.incarnation)
+            if staged.component_incarnation(entity, ComponentValue::EXPRESSION_DRIVER)
+                != Some(binding.incarnation)
                 || binding
                     .target
                     .is_some_and(|identity| !live(world, staged, identity))
@@ -186,37 +168,23 @@ impl ConstraintSystem {
                 if component != ComponentValue::EXPRESSION_DRIVER {
                     return None;
                 }
-                let incarnation = staged
-                    .entities
-                    .get(&entity)
-                    .and_then(|record| record.input(component))
-                    .map(|input| input.incarnation);
+                let incarnation = staged.component_incarnation(entity, component);
                 let previous = self
                     .state
                     .expressions
                     .get(&entity)
                     .map(|binding| binding.incarnation);
-                let key = (entity, component);
-                // Only this operation's accepted writes rebind. Hydration for
-                // a rejected write has no effect; a declaration write earlier
-                // in the batch cannot revive a property that departs later.
-                let written = operation
-                    && (staged.operation_untracked.contains(&key)
-                        || staged
-                            .operation_writes
-                            .iter()
-                            .any(|(target, _, _)| *target == key));
-                (incarnation != previous || written).then_some(entity)
+                // Only successful writes enter the operation set. Equal writes
+                // still rebind, while commit only revisits changed lifetimes.
+                (operation || incarnation != previous).then_some(entity)
             })
             .collect();
         if !touched.is_empty() {
             self.state.numeric_dirty = true;
         }
         for entity in touched {
-            let Some(input) = staged
-                .entities
-                .get(&entity)
-                .and_then(|record| record.input(ComponentValue::EXPRESSION_DRIVER))
+            let Some(incarnation) =
+                staged.component_incarnation(entity, ComponentValue::EXPRESSION_DRIVER)
             else {
                 self.state.expressions.remove(&entity);
                 continue;
@@ -250,7 +218,7 @@ impl ConstraintSystem {
             self.state.expressions.insert(
                 entity,
                 ExpressionConstraintBinding {
-                    incarnation: input.incarnation,
+                    incarnation,
                     target,
                     inputs,
                     key: None,
@@ -260,11 +228,10 @@ impl ConstraintSystem {
                 },
             );
         }
-        self.state.expressions.retain(|entity, _| {
+        self.state.expressions.retain(|&entity, _| {
             staged
-                .entities
-                .get(entity)
-                .is_some_and(|record| record.input(ComponentValue::EXPRESSION_DRIVER).is_some())
+                .component_incarnation(entity, ComponentValue::EXPRESSION_DRIVER)
+                .is_some()
         });
     }
 

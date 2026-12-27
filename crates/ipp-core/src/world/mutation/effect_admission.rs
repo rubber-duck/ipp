@@ -1,7 +1,7 @@
 //! Pure operation impact discovery and scoped, fallible delivery admission.
 
 use super::EntityAliases;
-use crate::systems::{OperationImpact, SystemOperationPreparationContext};
+use crate::systems::SystemOperationPreparationContext;
 use crate::world::WorldContext;
 use crate::{Command, EntityId, ErrorReason};
 
@@ -18,38 +18,6 @@ impl WorldContext<'_> {
             topology: self.topology,
             command,
         };
-        let mut impact = OperationImpact::default();
-        match command {
-            Command::Delete {
-                entity,
-            } => {
-                impact
-                    .deleted_entities
-                    .insert(context.resolve_entity(entity)?);
-            }
-            Command::DeleteSubtree {
-                root,
-            } => {
-                impact.deleted_entities.extend(
-                    self.world
-                        .state
-                        .links
-                        .subtree(context.resolve_entity(root)?),
-                );
-            }
-            Command::RemoveComponent {
-                entity,
-                component,
-            } => {
-                impact
-                    .removed_components
-                    .insert((context.resolve_entity(entity)?, *component));
-            }
-            _ => {}
-        }
-        for instance in self.instances.before.iter() {
-            instance.system.operation_impact(&context, &mut impact)?;
-        }
         // An adopting operation may report that it found its target present.
         let mut demand = crate::OperationEffectDemand {
             adopting: matches!(
@@ -64,10 +32,10 @@ impl WorldContext<'_> {
             ),
             ..Default::default()
         };
-        for instance in self.instances.before.iter() {
-            instance
+        for &slot in &self.instances.operations.effects {
+            self.instances.before[slot]
                 .system
-                .operation_effect_demand(&context, &impact, &mut demand)?;
+                .operation_effect_demand(&context, &mut demand)?;
         }
         Ok(demand)
     }

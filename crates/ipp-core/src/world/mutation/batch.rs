@@ -37,8 +37,6 @@ impl WorldContext<'_> {
                 batch.operations.len()
             );
         }
-        self.instances
-            .visit_scoped(self.world.identity, None, |system, _| system.begin_batch());
         let mut aliases = EntityAliases::default();
         let mut created = Vec::new();
         let mut symbols = Vec::new();
@@ -142,17 +140,13 @@ impl WorldContext<'_> {
                 ),
             }
         }
-        let mut outcome = BatchOutcome {
+        let outcome = BatchOutcome {
             batch_id: batch.id,
             tick,
             result,
             symbols,
             effects,
         };
-        self.instances
-            .visit_scoped(self.world.identity, None, |system, _| {
-                system.finish_batch(&mut outcome)
-            });
         self.recycle_command_buffer(batch.operations);
         outcome
     }

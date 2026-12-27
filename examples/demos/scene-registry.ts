@@ -2,8 +2,6 @@ import type { GallerySceneDefinition } from "./shared/scene.js";
 import { geometryScene } from "./scenes/geometry/scene.js";
 import { lightingScene } from "./scenes/lighting/scene.js";
 import { particlesScene } from "./scenes/particles/scene.js";
-import { platformerScene } from "./scenes/platformer/scene.js";
-
 import { cockpitScene } from "./scenes/cockpit/scene.js";
 import { chartScene } from "./scenes/charts/scene.js";
 
@@ -11,7 +9,6 @@ import { chartScene } from "./scenes/charts/scene.js";
 export const GALLERY_SCENE_DEFINITIONS: readonly GallerySceneDefinition[] = [
   geometryScene,
   lightingScene,
-  platformerScene,
   particlesScene,
   chartScene,
   cockpitScene,

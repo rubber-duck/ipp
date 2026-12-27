@@ -41,18 +41,12 @@ jobs:
           restore-keys: |
             gallery-pages-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
             gallery-pages-cargo-${{ runner.os }}-${{ runner.arch }}-
-      - name: Install build tools and Blender 5.3
-        # Chromium serializes the Blender exports with the matching WASM runtime.
+      - name: Install build tools
         run: |
           python tools/ipp.py setup rust
           python tools/ipp.py setup node
           python tools/ipp.py setup python
-          python tools/ipp.py setup browser --with-deps
-          sudo apt-get update
-          sudo apt-get install -y libxi6 libxrender1 libxkbcommon0 libgl1 libegl1 libsm6 libice6
-          python tools/ipp.py setup blender
       - name: Build the gallery artifact
-        # The build graph fetches pinned fonts and exports the packed Blender scenes.
         run: python tools/ipp.py build gallery-site
       - name: Upload the gallery site
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4

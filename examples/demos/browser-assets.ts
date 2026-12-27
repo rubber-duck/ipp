@@ -17,8 +17,5 @@ export function browserGalleryAssets(base: URL): GalleryAssets {
     async readBytes(path, signal) {
       return new Uint8Array(await (await response(path, signal)).arrayBuffer());
     },
-    async readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-      return (await response(path, signal)).json() as Promise<T>;
-    },
   };
 }

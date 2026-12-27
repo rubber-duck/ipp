@@ -43,14 +43,10 @@ fn component_sources(
     component: u16,
 ) -> BTreeSet<AssetDemandSelection> {
     let mut demand = BTreeSet::new();
-    let Some(state) = authored
-        .entities
-        .get(&entity)
-        .and_then(|record| record.components.get(&component))
-    else {
+    if authored.component_incarnation(entity, component).is_none() {
         return demand;
-    };
-    match &state.staged {
+    }
+    match authored.changed.candidate(&(entity, component)) {
         Some(value) => value.resource_demand(&mut demand),
         None => world
             .components
@@ -65,7 +61,7 @@ impl AssetDependencySystem {
         context: &mut crate::systems::SystemOperationContext<'_>,
     ) -> Result<(), ErrorReason> {
         let mut error = None;
-        for &(entity, component) in &context.staged.operation_components {
+        for &(entity, component) in context.staged.operation_components.keys() {
             let mut demand = component_sources(
                 context.world_data,
                 &context.staged.entities_state,

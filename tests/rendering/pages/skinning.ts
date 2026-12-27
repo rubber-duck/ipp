@@ -1,3 +1,4 @@
+import { nativePresentationTransport } from "../../../packages/ipp-client/src/native-presentation.js";
 import type { RenderStatisticsSnapshot } from "@ipp/client/diagnostics";
 import { presentationTesting } from "../../../packages/ipp-client/src/testing.js";
 import { settledAsset } from "../../fixtures/assets.js";
@@ -49,6 +50,8 @@ export async function initialize(configuration: {
   generatedModuleUrl: string;
   workerScriptUrl: string;
   wasmUrl: string;
+  nativeUrl?: string;
+  nativePresentationUrl?: string;
 }) {
   await close();
   const canvas = document.createElement("canvas");
@@ -57,15 +60,26 @@ export async function initialize(configuration: {
   canvas.height = 300;
   document.body.replaceChildren(canvas);
   contract = await import(configuration.generatedModuleUrl);
-  client = await contract.IppClient.connectWorker(
-    configuration.workerScriptUrl,
-    configuration.wasmUrl,
-    {
-      selectedSystems: selectSystems(SCENE, SKINNING, CONSTRAINTS),
-      canvas: canvas.transferControlToOffscreen(),
-      timeoutMs: 10_000,
-    },
-  );
+  client = configuration.nativeUrl
+    ? await contract.IppClient.connectTransport(
+        nativePresentationTransport(
+          configuration.nativeUrl,
+          configuration.nativePresentationUrl!,
+        ),
+        {
+          selectedSystems: selectSystems(SCENE, SKINNING, CONSTRAINTS),
+          timeoutMs: 10_000,
+        },
+      )
+    : await contract.IppClient.connectWorker(
+        configuration.workerScriptUrl,
+        configuration.wasmUrl,
+        {
+          selectedSystems: selectSystems(SCENE, SKINNING, CONSTRAINTS),
+          canvas: canvas.transferControlToOffscreen(),
+          timeoutMs: 10_000,
+        },
+      );
   const c = current();
   const {
     Entity,
@@ -90,6 +104,21 @@ export async function initialize(configuration: {
       Entity.create(alias),
       Transform.insert(e, { x }),
       Skeleton.insert(e, { source: "ipp://skeleton/rig-strip" }),
+      {
+        kind: "setField",
+        entity: e,
+        component: Skeleton.id,
+        field: {
+          offset: Skeleton.fields.joints.offset,
+          value: {
+            kind: "rows",
+            value: Skeleton.encodeJoints({
+              nextSlot: 32,
+              rows: new Map([0, 1, 31].map((joint) => [joint, {}])),
+            }),
+          },
+        },
+      },
       Skin.insert(e, { skeleton: e, source: "ipp://skin/rig-strip" }),
       MeshInstance.insert(e, { source: "ipp://mesh/rig-strip" }),
       UnlitMaterial.insert(e),
@@ -306,7 +335,24 @@ export async function close() {
   captures.clear();
 }
 
-/** Four distinct joints from generated encoders and the real upload data plane. */
+/** Asset payloads are independent of the World command-message byte bound. */
+export function largeRigEncoding() {
+  const count = 30_000;
+  const skeleton = contract.encodeSkeletonAsset(
+    Array.from({ length: count }, () => ({ parent: null })),
+  );
+  const pose = contract.encodePoseAsset(
+    Array.from({ length: count }, () => ({})),
+  );
+  return {
+    count: new DataView(skeleton.buffer).getUint32(8, true),
+    skeletonBytes: skeleton.length,
+    poseBytes: pose.length,
+    messageBytes: contract.MAX_MESSAGE_BYTES,
+  };
+}
+
+/** Four palette entries map nonconsecutive ordinals above 255 through the real data plane. */
 export async function uploadedFourJointScene() {
   const {
     Entity,
@@ -323,16 +369,22 @@ export async function uploadedFourJointScene() {
   } = contract;
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const skeleton = encodeSkeletonAsset(
-    Array.from({ length: 4 }, () => ({ parent: null })),
+    Array.from({ length: 300 }, () => ({ parent: null })),
   );
-  const pose = encodePoseAsset([
-    { translation: [-0.8, 0, 0] },
-    { translation: [0.8, 0, 0] },
-    { translation: [0, 1, 0] },
-    { translation: [0, 3, 0] },
-  ]);
+  const ordinals = [2, 257, 281, 299];
+  const translations = [
+    [-0.8, 0, 0],
+    [0.8, 0, 0],
+    [0, 1, 0],
+    [0, 3, 0],
+  ];
+  const pose = encodePoseAsset(
+    Array.from({ length: 300 }, (_, joint) => ({
+      translation: translations[ordinals.indexOf(joint)] ?? [0, 0, 0],
+    })),
+  );
   const binding = encodeSkinAsset(
-    Array.from({ length: 4 }, (_, joint) => ({ joint, inverseBind: identity })),
+    ordinals.map((joint) => ({ joint, inverseBind: identity })),
   );
   const mesh = encodeSkinnedMesh({
     positions: [
@@ -350,6 +402,18 @@ export async function uploadedFourJointScene() {
     [WIRE.ASSET_POSE, 102n, pose],
     [WIRE.ASSET_SKIN, 103n, binding],
     [WIRE.ASSET_MESH, 104n, mesh],
+    [
+      WIRE.ASSET_SKIN,
+      106n,
+      encodeSkinAsset(
+        [...ordinals].reverse().map((joint) => ({
+          joint,
+          inverseBind: identity.map((value, index) =>
+            index === 12 ? 1 : value,
+          ),
+        })),
+      ),
+    ],
   ] as const) {
     const receipt = clientAssetSource(current().session, kind, asset);
     await current().registerAsset(receipt, bytes.buffer);
@@ -383,6 +447,18 @@ export async function uploadedFourJointScene() {
         .source,
     }),
     UnlitMaterial.insert(e, { r: 0, g: 1, b: 0 }),
+    Entity.create(1),
+    Transform.insert(Entity.alias(1)),
+    Skin.insert(Entity.alias(1), {
+      skeleton: e,
+      source: clientAssetSource(current().session, WIRE.ASSET_SKIN, 106n)
+        .source,
+    }),
+    MeshInstance.insert(Entity.alias(1), {
+      source: clientAssetSource(current().session, WIRE.ASSET_MESH, 104n)
+        .source,
+    }),
+    UnlitMaterial.insert(Entity.alias(1), { r: 0, g: 0, b: 1 }),
   ]);
   if (!outcome.ok) throw new Error("four-joint scene rejected");
   rigs = outcome.aliases.map((entry) => entry.id);
@@ -876,6 +952,21 @@ export async function replaceAnimatedSkeleton() {
     Skeleton.insert(Entity.handle(rigs[0]), {
       source: "ipp://skeleton/rig-strip",
     }),
+    {
+      kind: "setField",
+      entity: Entity.handle(rigs[0]),
+      component: Skeleton.id,
+      field: {
+        offset: Skeleton.fields.joints.offset,
+        value: {
+          kind: "rows",
+          value: Skeleton.encodeJoints({
+            nextSlot: 32,
+            rows: new Map([0, 1, 31].map((joint) => [joint, {}])),
+          }),
+        },
+      },
+    },
   ]);
   check(result.ok, "skeleton replacement rejected");
   const observation = await animationSnapshot();

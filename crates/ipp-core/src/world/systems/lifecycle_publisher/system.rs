@@ -3,20 +3,10 @@ use super::target_index::LifecycleTargetIndex;
 use super::*;
 
 const MAX_SESSIONS: usize = 128;
-const MAX_SUBSCRIPTIONS: usize = 64;
-
-/// Observations wait here only until the Host drains the session, which charges them to the
-/// connection's reliable output account.
-#[derive(Default)]
-struct LifecycleSession {
-    subscriptions: BTreeMap<u64, LifecycleFilter>,
-    observations: VecDeque<LifecyclePublication>,
-}
 
 /// World-owned subscription policy; no storage references or delivery callbacks escape.
 #[derive(Default)]
 pub struct LifecyclePublisherSystem {
-    sessions: BTreeMap<u64, LifecycleSession>,
     sequence: u64,
     targets: LifecycleTargetIndex,
 }
@@ -30,64 +20,11 @@ impl LifecyclePublisherSystem {
         self.targets.work
     }
 
-    fn apply(
-        &mut self,
-        session: u64,
-        command: &LifecyclePublisherCommand,
-    ) -> Result<(), ErrorReason> {
-        if session == 0
-            || (!self.sessions.contains_key(&session) && self.sessions.len() == MAX_SESSIONS)
-        {
-            return Err(ErrorReason::Capacity);
-        }
-        let state = self.sessions.entry(session).or_default();
-        match command {
-            LifecyclePublisherCommand::Subscribe {
-                subscription,
-                filter,
-            } => {
-                if *subscription == 0 || state.subscriptions.contains_key(subscription) {
-                    return Err(ErrorReason::InvalidValue);
-                }
-                if state.subscriptions.len() == MAX_SUBSCRIPTIONS {
-                    return Err(ErrorReason::Capacity);
-                }
-                filter.validate()?;
-                state.subscriptions.insert(*subscription, filter.clone());
-            }
-            LifecyclePublisherCommand::Unsubscribe {
-                subscription,
-            } => {
-                if *subscription == 0 {
-                    return Err(ErrorReason::InvalidValue);
-                }
-                state.subscriptions.remove(subscription);
-                state
-                    .observations
-                    .retain(|event| event.subscription != *subscription);
-            }
-        }
-        Ok(())
-    }
-
     fn observe(&mut self, tick: u64, observation: &LifecycleObservation) {
         self.sequence = self
             .sequence
             .checked_add(1)
             .expect("World lifecycle sequence exhausted");
-
-        for state in self.sessions.values_mut() {
-            for (&subscription, filter) in &state.subscriptions {
-                if filter.matches(observation) {
-                    state.observations.push_back(LifecyclePublication {
-                        subscription,
-                        sequence: self.sequence,
-                        tick,
-                        observation: observation.clone(),
-                    });
-                }
-            }
-        }
 
         for member in self.targets.matching(observation) {
             if let Some(output) = member.0.output.upgrade() {
@@ -113,8 +50,8 @@ impl LifecyclePublisherSystem {
         } else if command.action == LifecycleMembershipAction::Add && !command.output.0.tracking() {
             Some(LifecycleMembershipRejection::TrackingEnded)
         } else if command.action == LifecycleMembershipAction::Add
-            && !self.sessions.contains_key(&session)
-            && self.sessions.len() == MAX_SESSIONS
+            && !self.targets.has_session(session)
+            && self.targets.session_count() == MAX_SESSIONS
         {
             Some(LifecycleMembershipRejection::Capacity)
         } else if command.action == LifecycleMembershipAction::Add {
@@ -140,21 +77,12 @@ impl LifecyclePublisherSystem {
             for member in &pending.members {
                 let lifetime = match command.action {
                     LifecycleMembershipAction::Add => {
-                        self.sessions.entry(session).or_default();
                         self.targets.add(session, member.clone());
-                        match member.target() {
-                            LifecycleWatchTarget::Entity(entity) => {
-                                LifecycleTargetLifetime::Entity {
-                                    live: world.entity_is_live(entity),
-                                }
-                            }
-                            LifecycleWatchTarget::Component(entity, component)
-                            | LifecycleWatchTarget::Value(entity, component, _) => {
-                                LifecycleTargetLifetime::Component {
-                                    entity_live: world.entity_is_live(entity),
-                                    incarnation: world.component_incarnation(entity, component),
-                                }
-                            }
+                        let target = &member.0.target;
+                        LifecycleTargetLifetime::Component {
+                            entity_live: world.entity_is_live(target.entity),
+                            incarnation: world
+                                .component_incarnation(target.entity, target.component),
                         }
                     }
                     LifecycleMembershipAction::Remove => {
@@ -184,34 +112,26 @@ impl LifecyclePublisherSystem {
 #[derive(Default)]
 pub struct LifecyclePublisherSystemFactory;
 
-impl SystemFactory for LifecyclePublisherSystemFactory {
-    fn id(&self) -> SystemId {
-        LifecyclePublisherSystem::ID
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(LifecyclePublisherSystem::default()))
+crate::systems::composition::system_factory! {
+    LifecyclePublisherSystemFactory for LifecyclePublisherSystem {
+        create(self, _context) => LifecyclePublisherSystem::default()
     }
 }
 
 impl System for LifecyclePublisherSystem {
+    operation_hooks!(Lifecycle);
+
     fn command(
         &mut self,
         context: &mut SystemCommandContext<'_>,
         session: u64,
         command: &dyn Any,
     ) -> Result<(), ErrorReason> {
-        if let Some(command) = command.downcast_ref::<LifecycleMembershipCommand>() {
-            self.membership(context.world.view(), session, command);
-            return Ok(());
-        }
-
-        self.apply(
-            session,
-            command
-                .downcast_ref::<LifecyclePublisherCommand>()
-                .ok_or(ErrorReason::InvalidValue)?,
-        )
+        let command = command
+            .downcast_ref::<LifecycleMembershipCommand>()
+            .ok_or(ErrorReason::InvalidValue)?;
+        self.membership(context.world.view(), session, command);
+        Ok(())
     }
 
     fn lifecycle(
@@ -222,43 +142,10 @@ impl System for LifecyclePublisherSystem {
         self.observe(context.world.next_tick(), observation);
     }
 
-    fn asset_lifecycle(
-        &mut self,
-        context: &mut crate::systems::SystemAssetContext<'_>,
-        event: &crate::services::asset_management::AssetLifecycleEvent,
-    ) {
-        if let Some(resource) = context.asset_snapshot(event) {
-            self.observe(
-                context.tick(),
-                &LifecycleObservation::Asset {
-                    resource,
-                    kind: event.kind,
-                },
-            );
-        }
-    }
-
-    fn drain_events(&mut self, session: u64) -> Vec<Box<dyn Any>> {
-        let Some(state) = self.sessions.get_mut(&session) else {
-            return Vec::new();
-        };
-        let mut output: Vec<Box<dyn Any>> = Vec::new();
-        if !state.observations.is_empty() {
-            output.push(Box::new(LifecyclePublisherOutput(
-                state.observations.drain(..).collect(),
-            )));
-        }
-        if state.subscriptions.is_empty() && !self.targets.has_session(session) {
-            self.sessions.remove(&session);
-        }
-        output
-    }
-
     fn release_session(&mut self, session: u64) {
         for output in self.targets.release_session(session) {
             output.retire();
         }
-        self.sessions.remove(&session);
     }
 
     fn update(&mut self, _: &mut SystemUpdateContext<'_, '_>) {}
@@ -267,10 +154,6 @@ impl System for LifecyclePublisherSystem {
         self.targets.observe_values(world, tick);
     }
 }
-
-#[cfg(test)]
-#[path = "system_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 #[path = "target_tests.rs"]

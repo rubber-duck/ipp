@@ -165,6 +165,7 @@ pub(crate) fn run<D: RenderDevice>(
             &mut host,
             canvas,
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AOg0".into(),
                 source: font.uri.clone(),
                 variant: font.variant,

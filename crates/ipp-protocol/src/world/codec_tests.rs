@@ -520,7 +520,7 @@ fn root_view_bytes() -> Vec<u8> {
     let mut writer = Writer::new(Vec::new());
     writer.u8(VIEW_ROOT).unwrap();
     writer
-        .output_reference(crate::references::OutputReference {
+        .output_reference(&crate::references::OutputReference {
             world: crate::references::WorldReference {
                 id: 1,
                 incarnation: 2,

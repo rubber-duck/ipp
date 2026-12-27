@@ -37,7 +37,7 @@ for (const target of ["native", "wasm"]) {
     assert.deepEqual(
       request({
         kind: "add",
-        targets: [{ target: { kind: "entity", entity: 99n }, kinds: 4 }],
+        targets: [{ kind: "component", entity: 99n, component: 1 }],
       }),
       join(
         u64(7n),
@@ -46,9 +46,10 @@ for (const target of ["native", "wasm"]) {
         worldBytes,
         u8(0),
         u32(1),
-        u8(0),
         u64(99n),
-        u8(4),
+        u16(1),
+        u8(1),
+        u32(0),
       ),
     );
     assert.deepEqual(
@@ -67,11 +68,11 @@ for (const target of ["native", "wasm"]) {
     );
     for (const generations of [[], [2n, 2n], [6n, 2n], [0n]])
       assert.throws(() => request({ kind: "remove", output: 9n, generations }));
-    for (const kinds of [0, 8, 255])
+    for (const component of [0, -1, 65536])
       assert.throws(() =>
         request({
           kind: "add",
-          targets: [{ target: { kind: "entity", entity: 99n }, kinds }],
+          targets: [{ kind: "component", entity: 99n, component }],
         }),
       );
   });
@@ -85,9 +86,10 @@ for (const target of ["native", "wasm"]) {
       u8(0),
       u32(1),
       u64(4n),
-      u8(1),
       u64(99n),
       u16(1),
+      u8(1),
+      u32(0),
       u8(1),
       u8(1),
       u64(12n),
@@ -143,9 +145,9 @@ for (const target of ["native", "wasm"]) {
       fields: [0, 12],
     };
     const encodedTarget = join(
-      u8(2),
       u64(99n),
       u16(1),
+      u8(0),
       u32(2),
       u32(0),
       u32(12),
@@ -153,41 +155,18 @@ for (const target of ["native", "wasm"]) {
     assert.deepEqual(
       request({
         kind: "add",
-        targets: [{ target: valueTarget, kinds: 128 }],
+        targets: [valueTarget],
       }),
-      join(
-        u64(7n),
-        u64(2n),
-        u8(35),
-        worldBytes,
-        u8(0),
-        u32(1),
-        encodedTarget,
-        u8(128),
-      ),
+      join(u64(7n), u64(2n), u8(35), worldBytes, u8(0), u32(1), encodedTarget),
     );
     // Value targets select only value changes over ascending schema offsets.
-    for (const [fields, kinds] of [
-      [[0, 12], 16],
-      [[0, 12], 129],
-      [[], 128],
-      [[12, 12], 128],
-      [[12, 0], 128],
-    ])
+    for (const fields of [[], [12, 12], [12, 0]])
       assert.throws(() =>
         request({
           kind: "add",
-          targets: [{ target: { ...valueTarget, fields }, kinds }],
+          targets: [{ ...valueTarget, fields }],
         }),
       );
-    for (const kinds of [128, 136])
-      assert.throws(() =>
-        request({
-          kind: "add",
-          targets: [{ target: { kind: "entity", entity: 99n }, kinds }],
-        }),
-      );
-
     // The sole ACK echoes the whole value target with its component lifetime.
     const baseline = join(
       u8(0),

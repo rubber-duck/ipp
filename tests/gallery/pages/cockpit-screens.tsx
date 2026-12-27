@@ -87,7 +87,6 @@ export default defineClient({
         }
         skin={skin}
         index={index}
-        tab={args.includes("gui") ? "gui" : "scene"}
         monitor={monitor}
       />,
     );

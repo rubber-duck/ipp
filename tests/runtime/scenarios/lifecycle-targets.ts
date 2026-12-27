@@ -1,6 +1,5 @@
 import type {
   Client,
-  Command,
   LifecycleWatchEvent,
   WorldPersistenceHostClient,
 } from "@ipp/client";
@@ -14,14 +13,6 @@ type Host = WorldPersistenceHostClient<Client>;
 
 function handle(id: bigint) {
   return { kind: "handle" as const, id };
-}
-
-function rename(entity: bigint, symbolicId: string): Command {
-  return {
-    kind: "setMetadata",
-    entity: handle(entity),
-    metadata: { symbolicId, classes: [] },
-  };
 }
 
 export async function lifecycleTargets(
@@ -39,9 +30,16 @@ export async function lifecycleTargets(
     probe,
   );
   const world = await issuerHost.createWorld({
-    selectedSystems: ["ipp.lifecycle-publisher"],
+    selectedSystems: ["ipp.lifecycle-publisher", "ipp.constraints"],
   });
   const issuer = await issuerHost.openWorld(world.reference);
+  const component = issuer.components.Scalar!.id;
+  const replaceScalar = (entity: bigint) => ({
+    kind: "insertComponent" as const,
+    entity: { kind: "handle" as const, id: entity },
+    component,
+    fields: [],
+  });
   const observer = await observerHost.openWorld(world.reference);
   const sibling = await observerHost.openWorld(world.reference);
   const healthy = await healthyHost.openWorld(world.reference);
@@ -60,15 +58,17 @@ export async function lifecycleTargets(
     const observed: LifecycleWatchEvent[] = [];
     const watch = await observer.watchLifecycle(
       targets.map((entity) => ({
-        target: { kind: "entity", entity },
-        kinds: 6,
+        kind: "component" as const,
+        entity,
+        component,
       })),
       (event) => observed.push(event),
     );
     check(
       watch.baselines.length === 130 &&
         watch.baselines.every(
-          (entry) => entry.lifetime.kind === "entity" && entry.lifetime.live,
+          (entry) =>
+            entry.lifetime.kind === "component" && entry.lifetime.entityLive,
         ),
       "Large target baseline incomplete",
     );
@@ -102,11 +102,9 @@ export async function lifecycleTargets(
 
     const paged = await observer.watchLifecycle(
       Array.from({ length: 2800 }, (_, index) => ({
-        target: {
-          kind: "entity" as const,
-          entity: targets[index % targets.length]!,
-        },
-        kinds: 4,
+        kind: "component" as const,
+        entity: targets[index % targets.length]!,
+        component,
       })),
       () => {},
     );
@@ -125,8 +123,9 @@ export async function lifecycleTargets(
       );
       const extraWatch = await observer.watchLifecycle(
         additional.aliases.map(({ id }) => ({
-          target: { kind: "entity" as const, entity: id },
-          kinds: 4,
+          kind: "component" as const,
+          entity: id,
+          component,
         })),
         () => {},
       );
@@ -134,13 +133,17 @@ export async function lifecycleTargets(
         extraWatch.baselines.length === 130 &&
           extraWatch.baselines.every(
             (baseline) =>
-              baseline.lifetime.kind === "entity" && baseline.lifetime.live,
+              baseline.lifetime.kind === "component" &&
+              baseline.lifetime.entityLive,
           ),
         "Diagnostic target growth did not establish fresh live targets",
       );
+      const spare = successfulBatch(
+        await issuer.batch([createEntity(901, "diagnostic-unrelated")]),
+      ).aliases[0]!.id;
       const beforeLarge = await probe.statistics(observer, endpoint);
       successfulBatch(
-        await issuer.batch([createEntity(901, "diagnostic-unrelated")]),
+        await issuer.batch([{ kind: "delete", entity: handle(spare) }]),
       );
       largeWork = unrelatedDelta(
         beforeLarge,
@@ -157,7 +160,7 @@ export async function lifecycleTargets(
         ),
       );
       const foreign = await sibling.watchLifecycle(
-        [{ target: { kind: "entity", entity: targets[0]! }, kinds: 4 }],
+        [{ kind: "component" as const, entity: targets[0]!, component }],
         () => {},
       );
       await rejectedDiagnostic(
@@ -181,7 +184,7 @@ export async function lifecycleTargets(
     let duplicateEvents = 0;
     const duplicatePending = observer
       .watchLifecycle(
-        [{ target: { kind: "entity", entity: targets[0]! }, kinds: 2 }],
+        [{ kind: "component" as const, entity: targets[0]!, component }],
         () => {
           duplicateEvents++;
           if (duplicateEvents === 1) synchronousActivation = !ready;
@@ -192,9 +195,7 @@ export async function lifecycleTargets(
         return value;
       });
     await hold.waitFor(1);
-    successfulBatch(
-      await issuer.batch([rename(targets[0]!, "after-membership-cut")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(targets[0]!)]));
     await hold.waitFor(3);
     check(
       hold.release() === 3 && synchronousActivation && !ready,
@@ -206,9 +207,7 @@ export async function lifecycleTargets(
       "Shared target did not retain distinct users",
     );
     const removeHold = probe.hold(observer.session);
-    successfulBatch(
-      await issuer.batch([rename(targets[0]!, "before-remove-cut")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(targets[0]!)]));
     await removeHold.waitFor(2);
     const removal = duplicate.remove();
     await removeHold.waitFor(3);
@@ -218,16 +217,14 @@ export async function lifecycleTargets(
       cuts.length === 1 && Number(duplicateEvents) === 2,
       "Unsubscribe cut lost a handed-off prefix event",
     );
-    successfulBatch(
-      await issuer.batch([rename(targets[0]!, "after-remove-cut")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(targets[0]!)]));
     await observer.inspectPage();
     check(
       Number(duplicateEvents) === 2 && Number(observed.length) === 3,
       "Removed user received future callbacks or removed other user",
     );
     const fresh = await observer.watchLifecycle(
-      [{ target: { kind: "entity", entity: targets[0]! }, kinds: 2 }],
+      [{ kind: "component" as const, entity: targets[0]!, component }],
       () => {},
     );
     check(
@@ -237,23 +234,29 @@ export async function lifecycleTargets(
     );
     await fresh.remove();
 
+    successfulBatch(
+      await issuer.batch([
+        { kind: "removeComponent", entity: handle(targets[0]!), component },
+      ]),
+    );
+    await observer.inspectPage();
     let healthyEvents = 0;
     const healthyWatch = await healthy.watchLifecycle(
-      [{ target: { kind: "entity", entity: targets[0]! }, kinds: 4 }],
+      [{ kind: "component" as const, entity: targets[0]!, component }],
       () => {
         healthyEvents++;
       },
     );
     let siblingEvents = 0;
     const siblingWatch = await sibling.watchLifecycle(
-      [{ target: { kind: "entity", entity: targets[0]! }, kinds: 4 }],
+      [{ kind: "component" as const, entity: targets[0]!, component }],
       () => {
         siblingEvents++;
       },
     );
     let lateCallbacks = 0;
     const late = await observer.watchLifecycle(
-      [{ target: { kind: "entity", entity: targets[0]! }, kinds: 4 }],
+      [{ kind: "component" as const, entity: targets[0]!, component }],
       () => {
         lateCallbacks++;
       },
@@ -291,7 +294,7 @@ export async function lifecycleTargets(
     ).aliases[0]!.id;
     let postBurstEvents = 0;
     const next = await observer.watchLifecycle(
-      [{ target: { kind: "entity", entity: postBurst }, kinds: 4 }],
+      [{ kind: "component" as const, entity: postBurst, component }],
       () => {
         postBurstEvents++;
       },
@@ -376,8 +379,9 @@ async function rejectedUnsupportedWatch(host: Host) {
       await client.batch([createEntity(1, "unwatched")]),
     );
     const entity = created.aliases[0]!.id;
+    const component = client.components.Scalar!.id;
     const error = await client
-      .watchLifecycle([{ target: { kind: "entity", entity }, kinds: 4 }], () =>
+      .watchLifecycle([{ kind: "component" as const, entity, component }], () =>
         check(false, "A refused watch delivered an observation"),
       )
       .then(
@@ -394,7 +398,7 @@ async function rejectedUnsupportedWatch(host: Host) {
         error.message.includes("does not select ipp.lifecycle-publisher"),
       `A watch without the lifecycle publisher must be refused with its reason: ${String(error)}`,
     );
-    successfulBatch(await client.batch([rename(entity, "still-connected")]));
+    successfulBatch(await client.batch([createEntity(2, "still-connected")]));
     check(!client.closure, "A refused watch closed its connection");
     return error.message;
   } finally {

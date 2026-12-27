@@ -25,10 +25,6 @@ const output =
   );
 await mkdir(output, { recursive: true });
 
-const platformerAssets = resolve(workspace, "target/gallery-platformer-assets");
-const platformerWorld = resolve(platformerAssets, "platformer.ipp");
-const cockpitAssets = resolve(workspace, "target/demos-cockpit-assets");
-const cockpitWorld = resolve(cockpitAssets, "cockpit.ipp");
 const renderContract = resolve(
   workspace,
   process.env.IPP_BROWSER_DISTRIBUTION ?? "target/browser-build/render",
@@ -59,101 +55,6 @@ function bundleGallery(entry, destination, environment = "production") {
       "@ipp/host-contract": resolve(renderContract, "../generated.js"),
     },
   });
-}
-
-async function validateWorldContract(path, label, contract) {
-  const world = await readFile(path);
-  if (
-    world.byteLength < 32 ||
-    world.toString("ascii", 0, 4) !== "IPPW" ||
-    world.readUInt32LE(4) !== 7 ||
-    world.readBigUInt64LE(16) !== BigInt(world.byteLength)
-  ) {
-    throw new Error(`${label} is not a complete IPPW container`);
-  }
-  const worldHash = world.readBigUInt64LE(8);
-  const targetHash = contract.readBigUInt64LE(8);
-  if (worldHash !== targetHash) {
-    const hash = (value) => `0x${value.toString(16).padStart(16, "0")}`;
-    throw new Error(
-      `${label} target contract mismatch (${hash(worldHash)} != ${hash(targetHash)}). Rebuild the corresponding asset product; do not patch serialized headers.`,
-    );
-  }
-}
-
-async function validatePlatformerAssets() {
-  const [manifest, catalog, route, poses] = await Promise.all(
-    ["manifest.json", "catalog.json", "route.json", "pose-origins.json"].map(
-      async (name) =>
-        JSON.parse(await readFile(resolve(platformerAssets, name), "utf8")),
-    ),
-  );
-  const expectedClips = [
-    "Platformer_Walk",
-    "Platformer_Run",
-    "Platformer_Crawl",
-  ];
-  const clipNames = new Set(manifest.clips?.map(({ name }) => name));
-  if (!expectedClips.every((name) => clipNames.has(name)))
-    throw new Error(
-      "Platformer manifest does not expose the required locomotion clips",
-    );
-  if (
-    route.version !== 1 ||
-    route.coordinateSystem !== "ipp-runtime-y-up" ||
-    route.closed !== true ||
-    route.rootEntityId !== "platformer-root" ||
-    !Array.isArray(route.waypoints) ||
-    route.waypoints.length < 4
-  )
-    throw new Error("Platformer route must be a versioned traversable loop");
-  for (const [mode, clip] of Object.entries({
-    walk: "Platformer_Walk",
-    run: "Platformer_Run",
-    crawl: "Platformer_Crawl",
-  })) {
-    if (route.modes?.[mode]?.clip !== clip || !(route.modes[mode].speed > 0))
-      throw new Error(
-        `Platformer route is missing ${mode} locomotion metadata`,
-      );
-  }
-  if (
-    poses.version !== 1 ||
-    poses.baseline?.length !== 23 ||
-    !["walk", "run", "crawl"].every(
-      (mode) => poses.origins?.[mode]?.length === 23,
-    )
-  )
-    throw new Error(
-      "Platformer pose origins must match the exported medium rig",
-    );
-  await Promise.all(
-    Object.entries(catalog).map(async ([name, entry]) => {
-      const payload = await readFile(resolve(platformerAssets, name));
-      if (payload.byteLength !== entry.bytes)
-        throw new Error(`Platformer catalog size mismatch for ${name}`);
-    }),
-  );
-}
-
-async function validateSavedWorldContracts() {
-  const contract = await readFile(renderContract);
-  if (
-    contract.byteLength < 16 ||
-    contract.toString("ascii", 0, 4) !== "IPPB" ||
-    contract.readUInt32LE(4) !== 3
-  ) {
-    throw new Error("Render target contract is not a valid IPPB export");
-  }
-  await Promise.all([
-    validateWorldContract(
-      platformerWorld,
-      "Generated platformer World",
-      contract,
-    ),
-    validatePlatformerAssets(),
-    validateWorldContract(cockpitWorld, "Generated cockpit World", contract),
-  ]);
 }
 
 if (selection === "assets") {
@@ -194,7 +95,6 @@ if (selection === "assets") {
     await writeFile(resolve(output, `${name}-marker.mesh`), bytes);
   }
 } else if (selection === "site") {
-  await validateSavedWorldContracts();
   await buildGallerySite(output);
 } else if (selection === "fixtures") {
   await Promise.all([
@@ -251,7 +151,6 @@ if (selection === "assets") {
     `${JSON.stringify({ artifacts }, null, 2)}\n`,
   );
 } else {
-  await validateSavedWorldContracts();
   await bundleGallery(
     resolve(workspace, "examples/demos/main.tsx"),
     resolve(output, "demos.js"),
@@ -268,15 +167,6 @@ if (selection === "assets") {
     ...["cube.mesh", "spot-marker.mesh", "sun-marker.mesh"].map((name) =>
       artifact(resolve(workspace, "target/gallery-assets", name)),
     ),
-    artifact(platformerWorld),
-    artifact(resolve(platformerAssets, "manifest.json")),
-    artifact(resolve(platformerAssets, "catalog.json")),
-    artifact(resolve(platformerAssets, "route.json")),
-    artifact(resolve(platformerAssets, "pose-origins.json")),
-    artifact(cockpitWorld),
-    artifact(resolve(cockpitAssets, "manifest.json")),
-    artifact(resolve(cockpitAssets, "catalog.json")),
-    artifact(resolve(workspace, "target/demos-drawings/assets.json")),
   ]);
   await writeFile(
     resolve(output, "application-report.json"),

@@ -2,8 +2,7 @@ use super::{CanvasPaintEntry, CanvasPublication, system_state::CanvasSystemState
 use crate::host::attachments::topology::AttachmentAnchor;
 use crate::services::asset_management::{AssetLifecycleEvent, AssetLifecycleKind};
 use crate::systems::{
-    System, SystemAssetContext, SystemCapabilities, SystemCapability, SystemCommitContext,
-    SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
+    System, SystemAssetContext, SystemCommitContext, SystemDependency, SystemId,
     SystemNumericContext, SystemUpdateContext,
 };
 use crate::{AttachmentPlacement, ComponentValue, EntityId, ErrorReason, OutputKind, WorldContext};
@@ -107,72 +106,33 @@ impl CanvasSystem {
 #[derive(Default)]
 pub struct CanvasSystemFactory;
 
-impl SystemFactory for CanvasSystemFactory {
-    fn id(&self) -> SystemId {
-        CanvasSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    CanvasSystemFactory for CanvasSystem {
+        capabilities {
+            components [
+                PRESENTATION_GATE, CANVAS_STYLE, CANVAS_LAYER_TRANSITION, CANVAS_BOX,
+                CANVAS_BOUNDS, CANVAS_HTML,
+            ];
+            components [
+                CANVAS_TEXT, CANVAS_GLYPH_RUN, CANVAS_DRAWING, CANVAS_BITMAP, CANVAS_PAINT,
+            ] requires crate::systems::asset_dependencies::AssetDependencySystem::ID;
+            operations [Canvas];
+        }
 
-    fn capabilities(&self) -> SystemCapabilities {
-        let mut capabilities = SystemCapabilities::new(
-            [
-                ComponentValue::PRESENTATION_GATE,
-                ComponentValue::CANVAS_STYLE,
-                ComponentValue::CANVAS_LAYER_TRANSITION,
-                ComponentValue::CANVAS_BOX,
-                ComponentValue::CANVAS_BOUNDS,
-                ComponentValue::CANVAS_HTML,
-            ],
-            [crate::systems::WorldOperation::Canvas],
-        );
-        capabilities.components.extend(
-            [
-                ComponentValue::CANVAS_TEXT,
-                ComponentValue::CANVAS_GLYPH_RUN,
-                ComponentValue::CANVAS_DRAWING,
-                ComponentValue::CANVAS_BITMAP,
-                ComponentValue::CANVAS_PAINT,
-            ]
-            .map(|component| {
-                SystemCapability::requiring(
-                    component,
-                    [crate::systems::asset_dependencies::AssetDependencySystem::ID],
-                )
-            }),
-        );
-
-        capabilities
-    }
-
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
+        dependencies: &[
             SystemDependency::After(crate::systems::plot::PlotSystem::ID),
             SystemDependency::After(crate::systems::animation::AnimationSystem::ID),
             SystemDependency::After(crate::systems::asset_dependencies::AssetDependencySystem::ID),
             SystemDependency::After(crate::systems::gui::GuiLayoutSystem::ID),
             SystemDependency::After(crate::systems::gui::GuiSystem::ID),
-        ]
-    }
+        ];
 
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(CanvasSystem {
-            plot: context
-                .dependency::<crate::systems::plot::PlotSystem>(
-                    crate::systems::plot::PlotSystem::ID,
-                )
-                .ok(),
-            gui: context
-                .dependency::<crate::systems::gui::GuiSystem>(crate::systems::gui::GuiSystem::ID)
-                .ok(),
-            layout: context
-                .dependency::<crate::systems::gui::GuiLayoutSystem>(
-                    crate::systems::gui::GuiLayoutSystem::ID,
-                )
-                .ok(),
+        create(self, context) => CanvasSystem {
+            plot: context.optional_dependency(crate::systems::plot::PlotSystem::ID)?,
+            gui: context.optional_dependency(crate::systems::gui::GuiSystem::ID)?,
+            layout: context.optional_dependency(crate::systems::gui::GuiLayoutSystem::ID)?,
             ..Default::default()
-        }))
+        }
     }
 }
 

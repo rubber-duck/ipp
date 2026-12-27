@@ -390,7 +390,7 @@ export async function standaloneRefCleanupRetry(
         ) => {
           registrations++;
           const watch = await target.watchLifecycle(...args);
-          if (!args[0].some((entry) => entry.target.entity === producer.id))
+          if (!args[0].some((entry) => entry.entity === producer.id))
             return watch;
           ownedWatch = watch;
           return {

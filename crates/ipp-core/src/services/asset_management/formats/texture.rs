@@ -51,18 +51,13 @@ impl TextureAsset {
 
     /// Validate the complete encoded payload and decode its present attributes.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        if bytes.len() < 16 || &bytes[..4] != b"IPPT" {
-            return Err(ErrorReason::InvalidAsset);
-        }
-
-        let read = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        if read(4) != 3 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let width = read(8);
-        let height = read(12);
-        let pixel_bytes = pixel_bytes(width, height)?;
-        if bytes.len() != pixel_bytes as usize + 16 {
+        let (header, payload) = bytes.split_first_chunk().ok_or(ErrorReason::InvalidAsset)?;
+        let TextureHeader {
+            width,
+            height,
+            pixel_bytes,
+        } = TextureHeader::parse(header)?;
+        if payload.len() != pixel_bytes as usize {
             return Err(ErrorReason::InvalidAsset);
         }
 
@@ -70,7 +65,7 @@ impl TextureAsset {
         pixels
             .try_reserve_exact(pixel_bytes as usize)
             .map_err(|_| ErrorReason::Capacity)?;
-        pixels.extend_from_slice(&bytes[16..]);
+        pixels.extend_from_slice(payload);
 
         Ok(Self {
             width,
@@ -161,6 +156,21 @@ pub struct TextureHeader {
     pub pixel_bytes: u32,
 }
 
+impl TextureHeader {
+    fn parse(header: &[u8; 16]) -> Result<Self, ErrorReason> {
+        if &header[..8] != b"IPPT\x03\0\0\0" {
+            return Err(ErrorReason::InvalidAsset);
+        }
+        let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
+        let height = u32::from_le_bytes(header[12..].try_into().unwrap());
+        Ok(Self {
+            width,
+            height,
+            pixel_bytes: pixel_bytes(width, height)?,
+        })
+    }
+}
+
 /// Incremental IPPT framing. Consumers choose CPU storage or GPU row uploads.
 #[derive(Default)]
 pub struct TextureDecoder {
@@ -184,17 +194,7 @@ impl TextureDecoder {
         }
         let mut input = decode::AssetReader::new(reader);
         let header = input.array::<16>().await?;
-        let read = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-        if &header[..4] != b"IPPT" || read(4) != 3 {
-            return Err("InvalidAsset: unsupported IPPT header".into());
-        }
-        let width = read(8);
-        let height = read(12);
-        let info = TextureHeader {
-            width,
-            height,
-            pixel_bytes: pixel_bytes(width, height).map_err(|error| error.to_string())?,
-        };
+        let info = TextureHeader::parse(&header).map_err(|error| error.to_string())?;
         self.info = Some(info);
         Ok(info)
     }

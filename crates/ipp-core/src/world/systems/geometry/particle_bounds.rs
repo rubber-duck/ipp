@@ -11,7 +11,9 @@ impl GeometryReadAccess<'_> {
         entity: EntityId,
     ) -> Result<TransformedGeometryShape, ErrorReason> {
         let index = entity.index() as usize;
-        if self.world.components.skin(index).is_some() {
+        if self.world.components.skin(index).is_some()
+            || self.world.components.physics_soft_skin(index).is_some()
+        {
             return Err(ErrorReason::GeometryUnavailable);
         }
         if self.world.components.mesh_pose(index).is_some() {

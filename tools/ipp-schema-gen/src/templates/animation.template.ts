@@ -60,8 +60,7 @@ export function encodeAnimationClip(
           w.u32(slot === null ? 0xffff_ffff : uint(slot, 0xffff_fffe));
         break;
       case "pose":
-        if (!v.value.length || v.value.length > MAX_JOINTS)
-          fail("animation pose count");
+        if (!v.value.length) fail("animation pose count");
         w.u8(9);
         w.u32(v.value.length);
         for (const joint of v.value) writeJointTransform(w, joint);
@@ -90,16 +89,12 @@ export function encodeAnimationClip(
       w.u16(track.property.component);
       w.string(track.property.name, 0xffff_ffff);
     } else if (track.joints !== undefined) {
-      if (
-        !track.joints.length ||
-        track.joints.length > MAX_JOINTS ||
-        kind !== "pose"
-      )
+      if (!track.joints.length || kind !== "pose")
         fail("animation joint target");
       w.u32(track.joints.length);
       let previous = -1;
       for (const joint of track.joints) {
-        uint(joint, MAX_JOINTS - 1);
+        uint(joint, 0xffff_fffe);
         if (joint <= previous) fail("duplicate/unordered joint target");
         previous = joint;
         w.u32(joint);

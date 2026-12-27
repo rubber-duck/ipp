@@ -287,13 +287,14 @@ impl<D: RenderDevice> FontCurveDemand<D> {
         }
     }
 
+    /// Return whether the same set of outlines and providers is still live.
     pub fn publish<'a>(
         &mut self,
         primitives: impl Iterator<Item = &'a CanvasPrimitive>,
         resource: impl Fn(AssetKey) -> Option<&'a AssetProvider>,
         reusable: bool,
         frame: u64,
-    ) -> Result<(), RenderError> {
+    ) -> Result<bool, RenderError> {
         let ready_font = |key| {
             resource(key)
                 .and_then(|provider| provider.data())
@@ -305,7 +306,8 @@ impl<D: RenderDevice> FontCurveDemand<D> {
         let same_fonts = |(key, lease): (&AssetKey, &FontGlyphLease<D>)| {
             ready_font(*key).is_some_and(|font| lease.owner.ptr_eq(&Rc::downgrade(&font.curves)))
         };
-        if !reusable || !self.complete || !self.fonts.iter().all(same_fonts) {
+        let unchanged = reusable && self.complete && self.fonts.iter().all(same_fonts);
+        if !unchanged {
             let mut wanted = BTreeMap::<AssetKey, BTreeSet<u32>>::new();
             for primitive in primitives {
                 if let CanvasPrimitive::Glyphs {
@@ -357,6 +359,6 @@ impl<D: RenderDevice> FontCurveDemand<D> {
             }
         }
 
-        Ok(())
+        Ok(unchanged)
     }
 }

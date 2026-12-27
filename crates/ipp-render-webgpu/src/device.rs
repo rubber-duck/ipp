@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use crate::assets::MeshLayout;
 use wgpu::util::DeviceExt;
 
-use ipp_core::services::asset_management::MAX_JOINTS;
+use ipp_core::services::asset_management::MAX_SKIN_JOINTS;
 use ipp_render_scene::lighting::MAX_DOMAIN_LIGHTS;
 
-pub(super) const PALETTE_BYTES: u64 = (MAX_JOINTS * size_of::<[f32; 16]>()) as u64;
+pub(super) const PALETTE_BYTES: u64 = (MAX_SKIN_JOINTS * size_of::<[f32; 16]>()) as u64;
 pub(super) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(super) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
@@ -101,7 +101,7 @@ impl Graphics {
 
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let source = (include_str!("mesh.wgsl").to_owned() + include_str!("shadows.wgsl"))
-            .replace("IPP_MAX_JOINTS", &MAX_JOINTS.to_string())
+            .replace("IPP_MAX_JOINTS", &MAX_SKIN_JOINTS.to_string())
             .replace("IPP_MAX_DOMAIN_LIGHTS", &MAX_DOMAIN_LIGHTS.to_string());
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("IPP mesh"),

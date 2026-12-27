@@ -16,22 +16,6 @@ pub struct MeshMetadata {
 }
 
 impl MeshMetadata {
-    pub(super) fn from_mesh(mesh: &MeshAsset) -> Self {
-        let (min, max) = mesh.bounds();
-        Self {
-            bounds: [min, max],
-            vertices: mesh.vertex_count(),
-            indices: mesh.indices().len(),
-            attributes: u32::from(mesh.colors().is_some())
-                | (u32::from(mesh.uvs().is_some()) << 1)
-                | (u32::from(mesh.normals().is_some()) << 2)
-                | (u32::from(mesh.texture_weights().is_some()) << 3),
-            topology: mesh.indices().to_vec(),
-            joint_bounds: mesh.joint_bounds().to_vec(),
-            maximum_joint: mesh.max_joint_index(),
-        }
-    }
-
     pub(super) async fn from_mesh_async(mesh: &MeshAsset) -> Result<Self, String> {
         let mut metadata = Self {
             bounds: [mesh.bounds().0, mesh.bounds().1],

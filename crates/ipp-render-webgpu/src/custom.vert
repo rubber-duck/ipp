@@ -64,7 +64,7 @@ void ippDefaultVertex() {
     v_position=(u_model*p).xyz;
     v_normal=mat3(u_normal)*n;
     v_normal*=inversesqrt(max(dot(v_normal,v_normal),1e-20));
-    v_color=a_color*tint.rgb;
+    v_color=a_color;
     v_weight=a_weight;
     v_uv=a_uv;
 }

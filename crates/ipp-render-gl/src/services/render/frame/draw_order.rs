@@ -1,6 +1,7 @@
 //! Frame-local material ordering. Fingerprints affect ordering only, never draw
 //! merging or upload elision: a hash collision cannot change submitted state.
 
+use super::super::outputs::scene::SceneOutputSurface;
 use super::super::outputs::scene::{SceneDebug as DebugRenderItem, SceneItem as RenderItem};
 use super::super::{
     lighting::selection::PreparedLighting,
@@ -85,6 +86,103 @@ fn depth(item: &RenderItem<'_>, view_projection: &[f32; 16]) -> f64 {
         + f64::from(view_projection[14])
 }
 
+/// A resolved custom shader supplies its own alpha mode. The baked Plot
+/// multiplier only applies to the built-in path, including fallback.
+pub(super) fn blended(item: &RenderItem<'_>, custom: Option<&PreparedCustomMaterial>) -> bool {
+    custom.map_or_else(
+        || {
+            item.derived
+                .is_some_and(|(_, mesh)| mesh.geometry.meshes[mesh.mesh_index].color[3] < 1.0)
+        },
+        |custom| custom.material.alpha_mode == 2,
+    )
+}
+
+// A raised rear panel can have a nearer centre than the front panel.
+// Parallel flat siblings that overlap should be compared on the same ray.
+// Use their mean projected centre and intersect the orthographic
+// view direction there. Keep a single scalar sort key for the whole stream.
+fn flat_stack_depths(draws: &mut [RenderDraw], surfaces: &[SceneOutputSurface], vp: &[f32; 16]) {
+    if draws.len() < 2 || vp[3] != 0.0 || vp[7] != 0.0 || vp[11] != 0.0 {
+        return;
+    }
+    let surface = |draw: &RenderDraw| {
+        let RenderDrawIndex::Surface(index) = draw.index else {
+            unreachable!()
+        };
+        &surfaces[index]
+    };
+    let group = |draw: &RenderDraw| {
+        let s = surface(draw);
+        (
+            s.geometry.component(),
+            s.entity.world,
+            s.extent.map(f32::to_bits),
+            [0, 1, 2, 4, 5, 6, 8, 9, 10].map(|i| s.model[i].to_bits()),
+        )
+    };
+    draws.sort_unstable_by_key(group);
+    for stack in draws.chunk_by_mut(|a, b| group(a) == group(b)) {
+        let base = surface(&stack[0]);
+        if stack.len() < 2 || base.geometry.component() != ipp_core::ComponentValue::FLAT_SURFACE {
+            continue;
+        }
+        let view = [2, 6, 10].map(|i| f64::from(vp[i]));
+        let local = base.placement.inverse_vector(view);
+        if local[2] == 0.0 {
+            continue;
+        }
+
+        // Project each centre along the viewing ray onto the base plane.
+        // On this plane all footprints have identical, axis-aligned extents.
+        let projected = |draw: &RenderDraw| {
+            let [x, y, z] = base
+                .placement
+                .inverse_point(surface(draw).placement.point([0.0; 3]));
+            [x - local[0] * z / local[2], y - local[1] * z / local[2], z]
+        };
+        let slope = view.iter().map(|v| v * v).sum::<f64>() / local[2];
+        order_overlapping(stack, base.extent.map(f64::from), projected, slope);
+    }
+}
+
+// Split at empty space along each axis so a second stack in the same World
+// cannot disable correction for the first. No per-frame pair matrix is needed.
+fn order_overlapping(
+    draws: &mut [RenderDraw],
+    [width, height]: [f64; 2],
+    projected: impl Fn(&RenderDraw) -> [f64; 3],
+    slope: f64,
+) {
+    draws.sort_unstable_by(|a, b| projected(a)[0].total_cmp(&projected(b)[0]));
+    for column in draws.chunk_by_mut(|a, b| projected(b)[0] - projected(a)[0] < width) {
+        column.sort_unstable_by(|a, b| projected(a)[1].total_cmp(&projected(b)[1]));
+        for stack in column.chunk_by_mut(|a, b| projected(b)[1] - projected(a)[1] < height) {
+            if stack.len() < 2 {
+                continue;
+            }
+
+            // Average the depths at z=0. By affinity this is the ray through
+            // the mean projected centre, which preserves the group's mean depth.
+            let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut sum = 0.0;
+            for draw in stack.iter() {
+                let z = projected(draw)[2];
+                range = (range.0.min(z), range.1.max(z));
+                sum += draw.depth - z * slope;
+            }
+            if range.0 == range.1 {
+                continue;
+            }
+
+            let depth = sum / stack.len() as f64;
+            for draw in stack {
+                draw.depth = depth + projected(draw)[2] * slope;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     draws: &mut Vec<RenderDraw>,
@@ -107,11 +205,7 @@ pub(super) fn prepare(
             .get(&item.custom_material_key())
             .filter(|_| item.custom_material);
         let sprite = item.particle.filter(|p| p.sprite);
-        let transparent = sprite.is_some()
-            || custom.is_some_and(|c| c.material.alpha_mode == 2)
-            || item
-                .derived
-                .is_some_and(|(_, mesh)| mesh.geometry.meshes[mesh.mesh_index].color[3] < 1.0);
+        let transparent = sprite.is_some() || blended(item, custom);
         let material = if transparent {
             RenderMaterialKey::default()
         } else {
@@ -162,6 +256,7 @@ pub(super) fn prepare(
         depth: 0.0,
     }));
 
+    let start = draws.len();
     draws.extend(
         surfaces
             .iter()
@@ -178,6 +273,7 @@ pub(super) fn prepare(
                     + f64::from(view_projection[14]),
             }),
     );
+    flat_stack_depths(&mut draws[start..], surfaces, view_projection);
     draws.extend(
         plot_planes
             .iter()

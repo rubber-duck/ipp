@@ -209,11 +209,26 @@ export async function run(
         Transform: { x: -1.25 },
         Skeleton: { source },
       });
-      await batch(
-        contract.Skeleton.patchJoints(contract.Entity.handle(skeleton), 0, {
+      await batch([
+        {
+          kind: "setField",
+          entity: contract.Entity.handle(skeleton),
+          component: contract.Skeleton.id,
+          field: {
+            offset: contract.Skeleton.fields.joints.offset,
+            value: {
+              kind: "rows",
+              value: contract.Skeleton.encodeJoints({
+                nextSlot: 1,
+                rows: new Map([[0, {}]]),
+              }),
+            },
+          },
+        },
+        ...contract.Skeleton.patchJoints(contract.Entity.handle(skeleton), 0, {
           rotation: [0, 0, Math.sin(0.2), Math.cos(0.2)],
         }),
-      );
+      ]);
     }
     const a = await fixture.create("pose-left", {
       Transform: { x: -1.25 },

@@ -280,7 +280,7 @@ export async function exerciseRetainedGui(
     "glyphSets",
   );
 
-  // Cold: every printable glyph misses once and populates exactly once. The
+  // Each printable glyph misses on first use and populates once on reuse. The
   // initial terminal scene is withdrawn at its own viewport first: resizing
   // the presented view completes before the workload replaces the content, so
   // frames in between would otherwise redraw its text at the cold viewport's
@@ -1096,42 +1096,48 @@ export function compareBuildFrames(
 ): LabelComparison[] {
   const labels = [...analytic.keys()].filter((label) => retained.has(label));
   assert.ok(labels.length > 10, `builds share only ${labels.length} labels`);
-  return labels.map((label) => {
-    const expected = analytic.get(label)!;
-    const actual = retained.get(label)!;
-    const difference = compareFrames(
-      expected,
-      actual,
-      COMPARISON_TOLERANCE.channelThreshold,
-    );
-    const expectedText = mask(expected, isText);
-    const actualText = mask(actual, isText);
-    const textAgreement = intersectionOverUnion(expectedText, actualText);
-    const analyticTextPixels = count(expectedText);
-    const retainedTextPixels = count(actualText);
-    const textCoverageRatio =
-      analyticTextPixels === 0
-        ? retainedTextPixels === 0
-          ? 1
-          : Infinity
-        : retainedTextPixels / analyticTextPixels;
-    const [low, high] = COMPARISON_TOLERANCE.textCoverageRatio;
-    return {
-      label,
-      width: expected.width,
-      height: expected.height,
-      ...difference,
-      analyticTextPixels,
-      retainedTextPixels,
-      textAgreement,
-      textCoverageRatio,
-      withinTolerance:
-        difference.changedFraction <= COMPARISON_TOLERANCE.maxChangedFraction &&
-        textAgreement >= COMPARISON_TOLERANCE.minTextAgreement &&
-        textCoverageRatio >= low &&
-        textCoverageRatio <= high,
-    };
-  });
+  return labels.map((label) =>
+    compareGlyphFrame(label, analytic.get(label)!, retained.get(label)!),
+  );
+}
+
+export function compareGlyphFrame(
+  label: string,
+  expected: RgbaFrame,
+  actual: RgbaFrame,
+): LabelComparison {
+  const difference = compareFrames(
+    expected,
+    actual,
+    COMPARISON_TOLERANCE.channelThreshold,
+  );
+  const expectedText = mask(expected, isText);
+  const actualText = mask(actual, isText);
+  const textAgreement = intersectionOverUnion(expectedText, actualText);
+  const analyticTextPixels = count(expectedText);
+  const retainedTextPixels = count(actualText);
+  const textCoverageRatio =
+    analyticTextPixels === 0
+      ? retainedTextPixels === 0
+        ? 1
+        : Infinity
+      : retainedTextPixels / analyticTextPixels;
+  const [low, high] = COMPARISON_TOLERANCE.textCoverageRatio;
+  return {
+    label,
+    width: expected.width,
+    height: expected.height,
+    ...difference,
+    analyticTextPixels,
+    retainedTextPixels,
+    textAgreement,
+    textCoverageRatio,
+    withinTolerance:
+      difference.changedFraction <= COMPARISON_TOLERANCE.maxChangedFraction &&
+      textAgreement >= COMPARISON_TOLERANCE.minTextAgreement &&
+      textCoverageRatio >= low &&
+      textCoverageRatio <= high,
+  };
 }
 
 export function assertBuildComparisons(
@@ -1145,4 +1151,112 @@ export function assertBuildComparisons(
     [],
     `retained frames differ from analytic frames beyond tolerance: ${JSON.stringify(failures)}`,
   );
+}
+
+/** Screen-space coverage should stabilize even when the Host presents between calls. */
+export async function exerciseGlyphReuse(
+  call: RetainedGuiDriver["call"],
+  pixels: (label: string) => Promise<RgbaFrame>,
+) {
+  const capture = (label: string) =>
+    call<WorkloadFrame>("capture", [label, { next: true }]);
+  await call("clearWorkload");
+  const blank = await capture("blank");
+  const { printable } = await call<{ printable: number }>("glyphSets");
+  const terminal = {
+    rows: 12,
+    columns: 36,
+    width: 640,
+    height: 480,
+    mode: "idle",
+    sequence: 0,
+    cursor: true,
+  };
+  await call("workload", [terminal]);
+  const first = await capture("first");
+  const warm = await capture("warm");
+  const stable = await capture("stable");
+  for (const frame of [first, warm, stable]) {
+    assert.equal(frame.failedDrawCalls, 0);
+    assert.ok(frame.drawCalls > 0 && frame.textPixels > 100);
+  }
+  const start = counters(blank);
+  const end = counters(stable);
+  assert.equal(
+    Number(end.totalGlyphPopulates) - Number(start.totalGlyphPopulates),
+    printable,
+  );
+  assert.ok(
+    Number(end.totalGlyphMisses) - Number(start.totalGlyphMisses) >=
+      2 * printable,
+  );
+  assert.equal(
+    end.totalGlyphPopulationFailures,
+    start.totalGlyphPopulationFailures,
+  );
+  assert.equal(end.glyphPages, 1);
+  assert.equal(end.glyphPopulates, 0);
+  assert.equal(end.glyphMisses, 0);
+  assert.equal(end.totalGlyphPopulates, counters(warm).totalGlyphPopulates);
+  assert.equal(warm.textPixels, stable.textPixels);
+  // Replaying the same geometry must acknowledge a new publication. After a
+  // one-row edit, neither the previous text nor just the damaged row may replay.
+  await call("workload", [{ ...terminal, mode: "typing", sequence: 1 }]);
+  for (const label of ["edit", "edited-full", "edited-replay"]) {
+    const frame = await capture(label);
+    assert.equal(frame.failedDrawCalls, 0);
+    assert.ok(frame.drawCalls > 0);
+    assert.equal(counters(frame).totalGlyphPopulates, end.totalGlyphPopulates);
+  }
+  const edited = await pixels("edit");
+  assert.ok(compareFrames(await pixels("stable"), edited, 0).changedPixels > 0);
+  for (const label of ["edited-full", "edited-replay"]) {
+    assert.equal(
+      compareFrames(edited, await pixels(label), 0).changedPixels,
+      0,
+    );
+  }
+
+  // Add a different alphabet over several GPU passes. A pass that clears an
+  // occupied page destroys the original text even though the cache reports hits.
+  const extra = {
+    ...terminal,
+    mode: "unseen",
+    rows: 8,
+    columns: 24,
+    width: 1280,
+    height: 960,
+  };
+  await call("workload", [extra]);
+  let added = 0;
+  let pages = 0;
+  for (let attempt = 0; attempt < 20; ++attempt) {
+    const frame = await capture("additional");
+    assert.equal(frame.failedDrawCalls, 0);
+    assert.ok(frame.textPixels > 100);
+    const stats = counters(frame);
+    added = Number(stats.totalGlyphPopulates) - Number(end.totalGlyphPopulates);
+    pages = Number(stats.glyphPages);
+    if (added >= extra.rows * extra.columns && stats.glyphMisses === 0) break;
+  }
+  assert.equal(added, extra.rows * extra.columns);
+  assert.ok(pages > 1);
+  await call("workload", [terminal]);
+  const restored = await capture("restored");
+  assert.equal(restored.failedDrawCalls, 0);
+  assert.equal(
+    Number(counters(restored).totalGlyphPopulates),
+    Number(end.totalGlyphPopulates) + added,
+  );
+  const comparison = compareFrames(
+    await pixels("stable"),
+    await pixels("restored"),
+    0,
+  );
+  assert.equal(
+    comparison.changedPixels,
+    0,
+    "extending the atlas must preserve all existing glyph pixels",
+  );
+  return { printable, start, end, added, pages, comparison };
 }

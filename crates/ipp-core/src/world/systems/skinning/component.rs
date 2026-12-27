@@ -1,10 +1,5 @@
-use crate::{
-    ErrorReason,
-    components::schema::{ComponentLifecycle, same_text},
-    services::asset_management::{AssetDemandSelection, validate_source},
-};
+use crate::components::schema::{ComponentLifecycle, same_text};
 use ipp_schema_derive::SchemaComponent;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// A mesh instance bound to one live skeleton instance and immutable inverse binds.
@@ -58,34 +53,7 @@ impl ComponentLifecycle for Skin {
         }
     }
 
-    fn asset_references() -> &'static [crate::components::schema::ComponentAssetReference] {
-        &[crate::components::schema::ComponentAssetReference {
-            kind: 5,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn validate_field(&self, offset: u32) -> Result<(), ErrorReason> {
-        if offset == std::mem::offset_of!(Self, source) as u32 {
-            validate_source(&self.source)?;
-        }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), ErrorReason> {
-        validate_source(&self.source)
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            demand.insert(AssetDemandSelection::new(
-                crate::SKIN_TYPE,
-                &self.source,
-                self.variant,
-            ));
-        }
-    }
+    crate::components::lifecycle::asset_fields!(validate crate::SKIN_TYPE);
 }
 
 #[cfg(test)]

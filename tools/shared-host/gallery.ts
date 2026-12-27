@@ -84,15 +84,10 @@ class NativeGalleryAssets implements GalleryAssets {
     signal?: AbortSignal,
   ): Promise<Uint8Array<ArrayBuffer>> {
     signal?.throwIfAborted();
-    const bytes = await readFile(this.path(path), signal ? { signal } : {});
+    const file = this.path(path);
+    const bytes = await readFile(file, signal ? { signal } : {});
     signal?.throwIfAborted();
     return new Uint8Array(bytes);
-  }
-
-  async readJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-    return JSON.parse(
-      new TextDecoder().decode(await this.readBytes(path, signal)),
-    ) as T;
   }
 
   async close() {
@@ -315,13 +310,6 @@ export class NativeGallerySession {
   }
 
   async open() {
-    if (
-      (this.id === "platformer" || this.id === "cockpit") &&
-      !this.context.assetPrefixes?.includes(`https://${this.id}.ipp.invalid/`)
-    )
-      throw new Error(
-        `${this.id} requires its saved asset namespace. Ask the Host owner to restart with: node tools/shared-host/shared-host.mjs host start --gallery`,
-      );
     const loaded = (await this.context.load(this.module))!;
     this.loaded = loaded;
     this.mounted = await this.mount(definition(loaded, this.id));

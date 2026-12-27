@@ -8,12 +8,15 @@ import { guiComponentContract } from "./gui/fields.js";
 import { useEntityId } from "./scope/identity.js";
 import { plotComponentContract } from "./plots/fields.js";
 
+import { physicsComponentContract } from "./physics/fields.js";
+
 export const ENTITY_HOST_TYPE = "ipp-entity";
 export const CHILDREN_HOST_TYPE = "ipp-children";
 export const ENTITY_LINK_HOST_TYPE = "ipp-entity-link";
 /** One static authoring manifest drives prop types and host-to-contract lookup. */
 export const componentContract = {
   ...plotComponentContract,
+  ...physicsComponentContract,
   ...guiComponentContract,
   BufferDataSourceBinding: {
     host: "ipp-buffer-data-source-binding",
@@ -167,6 +170,8 @@ export const componentContract = {
       receives_shadows: "boolean",
       casts_shadows: "boolean",
       conservative_bounds: "boolean",
+      reflect_planar: "boolean",
+      reflection_y: "number",
     },
   },
   PbrMaterial: {
@@ -198,6 +203,19 @@ export const componentContract = {
       shadow_radius: "number",
     },
   },
+  Skeleton: {
+    host: "ipp-skeleton",
+    fields: {
+      source: "string",
+      variant: "number",
+      pose_source: "string",
+      pose_variant: "number",
+    },
+  },
+  Skin: {
+    host: "ipp-skin-binding",
+    fields: { source: "string", variant: "number", skeleton: "entity" },
+  },
   MeshInstance: {
     host: "ipp-mesh-instance",
     fields: { source: "string", variant: "number" },
@@ -219,6 +237,8 @@ export const componentContract = {
       far: "number",
       ortho_height: "number",
       focus_distance: "number",
+      bloom: "number",
+      reflections: "number",
     },
   },
   BoundingGeometry: {
@@ -390,6 +410,8 @@ export type UnlitMaterialProps = ComponentProps &
   ComponentFields<"UnlitMaterial">;
 export type MeshInstanceProps = ComponentProps &
   ComponentFields<"MeshInstance">;
+export type SkeletonProps = ComponentProps & ComponentFields<"Skeleton">;
+export type SkinBindingProps = ComponentProps & ComponentFields<"Skin">;
 export type MeshPoseProps = ComponentProps & ComponentFields<"MeshPose">;
 export type UnlitTextureProps = ComponentProps &
   ComponentFields<"UnlitTexture">;
@@ -505,6 +527,14 @@ export function Transform(props: TransformProps) {
 
 export function UnlitMaterial(props: UnlitMaterialProps) {
   return createElement(componentContract.UnlitMaterial.host, props);
+}
+
+export function Skeleton(props: SkeletonProps) {
+  return createElement(componentContract.Skeleton.host, props);
+}
+
+export function SkinBinding(props: SkinBindingProps) {
+  return createElement(componentContract.Skin.host, props);
 }
 
 export function MeshInstance(props: MeshInstanceProps) {

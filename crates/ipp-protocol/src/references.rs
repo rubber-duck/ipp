@@ -1,5 +1,9 @@
+use crate::bulk_read::BulkReadReference;
 use crate::codec::{ProtocolError, Reader, Writer};
-use crate::contract::wire_manifest::{OUTPUT_TARGET_CAMERA, OUTPUT_TARGET_CANVAS};
+use crate::contract::wire_manifest::{
+    OUTPUT_CAMERA, OUTPUT_CANVAS, OUTPUT_TARGET_CAMERA, OUTPUT_TARGET_CANVAS,
+};
+use ipp_core::OutputKind;
 
 /// Untrusted wire identity, resolved only by the receiving Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,57 +122,50 @@ impl From<ipp_core::OutputRef> for OutputReference {
     }
 }
 
+wire_record! {
+    pub(crate) bulk_reference: BulkReadReference { connection: u64, read: u64 }
+}
+
 impl Reader<'_> {
+    pub(crate) fn entity_id(&mut self) -> Result<ipp_core::EntityId, ProtocolError> {
+        Ok(ipp_core::EntityId::from_bits(self.u64()?))
+    }
+
     pub(crate) fn world_reference(&mut self) -> Result<WorldReference, ProtocolError> {
         Ok(WorldReference {
             id: self.u64()?,
             incarnation: self.u64()?,
         })
     }
-
-    pub(crate) fn output_kind(&mut self) -> Result<ipp_core::OutputKind, ProtocolError> {
-        match self.u8()? {
-            0 => Ok(ipp_core::OutputKind::Canvas),
-            1 => Ok(ipp_core::OutputKind::Camera),
-            _ => Err(ProtocolError::Malformed("output kind")),
-        }
-    }
-
-    pub(crate) fn output_reference(&mut self) -> Result<OutputReference, ProtocolError> {
-        let world = self.world_reference()?;
-        let target = match self.u8()? {
-            OUTPUT_TARGET_CANVAS => OutputTarget::Canvas,
-            OUTPUT_TARGET_CAMERA => OutputTarget::Camera {
-                entity: self.u64()?,
-                incarnation: self.u64()?,
-            },
-            _ => return Err(ProtocolError::Malformed("output target")),
-        };
-        Ok(OutputReference {
-            world,
-            target,
-        })
-    }
 }
 
 impl Writer {
+    pub(crate) fn entity_id(&mut self, entity: &ipp_core::EntityId) -> Result<(), ProtocolError> {
+        self.u64(entity.to_bits())
+    }
+
     pub(crate) fn world_reference(&mut self, value: WorldReference) -> Result<(), ProtocolError> {
         self.u64(value.id)?;
         self.u64(value.incarnation)
     }
+}
 
-    pub(crate) fn output_reference(&mut self, value: OutputReference) -> Result<(), ProtocolError> {
-        self.world_reference(value.world)?;
-        match value.target {
-            OutputTarget::Canvas => self.u8(OUTPUT_TARGET_CANVAS),
-            OutputTarget::Camera {
-                entity,
-                incarnation,
-            } => {
-                self.u8(OUTPUT_TARGET_CAMERA)?;
-                self.u64(entity)?;
-                self.u64(incarnation)
-            }
-        }
+wire_enum! {
+    pub(crate) output_kind: OutputKind {
+        OUTPUT_CANVAS => Canvas;
+        OUTPUT_CAMERA => Camera;
     }
+    invalid "output kind";
+}
+
+wire_enum! {
+    output_target: OutputTarget {
+        OUTPUT_TARGET_CANVAS => Canvas;
+        OUTPUT_TARGET_CAMERA => Camera { entity: u64, incarnation: u64 };
+    }
+    invalid "output target";
+}
+
+wire_record! {
+    pub(crate) output_reference: OutputReference { world: world_reference, target: output_target }
 }

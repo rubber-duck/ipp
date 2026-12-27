@@ -159,12 +159,9 @@ export async function withNativeCef(
     watch = await client.watchLifecycle(
       [
         {
-          target: {
-            kind: "component",
-            entity,
-            component: client.components.GuiInputTarget.id,
-          },
-          kinds: 8 | 16,
+          kind: "component",
+          entity,
+          component: client.components.GuiInputTarget.id,
         },
       ],
       () => {},

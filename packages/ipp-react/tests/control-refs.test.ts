@@ -186,11 +186,6 @@ function boundary() {
         world: { id: 1n, incarnation: 1n },
         baselines: [
           {
-            member: { output: 1n, generation: 1n },
-            target: { kind: "entity", entity: 10n },
-            lifetime: { kind: "entity", live: true },
-          },
-          {
             member: { output: 1n, generation: 2n },
             target: { kind: "component", entity: 10n, component: 42 },
             lifetime: { kind: "component", entityLive: true, incarnation },
@@ -617,19 +612,16 @@ test("Indexed invalidation and dirty publication do not iterate unrelated ref ma
         throw Object.assign(new Error("Coalesced start not submitted"), {
           code: "IPP_REQUEST_NOT_SENT",
         });
-      for (const { target } of targets) {
+      for (const target of targets) {
         listeners.set(target.entity, listener);
         incarnations.set(target.entity, 1n);
       }
       return {
         world: { id: 1n, incarnation: 1n },
         baselines: targets.map((selection, index) => ({
-          target: selection.target,
+          target: selection,
           member: { output: 10n, generation: BigInt(index + 1) },
-          lifetime:
-            selection.target.kind === "entity"
-              ? { kind: "entity", live: true }
-              : { kind: "component", entityLive: true, incarnation: 1n },
+          lifetime: { kind: "component", entityLive: true, incarnation: 1n },
         })),
         cuts: [],
         closed: new Promise(() => {}),
@@ -726,7 +718,7 @@ test("Indexed invalidation and dirty publication do not iterate unrelated ref ma
     kind: "event",
     world: { id: 1n, incarnation: 1n },
     output: 10n,
-    member: { output: 10n, generation: 2n },
+    member: { output: 10n, generation: 1n },
     sequence: 1n,
     tick: 1n,
     observation: {

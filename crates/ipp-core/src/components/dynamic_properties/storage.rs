@@ -144,23 +144,6 @@ impl DynamicProperties {
         self.descriptors.get(name).map(|descriptor| descriptor.key)
     }
 
-    /// Stored representation of one identity, compared exactly as whole-value
-    /// equality compares it (numeric bytes, not float equality).
-    pub(crate) fn stored_value(
-        &self,
-        key: u32,
-    ) -> Option<(DynamicPropertyKind, Vec<u8>, Option<AssetSource>)> {
-        let descriptor = self.descriptors_by_key.get(&key)?;
-        let start = descriptor.offset as usize;
-        Some((
-            descriptor.kind,
-            self.buffer
-                .get(start..start + descriptor.kind.byte_len())?
-                .to_vec(),
-            self.assets.get(&key).cloned(),
-        ))
-    }
-
     /// Resolve one live identity to its prepared descriptor without scanning names.
     pub(crate) fn descriptor(&self, key: u32) -> Option<DynamicPropertyDescriptor> {
         self.descriptors_by_key.get(&key).copied()

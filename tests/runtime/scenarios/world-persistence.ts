@@ -37,7 +37,6 @@ export async function worldMetadataGrowth(host: PersistenceHost) {
   const originalWorld = await host.createWorld({
     selectedSystems: selectSystems(CONSTRAINTS),
     symbolicId: "metadata-growth",
-    capacityHints: { entities: 1 },
   });
   const client = await host.openWorld(originalWorld.reference);
   const classes = Array.from(
@@ -142,7 +141,6 @@ export async function namedWorldPersistence(
   const originalWorld = await host.createWorld({
     selectedSystems: selectSystems(CONSTRAINTS),
     symbolicId: "authored",
-    capacityHints: { entities: 1 },
   });
   const client = await host.openWorld(originalWorld.reference);
   const world = client.world!;
@@ -172,8 +170,6 @@ export async function namedWorldPersistence(
     renamed.id === world.id && renamed.persistentId === world.persistentId,
     "Rename changed identity",
   );
-  const hints = await host.setCapacityHints(client.session, { entities: 4096 });
-  check(hints.capacityHints.entities === 4096, "World did not retain hints");
 
   // A save is ordered between its preceding and following authored writes, even
   // when all three operations are queued without awaiting intermediate results.
@@ -219,17 +215,12 @@ export async function namedWorldPersistence(
   );
   const restoredWorld = await host.loadWorld(bytes, {
     symbolicId: "copy",
-    capacityHints: { entities: 2 },
   });
   const restored = await host.openWorld(restoredWorld.root);
   check(restored.session !== client.session, "Load reused a World session");
   check(
     restored.world!.persistentId === world.persistentId,
     "Durable identity was lost",
-  );
-  check(
-    restored.world!.capacityHints.entities === 2,
-    "Load override was ignored",
   );
   const inspection = await restored.inspect();
   check(inspection.entities.length === 2, "Restore changed the entity set");

@@ -1571,3 +1571,35 @@ fn row_memory_counts_reserved_value_storage_and_text_after_edit() {
         expected
     );
 }
+
+#[test]
+fn consumer_lookup_tolerates_serial_gaps_and_rejects_foreign_services() {
+    let mut host = HostRuntime::new();
+    let world = world(&mut host);
+    let mut service = DataService::new();
+    let mut other = DataService::new();
+    let register = |binding| {
+        service
+            .register_consumer(
+                identity(world, binding),
+                request(DataSourceKind::Buffer, vec![]),
+            )
+            .unwrap()
+    };
+    let [first, removed, last] = [1, 2, 3].map(register);
+    let foreign = other
+        .register_consumer(identity(world, 1), request(DataSourceKind::Buffer, vec![]))
+        .unwrap();
+
+    service.release_consumer(removed).unwrap();
+    for invalid in [removed, foreign] {
+        assert_eq!(
+            service.take_notification(invalid),
+            Err(DataError::StaleConsumer)
+        );
+    }
+    for live in [last, first] {
+        assert!(service.take_notification(live).unwrap().is_some());
+        assert_eq!(service.take_notification(live), Ok(None));
+    }
+}

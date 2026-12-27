@@ -92,14 +92,7 @@ fn watch(world: WorldRef, session: u64, panel: (EntityId, EntityId), id: u64) ->
     let mut payload = world.id().0.to_le_bytes().to_vec();
     payload.extend(world.incarnation().to_le_bytes());
     payload.push(0);
-    payload.extend(4u32.to_le_bytes());
-    payload.push(0);
-    payload.extend(list.to_bits().to_le_bytes());
-    payload.push(4);
-    payload.push(1);
-    payload.extend(list.to_bits().to_le_bytes());
-    payload.extend(ComponentValue::GUI_VIRTUAL_LIST.to_le_bytes());
-    payload.push(8 | 32 | 64);
+    payload.extend(2u32.to_le_bytes());
     for (entity, component, offset) in [
         (
             list,
@@ -112,12 +105,11 @@ fn watch(world: WorldRef, session: u64, panel: (EntityId, EntityId), id: u64) ->
             offset_of!(GuiScrollView, content_y),
         ),
     ] {
-        payload.push(2);
         payload.extend(entity.to_bits().to_le_bytes());
         payload.extend(component.to_le_bytes());
+        payload.push(1);
         payload.extend(1u32.to_le_bytes());
         payload.extend((offset as u32).to_le_bytes());
-        payload.push(128);
     }
     request(session, id, 35, payload, false)
 }

@@ -1,7 +1,7 @@
 use crate::ErrorReason;
 use crate::components::schema::ComponentLifecycle;
 use crate::systems::gui::local::component::CONTROL_REQUIREMENTS;
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
 /// A `bar_` field value that selects the default length, which follows the
 /// control's inherited font size.
@@ -26,16 +26,20 @@ fn validate_bar(lengths: [f32; 3]) -> Result<(), ErrorReason> {
 /// thick, one thickness in from the far side and half a thickness in from the
 /// ends (geometry in `gui::layout::scroll_bars`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiScrollView {
     /// Enabled axes: horizontal 0, vertical 1, both 2.
+    #[default_value(1)]
     pub axis: u32,
     /// Scroll bar thickness, or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_thickness: f32,
     /// From the control's far side (right or bottom) to the bar's outer edge,
     /// or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_inset: f32,
     /// From the control's ends to the bar's tips, or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_end_inset: f32,
     /// Committed horizontal logical offset, clamped to the capacity by layout.
     pub offset_x: f32,
@@ -53,25 +57,6 @@ pub struct GuiScrollView {
     pub capacity_x: f32,
     /// Largest accepted vertical offset from the last layout.
     pub capacity_y: f32,
-}
-
-impl Default for GuiScrollView {
-    fn default() -> Self {
-        Self {
-            axis: 1,
-            bar_thickness: GUI_SCROLL_BAR_DEFAULT,
-            bar_inset: GUI_SCROLL_BAR_DEFAULT,
-            bar_end_inset: GUI_SCROLL_BAR_DEFAULT,
-            offset_x: 0.0,
-            offset_y: 0.0,
-            viewport_x: 0.0,
-            viewport_y: 0.0,
-            content_x: 0.0,
-            content_y: 0.0,
-            capacity_x: 0.0,
-            capacity_y: 0.0,
-        }
-    }
 }
 
 impl ComponentLifecycle for GuiScrollView {
@@ -92,22 +77,27 @@ impl ComponentLifecycle for GuiScrollView {
 /// ordinary fields; `_x` is the horizontal axis and `_y` the vertical one. The
 /// `bar_` fields author the scroll bars like those of a [`GuiScrollView`].
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct GuiVirtualList {
     /// Logical number of items, independent of realization.
     pub item_count: u32,
     /// Positive main-axis extent estimate for an unrealized item.
+    #[default_value(1.0)]
     pub item_extent: f32,
     /// Additional wanted items on each side of the visible interval.
     pub overscan: u32,
     /// Horizontal 0 or vertical 1.
+    #[default_value(1)]
     pub axis: u32,
     /// Scroll bar thickness, or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_thickness: f32,
     /// From the control's far side (right or bottom) to the bar's outer edge,
     /// or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_inset: f32,
     /// From the control's ends to the bar's tips, or -1 for the default.
+    #[default_value(GUI_SCROLL_BAR_DEFAULT)]
     pub bar_end_inset: f32,
     /// Committed horizontal logical offset, clamped to the capacity by layout.
     pub offset_x: f32,
@@ -133,32 +123,6 @@ pub struct GuiVirtualList {
     pub range_first: u32,
     /// Exclusive last wanted item from the last layout.
     pub range_last: u32,
-}
-
-impl Default for GuiVirtualList {
-    fn default() -> Self {
-        Self {
-            item_count: 0,
-            item_extent: 1.0,
-            overscan: 0,
-            axis: 1,
-            bar_thickness: GUI_SCROLL_BAR_DEFAULT,
-            bar_inset: GUI_SCROLL_BAR_DEFAULT,
-            bar_end_inset: GUI_SCROLL_BAR_DEFAULT,
-            offset_x: 0.0,
-            offset_y: 0.0,
-            anchor_index: 0,
-            anchor_offset: 0.0,
-            viewport_x: 0.0,
-            viewport_y: 0.0,
-            content_x: 0.0,
-            content_y: 0.0,
-            capacity_x: 0.0,
-            capacity_y: 0.0,
-            range_first: 0,
-            range_last: 0,
-        }
-    }
 }
 
 impl ComponentLifecycle for GuiVirtualList {

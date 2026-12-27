@@ -92,7 +92,7 @@ impl ProducerReferenceIndex {
                 .write_component_field(&context.world_data.components, entity, component, &field)
                 .expect("indexed live entity reference");
         }
-        for &(entity, kind) in &context.staged.operation_components {
+        for &(entity, kind) in context.staged.operation_components.keys() {
             if kind == component {
                 self.read(
                     context.world_data,

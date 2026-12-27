@@ -2,7 +2,6 @@
 //! storage and fixed-order evaluation of its selected Systems.
 
 mod asset_lifecycle;
-mod capacity;
 mod component_state;
 mod construction;
 mod context;
@@ -14,7 +13,6 @@ mod metadata;
 mod mutation;
 pub(crate) mod outputs;
 mod queries;
-mod removals;
 mod serialization;
 pub mod systems;
 mod update;
@@ -23,7 +21,6 @@ mod world_state;
 #[cfg(test)]
 mod storage_tests;
 
-pub use capacity::{WorldCapacityHints, WorldCapacityHintsPatch, WorldSystemCapacityHints};
 pub use construction::WorldConstructionError;
 pub(crate) use construction::WorldConstructionIdentity;
 pub use context::WorldContext;

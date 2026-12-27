@@ -480,12 +480,7 @@ async function themedSkinMotion(
     const checkbox = child.components.GuiCheckbox!.id;
     let lifetimeChanges = 0;
     const lifetimeWatch = await child.watchLifecycle(
-      [
-        {
-          target: { kind: "component", entity: control, component: checkbox },
-          kinds: 8 | 32 | 64,
-        },
-      ],
+      [{ kind: "component", entity: control, component: checkbox }],
       () => {
         lifetimeChanges += 1;
       },

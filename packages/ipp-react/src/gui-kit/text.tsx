@@ -26,6 +26,8 @@ export function glyphSizeForWidth(width: number): number {
 }
 
 export interface TextLineProps extends GuiKitLayoutProps {
+  /** Protect this text in a protected presentation capture. */
+  readonly sensitive?: boolean;
   /** Nonnegative layer offset applied once at this component root; zero inherits. */
   readonly layer?: number;
   readonly id?: string;
@@ -41,6 +43,7 @@ export function TextLine(props: TextLineProps) {
     id: providedId,
     layer = 0,
     text,
+    sensitive = false,
     tone = "text",
     size = "body",
     layout,
@@ -59,7 +62,12 @@ export function TextLine(props: TextLineProps) {
         blue={color[2]}
         alpha={color[3]}
       />
-      <Text text={text} source={kit.font} font_size={kit.typeSize(size)} />
+      <Text
+        text={text}
+        sensitive={sensitive}
+        source={kit.font}
+        font_size={kit.typeSize(size)}
+      />
     </Entity>
   );
 }

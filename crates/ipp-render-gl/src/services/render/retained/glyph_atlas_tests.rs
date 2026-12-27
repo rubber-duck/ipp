@@ -10,13 +10,14 @@ use super::super::shape_batches::GuiBatchRenderCache;
 use super::super::surface_paint::SurfacePaint;
 use super::{
     ATLAS_PAGE_SIZE, GlyphAtlas, GlyphAtlasLimits, GlyphBatchRenderCache, GlyphFrameWork, GlyphKey,
-    GlyphPopulationBudget, MAX_POPULATES_PER_FRAME, POPULATE_RETRY_FRAMES, RESOLUTION_BANDS,
-    TextRun, select_resolution_band,
+    GlyphPopulationBudget, MAX_POPULATES_PER_FRAME, POPULATE_RETRY_FRAMES, TextRun,
+    select_resolution_band,
 };
 use crate::services::render::statistics::RenderFrameWork;
 use crate::{RenderDevice, RenderError};
 use ipp_core::services::asset_management::AssetKey;
 use ipp_core::systems::canvas::{CanvasGlyph, CanvasPrimitiveId, CanvasPrimitiveStyle};
+use ipp_render_scene::glyph_atlas::RESOLUTION_BANDS;
 
 #[derive(Default)]
 struct MockAtlasDevice {
@@ -338,6 +339,12 @@ impl TestWorld {
         self.publish_in_frame(atlas, shown, kept);
     }
 
+    /// Establish reuse before testing allocation, drawing or eviction.
+    fn publish_twice(&mut self, atlas: &mut Atlas, shown: &[(TextRun<'_>, f32)], kept: &[u64]) {
+        self.publish(atlas, shown, kept);
+        self.publish(atlas, shown, kept);
+    }
+
     /// Publish within the current Host frame, beside other Worlds publishing in it.
     fn publish_in_frame(&mut self, atlas: &mut Atlas, shown: &[(TextRun<'_>, f32)], kept: &[u64]) {
         self.work.clear();
@@ -371,7 +378,7 @@ impl TestWorld {
     fn populate_within(&mut self, atlas: &mut Atlas, size: u32, allowance: usize) -> usize {
         let queue = self.work.take_queue(allowance);
         for key in &queue {
-            atlas.allocate_slot(*key, size, size, INK).unwrap();
+            atlas.allocate_slot(&(), *key, size, size, INK).unwrap();
         }
 
         let populated = queue.len();
@@ -428,7 +435,9 @@ impl TestWorld {
 
 fn setup() -> (Rc<RefCell<MockAtlasDevice>>, Atlas, TestWorld) {
     let device = Rc::new(RefCell::new(MockAtlasDevice::default()));
-    let atlas = GlyphAtlas::new(device.clone());
+    let atlas = GlyphAtlas::new(
+        crate::services::render::retained::glyph_atlas::GlGlyphPages(device.clone()),
+    );
     let world = TestWorld::new(&device);
     (device, atlas, world)
 }
@@ -497,12 +506,31 @@ fn band_hysteresis_keeps_the_current_band_near_its_thresholds() {
 }
 
 #[test]
+fn reuse_survives_page_retirement_but_expires_after_inactivity() {
+    let (_, mut atlas, _) = setup();
+    let glyph = key(8, 32);
+    atlas.begin_frame();
+    assert!(!atlas.reused(glyph));
+    assert!(!atlas.reused(glyph));
+    atlas.begin_frame();
+    assert!(atlas.reused(glyph));
+    let (_, page, _) = atlas.allocate_slot(&(), glyph, 24, 28, INK).unwrap();
+    atlas.retire_page(page);
+    assert!(atlas.get(&glyph).is_none());
+    assert!(atlas.reused(glyph));
+    for _ in 0..180 {
+        atlas.begin_frame();
+    }
+    assert!(!atlas.reused(glyph));
+}
+
+#[test]
 fn atlas_page_shelf_packing_allocates_slots_and_wraps_rows() {
     let (_, mut atlas, _) = setup();
 
     // Allocate first glyph: 30x20 pixels
     let (pos1, page1, entry1) = atlas
-        .allocate_slot(key(65, 24), 30, 20, [0.0, -100.0, 300.0, 100.0])
+        .allocate_slot(&(), key(65, 24), 30, 20, [0.0, -100.0, 300.0, 100.0])
         .unwrap();
 
     assert_eq!(page1, 0);
@@ -513,7 +541,7 @@ fn atlas_page_shelf_packing_allocates_slots_and_wraps_rows() {
 
     // Allocate second glyph in same row: 20x20
     let (pos2, page2, entry2) = atlas
-        .allocate_slot(key(66, 24), 20, 20, [0.0, -100.0, 200.0, 100.0])
+        .allocate_slot(&(), key(66, 24), 20, 20, [0.0, -100.0, 200.0, 100.0])
         .unwrap();
 
     assert_eq!(page2, 0);
@@ -532,7 +560,7 @@ fn page_budget_rejects_demanded_pages_and_reclaims_idle_ones() {
     atlas.acquire(&demanded);
     for (index, key) in demanded.iter().enumerate() {
         let (_, page, _) = atlas
-            .allocate_slot(*key, 500, 500, [0.0, 0.0, 1000.0, 1000.0])
+            .allocate_slot(&(), *key, 500, 500, [0.0, 0.0, 1000.0, 1000.0])
             .unwrap();
         assert_eq!(page, index);
     }
@@ -544,7 +572,7 @@ fn page_budget_rejects_demanded_pages_and_reclaims_idle_ones() {
     );
     assert!(
         atlas
-            .allocate_slot(key(999, 64), 500, 500, [0.0; 4])
+            .allocate_slot(&(), key(999, 64), 500, 500, [0.0; 4])
             .is_err(),
         "a full budget of demanded pages rejects the allocation"
     );
@@ -552,7 +580,7 @@ fn page_budget_rejects_demanded_pages_and_reclaims_idle_ones() {
     // Once one page loses its demand, pressure reclaims it for the new entry.
     atlas.release(&demanded[1..2]);
     let (_, page, _) = atlas
-        .allocate_slot(key(999, 64), 500, 500, [0.0; 4])
+        .allocate_slot(&(), key(999, 64), 500, 500, [0.0; 4])
         .unwrap();
     assert_eq!(page, max_pages);
     assert!(atlas.get(&demanded[1]).is_none());
@@ -588,7 +616,11 @@ fn warm_runs_reuse_demand_and_batches_without_rebuilding_keys() {
     let glyphs = glyphs(&[10, 20, 10]);
     let run = text_run(42, &style, &glyphs);
 
-    // Cold: two distinct misses, populated before drawing.
+    // Repeated letters count once in a frame.
+    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    assert_eq!(world.work.misses, 2);
+    assert_eq!(world.populate(&mut atlas, 20), 0);
+    assert!(!world.draw(&atlas, &run).0);
     world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     assert_eq!(world.work.misses, 2);
     assert_eq!(world.populate(&mut atlas, 20), 2);
@@ -635,7 +667,7 @@ fn text_edits_rebuild_the_run_and_update_its_demand() {
     let before = glyphs(&[10]);
     let after = glyphs(&[10, 20]);
 
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(text_run(42, &style, &before), BAND_32_HEIGHT)],
         &[],
@@ -643,9 +675,9 @@ fn text_edits_rebuild_the_run_and_update_its_demand() {
     world.populate(&mut atlas, 20);
     world.draw(&atlas, &text_run(42, &style, &before));
 
-    // Appending a glyph misses once, then rewrites the batch in its storage.
+    // Appending a glyph misses until reuse, then rewrites the batch in its storage.
     let edited = text_run(42, &style, &after);
-    world.publish(&mut atlas, &[(edited, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(edited, BAND_32_HEIGHT)], &[]);
     assert_eq!(world.work.misses, 1);
     assert!(
         !world.draw(&atlas, &edited).0,
@@ -658,7 +690,7 @@ fn text_edits_rebuild_the_run_and_update_its_demand() {
     assert_eq!(device.borrow().created_batches.len(), 1);
     assert_eq!(device.borrow().writes.len(), 2);
     assert_eq!(device.borrow().writes[1].2, 2);
-    assert_eq!(atlas.demand.get(&key(20, 32)), Some(&1));
+    assert_eq!(atlas.demand_count(key(20, 32)), 1);
 }
 
 #[test]
@@ -669,12 +701,14 @@ fn whitespace_glyphs_need_no_entries_and_emit_no_quads() {
     let glyphs = glyphs(&[65, SPACE, 65]);
     let run = text_run(42, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     assert_eq!(world.work.misses, 1);
     world.populate(&mut atlas, 20);
 
     // A resident entry with empty bounds is omitted from the quads too.
-    atlas.allocate_slot(key(SPACE, 32), 0, 0, [0.0; 4]).unwrap();
+    atlas
+        .allocate_slot(&(), key(SPACE, 32), 0, 0, [0.0; 4])
+        .unwrap();
     assert!(world.draw(&atlas, &run).0);
 
     // Only 2 visible glyphs emitted quads.
@@ -690,7 +724,7 @@ fn runs_leaving_a_shown_surface_release_demand_and_batches() {
     let run_a = text_run(42, &first, &glyphs_a);
     let run_b = text_run(42, &second, &glyphs_b);
 
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(run_a, BAND_32_HEIGHT), (run_b, BAND_32_HEIGHT)],
         &[],
@@ -711,7 +745,7 @@ fn runs_leaving_a_shown_surface_release_demand_and_batches() {
     world.publish(&mut atlas, &[(run_a, BAND_32_HEIGHT)], &[]);
     assert_eq!(runs(&world), 1);
     assert_eq!(world.batch_lengths(&run_a), [1]);
-    assert!(!atlas.demand.contains_key(&key(2, 32)));
+    assert!(atlas.demand_count(key(2, 32)) == 0);
     assert!(
         atlas.get(&key(2, 32)).is_some(),
         "an entry without demand stays resident"
@@ -753,7 +787,7 @@ fn committed_and_provisional_runs_of_one_node_keep_separate_batches() {
         (label_run, BAND_32_HEIGHT),
         (composition_run, BAND_32_HEIGHT),
     ];
-    world.publish(&mut atlas, &composing, &[]);
+    world.publish_twice(&mut atlas, &composing, &[]);
     assert_eq!(world.work.misses, 2);
     world.populate(&mut atlas, 20);
     assert!(world.draw(&atlas, &label_run).0);
@@ -776,7 +810,7 @@ fn committed_and_provisional_runs_of_one_node_keep_separate_batches() {
     let runs = &world.cache.surfaces[&label_run.entity].runs;
     assert_eq!(runs.len(), 1);
     assert!(runs.contains_key(&label.identity));
-    assert!(!atlas.demand.contains_key(&key(5, 32)));
+    assert!(atlas.demand_count(key(5, 32)) == 0);
     let (drawn, stats) = world.draw(&atlas, &label_run);
     assert!(drawn);
     assert_eq!(stats.statistics.gui_rebuilds, 0);
@@ -789,7 +823,7 @@ fn culled_surfaces_keep_runs_bands_and_atlas_demand() {
     let glyphs = glyphs(&[1]);
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 20);
     world.draw(&atlas, &run);
     let generation = atlas.residency_generation();
@@ -821,7 +855,7 @@ fn band_oscillation_neither_repopulates_nor_retires_pages() {
     let run = text_run(1, &style, &glyphs);
 
     // 26 px selects band 24; camera jitter crosses the 27.3 px threshold repeatedly.
-    world.publish(&mut atlas, &[(run, 26.0)], &[]);
+    world.publish_twice(&mut atlas, &[(run, 26.0)], &[]);
     world.populate(&mut atlas, 20);
     world.draw(&atlas, &run);
     let uploads = device.borrow().created_batches.len();
@@ -843,7 +877,7 @@ fn band_oscillation_neither_repopulates_nor_retires_pages() {
     assert_eq!(device.borrow().writes.len(), 1);
 
     // A real zoom changes bands once; returning finds the idle entries still resident.
-    world.publish(&mut atlas, &[(run, 40.0)], &[]);
+    world.publish_twice(&mut atlas, &[(run, 40.0)], &[]);
     assert_eq!(world.work.misses, 3);
     world.populate(&mut atlas, 20);
     assert!(world.draw(&atlas, &run).0);
@@ -871,9 +905,9 @@ fn idle_pages_persist_until_the_configured_frame_limit() {
     let dropped_run = text_run(1, &dropped, &glyphs_dropped);
 
     // Each run's glyph lands on its own page.
-    world.publish(&mut atlas, &[(kept_run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(kept_run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 500);
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(kept_run, BAND_32_HEIGHT), (dropped_run, BAND_32_HEIGHT)],
         &[],
@@ -922,6 +956,7 @@ fn idle_retirement_frames(panels: usize) -> u64 {
     // Each run's glyph lands on its own page; then every panel drops one of them.
     frame(&mut atlas, &kept_run);
     frame(&mut atlas, &both);
+    frame(&mut atlas, &both);
     assert_eq!(atlas.page_count(), 2);
     frame(&mut atlas, &kept_run);
     for frames in 1..=1000 {
@@ -943,8 +978,8 @@ fn population_retry_frames(panels: usize) -> u64 {
     let glyphs = glyphs(&[1, 2]);
     let shown = [(text_run(1, &style, &glyphs), BAND_32_HEIGHT)];
     publish_frame(&mut atlas, &mut worlds, &shown);
-    atlas.allocate_slot(key(1, 32), 20, 20, INK).unwrap();
-    atlas.allocate_slot(key(2, 32), 20, 20, INK).unwrap();
+    atlas.allocate_slot(&(), key(1, 32), 20, 20, INK).unwrap();
+    atlas.allocate_slot(&(), key(2, 32), 20, 20, INK).unwrap();
     atlas.abandon_population(key(2, 32));
     for frames in 1..=64 {
         publish_frame(&mut atlas, &mut worlds, &shown);
@@ -980,9 +1015,9 @@ fn retiring_one_page_rebuilds_only_the_runs_that_sample_it() {
     let run_b = text_run(1, &second, &glyphs_b);
     let run_c = text_run(1, &third, &glyphs_c);
 
-    world.publish(&mut atlas, &[(run_a, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run_a, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 500);
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(run_a, BAND_32_HEIGHT), (run_b, BAND_32_HEIGHT)],
         &[],
@@ -993,7 +1028,7 @@ fn retiring_one_page_rebuilds_only_the_runs_that_sample_it() {
     assert_eq!(atlas.page_count(), 2);
 
     // Run A leaves; a new run needs a page, so pressure reclaims A's idle page.
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(run_b, BAND_32_HEIGHT), (run_c, BAND_32_HEIGHT)],
         &[],
@@ -1041,9 +1076,9 @@ fn a_retired_page_rebuilds_its_runs_after_repopulation_and_only_then() {
     let run_b = text_run(1, &second, &glyphs_b);
     let shown = [(run_a, BAND_32_HEIGHT), (run_b, BAND_32_HEIGHT)];
 
-    world.publish(&mut atlas, &shown[..1], &[]);
+    world.publish_twice(&mut atlas, &shown[..1], &[]);
     world.populate(&mut atlas, 500);
-    world.publish(&mut atlas, &shown, &[]);
+    world.publish_twice(&mut atlas, &shown, &[]);
     world.populate(&mut atlas, 500);
     world.draw(&atlas, &run_a);
     world.draw(&atlas, &run_b);
@@ -1051,7 +1086,7 @@ fn a_retired_page_rebuilds_its_runs_after_repopulation_and_only_then() {
 
     // Retire A's page directly, as a pressure reclaim of a partially live page would.
     atlas.retire_page(page_a);
-    world.publish(&mut atlas, &shown, &[]);
+    world.publish_twice(&mut atlas, &shown, &[]);
     assert_eq!(world.work.misses, 1);
     world.populate(&mut atlas, 500);
     let (drawn, a_stats) = world.draw(&atlas, &run_a);
@@ -1088,14 +1123,14 @@ fn pressure_reclaims_a_partially_live_page_when_no_page_is_idle() {
     let live = glyphs(&[0, 2, 4, 6]);
 
     // Two entries per page; afterwards only one entry on every page stays demanded.
-    world.publish(
+    world.publish_twice(
         &mut atlas,
         &[(text_run(1, &style, &all), BAND_32_HEIGHT)],
         &[],
     );
     let queue = world.work.take_queue(MAX_POPULATES_PER_FRAME);
     for key in &queue {
-        atlas.allocate_slot(*key, 500, 240, INK).unwrap();
+        atlas.allocate_slot(&(), *key, 500, 240, INK).unwrap();
     }
     world.work.restore_queue(queue);
     world.publish(
@@ -1106,7 +1141,7 @@ fn pressure_reclaims_a_partially_live_page_when_no_page_is_idle() {
     assert_eq!(atlas.page_count(), 4);
     let generation = atlas.residency_generation();
 
-    assert!(atlas.allocate_slot(key(9, 32), 500, 240, INK).is_err());
+    assert!(atlas.allocate_slot(&(), key(9, 32), 500, 240, INK).is_err());
     assert_eq!(
         atlas.page_count(),
         4,
@@ -1127,7 +1162,7 @@ fn pressure_reclaims_a_partially_live_page_when_no_page_is_idle() {
         world.work.misses, 1,
         "the live entry of the reclaimed page misses"
     );
-    atlas.allocate_slot(key(9, 32), 500, 240, INK).unwrap();
+    atlas.allocate_slot(&(), key(9, 32), 500, 240, INK).unwrap();
     assert_eq!(atlas.page_count(), 4);
 }
 
@@ -1138,7 +1173,7 @@ fn lowered_page_budget_retires_pages_at_the_next_publication() {
     let glyphs = glyphs(&[1, 2, 3]);
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 500);
     assert_eq!(atlas.page_count(), 3);
 
@@ -1164,11 +1199,11 @@ fn demand_is_shared_across_worlds_until_the_last_world_releases_it() {
     let glyphs = glyphs(&[1]);
     let run = text_run(1, &style, &glyphs);
 
-    first.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    first.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     first.populate(&mut atlas, 20);
     second.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     assert_eq!(second.work.misses, 0, "Worlds share font coverage");
-    assert_eq!(atlas.demand.get(&key(1, 32)), Some(&2));
+    assert_eq!(atlas.demand_count(key(1, 32)), 2);
 
     first.cache.release_demand(&mut atlas);
     atlas.release_if_unused();
@@ -1192,7 +1227,7 @@ fn page_interleaved_runs_draw_once_per_page() {
     }
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 500);
     let pages = device.borrow().created_pages.clone();
     let (drawn, cold) = world.draw(&atlas, &run);
@@ -1230,7 +1265,7 @@ fn overlapping_glyphs_of_different_colours_keep_painter_order_across_pages() {
     glyphs[3].position = [5.0, 0.1];
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 500);
     let pages = device.borrow().created_pages.clone();
     world.draw(&atlas, &run);
@@ -1264,7 +1299,7 @@ fn clipped_glyphs_never_generate_records_and_long_runs_split_bounded_batches() {
     ]);
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     world.populate(&mut atlas, 20);
     let (_, stats) = world.draw(&atlas, &run);
     assert_eq!(stats.statistics.gui_batches, 3);
@@ -1367,7 +1402,7 @@ fn population_queue_is_bounded_per_frame_and_resumes_next_frame() {
         .collect();
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     assert_eq!(world.work.misses, ids.len() as u32);
     assert_eq!(world.populate(&mut atlas, 4), MAX_POPULATES_PER_FRAME);
     assert_eq!(world.cache.unpopulated_runs(run.entity, &atlas), 1);
@@ -1387,7 +1422,7 @@ fn population_allowance_defers_the_rest_of_the_queue() {
     let glyphs = glyphs(&[100, 101, 102, 103, 104]);
     let run = text_run(1, &style, &glyphs);
 
-    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    world.publish_twice(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
     assert_eq!(world.populate_within(&mut atlas, 4, 3), 3);
     assert_eq!(world.cache.unpopulated_runs(run.entity, &atlas), 1);
     assert!(!world.draw(&atlas, &run).0);
@@ -1488,10 +1523,10 @@ fn failed_population_backs_off_without_invalidating_retained_runs() {
     let shown = [(run, BAND_32_HEIGHT)];
 
     world.publish(&mut atlas, &shown, &[]);
-    atlas.allocate_slot(key(1, 32), 20, 20, INK).unwrap();
+    atlas.allocate_slot(&(), key(1, 32), 20, 20, INK).unwrap();
     let generation = atlas.residency_generation();
 
-    atlas.allocate_slot(key(2, 32), 20, 20, INK).unwrap();
+    atlas.allocate_slot(&(), key(2, 32), 20, 20, INK).unwrap();
     atlas.abandon_population(key(2, 32));
     assert!(atlas.get(&key(2, 32)).is_none());
     assert!(atlas.get(&key(1, 32)).is_some());
@@ -1537,7 +1572,6 @@ fn failed_population_backs_off_without_invalidating_retained_runs() {
         &[],
     );
     assert!(!atlas.population_deferred(&key(2, 32)));
-    assert!(atlas.population_backoff.is_empty());
     assert_eq!(atlas.residency_generation(), generation);
 }
 
@@ -1551,9 +1585,9 @@ fn context_loss_keeps_slots_and_bands_for_identical_recovered_coverage() {
 
     // History: an entry that later loses demand occupies the first slot, and camera
     // motion keeps band 24 through hysteresis where a fresh run would select band 32.
-    world.publish(&mut atlas, &[(earlier_run, 26.0)], &[]);
+    world.publish_twice(&mut atlas, &[(earlier_run, 26.0)], &[]);
     world.populate(&mut atlas, 20);
-    world.publish(&mut atlas, &[(run, 26.0)], &[]);
+    world.publish_twice(&mut atlas, &[(run, 26.0)], &[]);
     world.populate(&mut atlas, 20);
     world.publish(&mut atlas, &[(run, 28.5)], &[]);
     assert!(world.draw(&atlas, &run).0);

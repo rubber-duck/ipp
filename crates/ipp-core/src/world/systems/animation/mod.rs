@@ -37,7 +37,7 @@ pub(in crate::world) use update::{AnimationAccess, AnimationReadAccess};
 
 use crate::{EntityId, ErrorReason};
 
-/// Absolute controller-count guard, independent of reservation hints.
+/// Absolute controller-count guard.
 pub const MAX_CONTROLLERS: usize = 16_384;
 
 /// World-local controller identity, never recycled during a World's lifetime.

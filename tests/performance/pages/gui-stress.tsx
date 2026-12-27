@@ -296,7 +296,7 @@ async function controlTarget(
   const world = session.worldReference;
   if (!world) throw new Error("Stress panel session has no exact World");
   const watch = await session.watchLifecycle(
-    [{ target: { kind: "component", entity, component }, kinds: 8 }],
+    [{ kind: "component", entity, component }],
     () => {},
   );
   try {

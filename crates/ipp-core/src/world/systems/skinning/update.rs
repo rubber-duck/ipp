@@ -101,6 +101,9 @@ pub(in crate::world) fn palette(
     entity: EntityId,
 ) -> Option<&[[f32; 16]]> {
     world.state.entities.get(&entity)?;
+    if let Some(soft) = world.components.physics_soft_skin(entity.index() as usize) {
+        return (!soft.palette.is_empty()).then_some(&soft.palette);
+    }
     let runtime = &world.components.skin(entity.index() as usize)?.runtime;
     runtime
         .valid

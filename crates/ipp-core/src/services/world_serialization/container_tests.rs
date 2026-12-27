@@ -23,8 +23,6 @@ fn body_with_selected(selected: &[&str]) -> Vec<u8> {
     writer.string("legacy").unwrap();
     writer.raw(&1u128.to_le_bytes()).unwrap();
     writer.u64(0).unwrap();
-    writer.u32(0).unwrap(); // Entity reservation.
-    writer.u32(0).unwrap(); // System reservations.
     writer.count(selected.len()).unwrap();
     for system in selected {
         writer.string(system).unwrap();
@@ -41,7 +39,7 @@ fn empty_body() -> Vec<u8> {
 fn selected_systems_reject_duplicate_and_truncated_sections() {
     let duplicate = body_with_selected(&["extension.first", "extension.first"]);
     assert!(
-        WorldGraphSnapshot::decode(&container(7, &duplicate), 123, Default::default())
+        WorldGraphSnapshot::decode(&container(8, &duplicate), 123, Default::default())
             .unwrap_err()
             .contains("duplicate selected System")
     );
@@ -49,14 +47,14 @@ fn selected_systems_reject_duplicate_and_truncated_sections() {
     let mut truncated = body_with_selected(&["extension.first"]);
     truncated.truncate(truncated.len() - 7);
     let error =
-        WorldGraphSnapshot::decode(&container(7, &truncated), 123, Default::default()).unwrap_err();
+        WorldGraphSnapshot::decode(&container(8, &truncated), 123, Default::default()).unwrap_err();
     assert!(error.contains("Truncated World file"), "{error}");
 
     let mut oversized = body_with_selected(&[]);
-    let count_offset = 4 + "legacy".len() + 16 + 8 + 4 + 4;
+    let count_offset = 4 + "legacy".len() + 16 + 8;
     oversized[count_offset..count_offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(
-        WorldGraphSnapshot::decode(&container(7, &oversized), 123, Default::default())
+        WorldGraphSnapshot::decode(&container(8, &oversized), 123, Default::default())
             .unwrap_err()
             .contains("World count exceeds remaining data")
     );
@@ -129,7 +127,6 @@ fn rows_fields_persist_as_one_table_record_each() {
             symbolic_id: "rows".into(),
             persistent_id: WorldPersistentId(1),
         },
-        capacity_hints: Default::default(),
         selected_systems: vec!["ipp.animation".into()],
         next_entity_id: 1,
         entities: vec![WorldSerializedEntity {
@@ -192,7 +189,7 @@ fn v7_round_trips_opaque_extension_sections_and_rejects_duplicate_keys() {
     body.blob(&[0xff, 0, 7]).unwrap();
     body.string("extension.second").unwrap();
     body.blob(&[1, 2]).unwrap();
-    let bytes = container(7, &body.bytes);
+    let bytes = container(8, &body.bytes);
     let snapshot = WorldGraphSnapshot::decode(&bytes, 123, Default::default()).unwrap();
     assert_eq!(
         snapshot.nodes[0].world.systems["extension.first"],
@@ -208,7 +205,7 @@ fn v7_round_trips_opaque_extension_sections_and_rejects_duplicate_keys() {
         duplicate.blob(&[]).unwrap();
     }
     assert!(
-        WorldGraphSnapshot::decode(&container(7, &duplicate.bytes), 123, Default::default())
+        WorldGraphSnapshot::decode(&container(8, &duplicate.bytes), 123, Default::default())
             .unwrap_err()
             .contains("duplicate persistent System")
     );

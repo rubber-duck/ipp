@@ -28,6 +28,10 @@ impl ipp_core::systems::SystemFactory for CallbackObserver {
 }
 
 impl ipp_core::systems::System for CallbackObserver {
+    fn operation_hooks(&self) -> &'static [ipp_core::systems::OperationHook] {
+        &[ipp_core::systems::OperationHook::Before]
+    }
+
     fn before_operation(
         &mut self,
         _: &mut ipp_core::systems::SystemOperationContext<'_>,

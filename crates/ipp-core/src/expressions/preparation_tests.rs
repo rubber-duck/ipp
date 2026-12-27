@@ -227,3 +227,34 @@ fn prepared_clones_share_storage_and_scratch_identity() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn cooperative_validation_yields_and_rejects_an_unused_cycle_after_resuming() {
+    use std::task::{Context, Poll, Waker};
+
+    let mut declaration = ExpressionDeclaration {
+        inputs: Vec::new(),
+        nodes: vec![ExpressionNode::Constant(DynamicValue::U32(1)); 4096],
+        output: 0,
+    };
+    let cycle = declaration.nodes.len();
+    declaration.nodes.push(ExpressionNode::Unary {
+        operator: UnaryOperator::Absolute,
+        operand: cycle,
+    });
+
+    assert_eq!(
+        PreparedExpression::prepare(&declaration).unwrap_err(),
+        ExpressionPrepareError::Cycle
+    );
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = std::pin::pin!(PreparedExpression::prepare_async(&declaration));
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    for _ in 0..declaration.nodes.len() {
+        if let Poll::Ready(result) = future.as_mut().poll(&mut cx) {
+            assert_eq!(result.unwrap_err(), ExpressionPrepareError::Cycle);
+            return;
+        }
+    }
+    panic!("validation did not finish");
+}

@@ -794,6 +794,17 @@ fn joint_override_properties_reject_numeric_and_discrete_tracks_at_bind() {
     let (mut world, a, _) = fixture(&mut fixture_host);
     let translation = Rows::<JointOverrideRow>::offset(0, 1, 0).unwrap();
     let rotation = Rows::<JointOverrideRow>::offset(0, 1, 1).unwrap();
+    let mut rows = Rows::<JointOverrideRow>::new();
+    rows.insert(1, JointOverrideRow::default()).unwrap();
+    apply(
+        &mut world,
+        vec![set(
+            a,
+            ComponentValue::SKELETON,
+            offset_of!(Skeleton, joints),
+            FieldValue::Rows(rows.encode()),
+        )],
+    );
     // Present properties of the tracks' kinds, so only the hook can refuse them.
     let outcome = apply(
         &mut world,
@@ -874,4 +885,50 @@ fn joint_override_properties_reject_numeric_and_discrete_tracks_at_bind() {
 
     // Joint tracks remain the pose animation path.
     player(&mut world, a, &bend(), 22, PlaybackSettings::default());
+}
+
+#[test]
+fn joint_tracks_animate_ordinals_above_byte_width_on_large_rigs() {
+    let mut host = crate::support::task_scheduler::host();
+    let (mut world, a, _) = fixture(&mut host);
+    let original = builtin::rig(SKELETON_TYPE, "ipp://skeleton/rig-strip").unwrap();
+    let mut bytes = original[..12].to_vec();
+    bytes[8..12].copy_from_slice(&300u32.to_le_bytes());
+    for _ in 0..300 {
+        bytes.extend_from_slice(&original[12..56]);
+    }
+    upload(&mut world, SKELETON_TYPE, 30, bytes);
+    apply(
+        &mut world,
+        vec![set(
+            a,
+            ComponentValue::SKELETON,
+            offset_of!(Skeleton, source),
+            FieldValue::String("asset://3/30".into()),
+        )],
+    );
+    let ordinals: Vec<u32> = (256..300).collect();
+    let clip = AnimationClip::new(
+        2.0,
+        vec![track(
+            ordinals.clone(),
+            vec![Transform::default(); ordinals.len()],
+            vec![
+                Transform {
+                    x: 2.0,
+                    ..Default::default()
+                };
+                ordinals.len()
+            ],
+        )],
+    )
+    .unwrap();
+    assert_eq!(AnimationClip::decode(&clip.encode()).unwrap(), clip);
+    let player = player(&mut world, a, &clip, 31, PlaybackSettings::default());
+    paused(&mut world, player, 1.0);
+    let pose = world.skeleton_pose(a).unwrap();
+    assert_eq!(pose.len(), 300);
+    close(pose[255].x, 0.0);
+    close(pose[256].x, 1.0);
+    close(pose[299].x, 1.0);
 }

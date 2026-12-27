@@ -142,7 +142,7 @@ pub(crate) fn sources(
         "\nvoid main() { materialVertex(); }\n"
     });
     let mut fragment = format!(
-        "{common}\nin vec3 v_position;\nin vec3 v_normal;\nin vec3 v_color;\nin vec2 v_uv;\nin float v_weight;\nuniform int u_alpha_mode;\nuniform float u_alpha_cutoff;\nout vec4 out_color;\n"
+        "{common}\nin vec3 v_position;\nin vec3 v_normal;\nin vec3 v_color;\nin vec2 v_uv;\nin float v_weight;\nuniform int u_alpha_mode;\nuniform float u_alpha_cutoff;\nlayout(location = 0) out vec4 out_color;\n"
     );
     if lit {
         fragment.push_str(crate::services::render::embedded_shader!(
@@ -158,8 +158,24 @@ pub(crate) fn sources(
         fragment.push_str("uniform vec3 u_surface;\n");
         fragment.push_str("float ippShadowVisibility(int index, float nl) { return u_surface.z > 0.5 ? visibility_from_shadow(index, nl, ippSurfaceNormal()) : 1.0; }\nfloat ippShadowVisibility(float nl) { for (int i = 0; i < u_light_count; ++i) { if (u_shadow_settings[i].x >= 0.0) return ippShadowVisibility(i, nl); } return 1.0; }\n");
     }
+    fragment.push_str(crate::services::render::embedded_shader!(
+        "shaders/custom-effects.glsl"
+    ));
     fragment.push_str(&backend.fragment);
-    fragment.push_str("\nvoid main() { vec4 color = materialFragment(); if (u_alpha_mode == 1 && color.a < u_alpha_cutoff) discard; out_color = vec4(clamp(color.rgb, 0.0, 1.0), u_alpha_mode == 2 ? clamp(color.a, 0.0, 1.0) : 1.0); }\n");
+    fragment.push_str(
+        "
+void main() {
+    ipp_receiver = vec4(0.0);
+    vec4 color = materialFragment();
+    if (u_alpha_mode == 1 && color.a < u_alpha_cutoff) discard;
+    float alpha = u_alpha_mode == 2 ? clamp(color.a, 0.0, 1.0) : 1.0;
+    if (u_ipp_mirror) alpha *= ippPlanarFade();
+    vec3 rgb = color.rgb + ipp_emission;
+    out_color = vec4(clamp(rgb, 0.0, u_ipp_hdr ? 65504.0 : 1.0), alpha);
+}
+",
+    );
+
     Ok((vertex, fragment))
 }
 

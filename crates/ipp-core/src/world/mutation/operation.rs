@@ -84,92 +84,67 @@ impl SystemRuntimeAccess<'_> {
         };
         staged.explicit_fields.clear();
         staged.operation_components.clear();
-        staged.operation_untracked.clear();
-        staged.operation_writes.clear();
         staged.operation_created.clear();
         staged.operation_deleted.clear();
         staged.operation_adopted = false;
         staged.links.operation_changed.clear();
+        let mut context = SystemOperationContext {
+            effects,
+            world_data: self.world,
+            staged: &mut staged,
+            command,
+            aliases,
+            assets: self.asset_acquisition,
+            data: self.data,
+            topology: self.topology,
+            frame_context: self.frame_context,
+        };
+        let hooks = self.instances.operations;
         let mut result = Ok(());
-        self.instances.visit_scoped(
-            self.world.identity,
+        self.instances.visit_selected(
+            &hooks.before,
             current
                 .as_deref_mut()
                 .map(|system| system as &mut dyn System),
-            |system, dependencies| {
+            |system| {
                 if result.is_ok() {
-                    result = system.before_operation(&mut SystemOperationContext {
-                        effects,
-                        world_data: self.world,
-                        staged: &mut staged,
-                        command,
-                        aliases,
-                        dependencies,
-                        assets: self.asset_acquisition,
-                        data: self.data,
-                        topology: self.topology,
-                        frame_context: self.frame_context,
-                    });
+                    result = system.before_operation(&mut context);
                 }
             },
         );
         if result.is_ok() {
             let mut handled = None;
-            self.instances.visit_scoped(
-                self.world.identity,
+            self.instances.visit_selected(
+                &hooks.apply,
                 current
                     .as_deref_mut()
                     .map(|system| system as &mut dyn System),
-                |system, dependencies| {
+                |system| {
                     if handled.is_none() {
-                        handled = system.apply_operation(&mut SystemOperationContext {
-                            effects,
-                            world_data: self.world,
-                            staged: &mut staged,
-                            command,
-                            aliases,
-                            dependencies,
-                            assets: self.asset_acquisition,
-                            data: self.data,
-                            topology: self.topology,
-                            frame_context: self.frame_context,
-                        });
+                        handled = system.apply_operation(&mut context);
                     }
                 },
             );
             result = handled.unwrap_or_else(|| {
-                staged.apply(
-                    &self.world.components,
+                context.staged.apply(
+                    &context.world_data.components,
                     command,
-                    aliases,
+                    context.aliases,
                     created,
-                    self.world.limits,
                 )
             });
         }
-        // Applied effects are retained on failure, so the requirement rule
-        // completes every operation, including a failed one.
-        result = result.and(staged.insert_required_components(&self.world.components));
-        let link_result = staged.links.reconcile();
-        result = result.and(link_result);
+
+        // Applied effects survive failure. Finish requirements, links and cleanup
+        // even on errors, reporting the earliest failure.
+        result = result.and(context.staged.insert_required_components());
+        result = result.and(context.staged.links.reconcile());
         self.instances
-            .visit_scoped(self.world.identity, current, |system, dependencies| {
-                let resolved = system.after_operation(&mut SystemOperationContext {
-                    effects,
-                    world_data: self.world,
-                    staged: &mut staged,
-                    command,
-                    aliases,
-                    dependencies,
-                    assets: self.asset_acquisition,
-                    data: self.data,
-                    topology: self.topology,
-                    frame_context: self.frame_context,
-                });
-                result = std::mem::replace(&mut result, Ok(())).and(resolved);
+            .visit_selected(&hooks.after, current, |system| {
+                result = std::mem::replace(&mut result, Ok(()))
+                    .and(system.after_operation(&mut context));
             });
-        staged.prepare_changes();
-        staged.record_component_observations(&self.world.components);
+        staged.record_component_observations();
         if staged.operation_adopted {
             effects.push(crate::OperationEffect::Adopted);
         }

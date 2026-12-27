@@ -132,8 +132,8 @@ export async function reactPlots(
   const watchLifecycle = client.watchLifecycle.bind(client);
   client.watchLifecycle = async (targets, listener) => {
     const fieldWatch = targets.some(
-      ({ target }) =>
-        target.kind === "value" &&
+      (target) =>
+        target.fields?.length &&
         target.component === client.components.PlotFrame2d!.id,
     );
     if (fieldWatch) watchAdds++;

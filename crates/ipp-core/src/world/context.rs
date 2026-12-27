@@ -1,12 +1,11 @@
 //! Borrowed World access: the Host's exclusive [`WorldContext`], read-only
 //! views, and lookup of selected System instances around the current one.
 
-use crate::world::systems::{
-    self, System, SystemDependencies, SystemInstance, SystemRuntimeAccess,
-};
+use crate::world::systems::{self, System, SystemInstance, SystemRuntimeAccess};
 use crate::world::{WorldEntityState, WorldSimulationState};
 
 pub(in crate::world) struct SystemInstanceAccess<'a> {
+    pub operations: &'a systems::OperationSchedule,
     pub before: &'a mut [SystemInstance],
     pub current: Option<systems::SystemId>,
     pub after: &'a mut [SystemInstance],
@@ -79,33 +78,10 @@ impl WorldContext<'_> {
         id: systems::SystemId,
         operation: impl FnOnce(&mut T, &mut systems::SystemRuntimeAccess<'_>) -> R,
     ) -> Option<R> {
-        let index = self
-            .instances
-            .before
-            .iter()
-            .position(|instance| instance.id == id)?;
-        let (before, rest) = self.instances.before.split_at_mut(index);
-        let (current, after) = rest.split_first_mut()?;
-        let any: &mut dyn std::any::Any = current.system.as_mut();
-        let system = any.downcast_mut::<T>()?;
-        Some(operation(
-            system,
-            &mut systems::SystemRuntimeAccess {
-                world: self.world,
-                instances: SystemInstanceAccess {
-                    before,
-                    current: Some(id),
-                    after,
-                },
-                asset_acquisition: self.asset_acquisition,
-                io: self.io,
-                data: self.data,
-                web_content: self.web_content,
-                topology: self.topology,
-                frame_context: self.frame_context,
-                reference_worlds: self.reference_worlds.as_ref(),
-            },
-        ))
+        self.with_system_dyn(id, |system, mut world| {
+            let any: &mut dyn std::any::Any = system;
+            Some(operation(any.downcast_mut::<T>()?, &mut world))
+        })?
     }
 
     /// Read an explicitly selected implementation without collecting or cloning dependencies.
@@ -126,12 +102,12 @@ impl WorldContext<'_> {
         SystemRuntimeAccess {
             world: self.world,
             instances: SystemInstanceAccess {
+                operations: self.instances.operations,
                 before: self.instances.before,
                 current: self.instances.current,
                 after: self.instances.after,
             },
             asset_acquisition: self.asset_acquisition,
-            io: self.io,
             data: self.data,
             web_content: self.web_content,
             topology: self.topology,
@@ -150,26 +126,25 @@ impl WorldContext<'_> {
             .before
             .iter()
             .position(|instance| instance.id == id)?;
-        let (before, tail) = self.instances.before.split_at_mut(index);
-        let (instance, after) = tail.split_first_mut()?;
-        Some(operation(
-            instance.system.as_mut(),
-            SystemRuntimeAccess {
-                world: self.world,
-                instances: SystemInstanceAccess {
-                    before,
-                    current: Some(id),
-                    after,
-                },
-                asset_acquisition: self.asset_acquisition,
-                io: self.io,
-                data: self.data,
-                web_content: self.web_content,
-                topology: self.topology,
-                frame_context: self.frame_context,
-                reference_worlds: self.reference_worlds.as_ref(),
-            },
-        ))
+        let (current, world) = self.system_at(index);
+        Some(operation(current.system.as_mut(), world))
+    }
+
+    /// Keep the executing System exclusive while lending the rest of the schedule.
+    pub(in crate::world) fn system_at(
+        &mut self,
+        index: usize,
+    ) -> (&mut SystemInstance, SystemRuntimeAccess<'_>) {
+        let mut world = self.runtime_access();
+        let (before, tail) = world.instances.before.split_at_mut(index);
+        let (current, after) = tail.split_first_mut().expect("schedule index");
+        world.instances = SystemInstanceAccess {
+            operations: world.instances.operations,
+            before,
+            current: Some(current.id),
+            after,
+        };
+        (current, world)
     }
 }
 
@@ -190,48 +165,24 @@ impl SystemInstanceAccess<'_> {
         }
     }
 
-    pub(in crate::world) fn visit_scoped(
+    /// A nested mutation temporarily borrows its initiating System separately.
+    pub(in crate::world) fn visit_selected(
         &mut self,
-        identity: usize,
+        slots: &[usize],
         mut current: Option<&mut dyn System>,
-        mut callback: impl FnMut(&mut dyn System, SystemDependencies<'_>),
+        mut callback: impl FnMut(&mut dyn System),
     ) {
-        for index in 0..self.before.len() {
-            let (before, tail) = self.before.split_at_mut(index);
-            let (instance, _) = tail.split_first_mut().expect("schedule index");
-            callback(
-                instance.system.as_mut(),
-                SystemDependencies {
-                    identity,
-                    dependent: index,
-                    instances: before,
-                    trailing: None,
-                },
-            );
-        }
-        if let Some(system) = current.as_deref_mut() {
-            callback(
-                system,
-                SystemDependencies {
-                    identity,
-                    dependent: self.before.len(),
-                    instances: self.before,
-                    trailing: None,
-                },
-            );
-        }
-        for index in 0..self.after.len() {
-            let (prefix, tail) = self.after.split_at_mut(index);
-            let (instance, _) = tail.split_first_mut().expect("schedule index");
-            callback(
-                instance.system.as_mut(),
-                SystemDependencies {
-                    identity,
-                    dependent: self.before.len() + 1 + index,
-                    instances: self.before,
-                    trailing: current.as_deref().map(|system| (system, &*prefix)),
-                },
-            );
+        let split = self.before.len();
+        for &slot in slots {
+            if slot < split {
+                callback(self.before[slot].system.as_mut());
+            } else if slot == split {
+                if let Some(system) = current.as_deref_mut() {
+                    callback(system);
+                }
+            } else {
+                callback(self.after[slot - split - 1].system.as_mut());
+            }
         }
     }
 }

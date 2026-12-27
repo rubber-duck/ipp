@@ -8,7 +8,7 @@
 //! gallery adapter also uses it for platform input delivery.
 //!
 //! ```text
-//! gles_host [--bind 127.0.0.1:PORT] --egl-dir DIRECTORY [--io-read PREFIX DIRECTORY] [--http-prefix PREFIX] [--window] [--uncapped]
+//! gles_host [--bind 127.0.0.1:PORT] --egl-dir DIRECTORY [--io-read PREFIX DIRECTORY] [--http-prefix PREFIX] [--asset-cache-bytes BYTES] [--window] [--uncapped]
 //! ```
 //!
 //! Readiness is one stdout line with both loopback URLs:
@@ -45,6 +45,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut egl_directory = std::env::var_os("IPP_EGL_LIBRARY_DIR").map(PathBuf::from);
     let mut read_sources = Vec::new();
     let mut cef = None;
+    let mut asset_cache_bytes = None;
     let mut http_prefixes = Vec::new();
     let mut uncapped = false;
     let mut args = std::env::args().skip(1);
@@ -74,6 +75,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--io-read requires a prefix and directory")?;
                 let directory = args.next().ok_or("--io-read requires a directory")?;
                 read_sources.push((prefix, PathBuf::from(directory)));
+            }
+            "--asset-cache-bytes" => {
+                asset_cache_bytes = Some(
+                    args.next()
+                        .ok_or("--asset-cache-bytes requires a byte count")?
+                        .parse()?,
+                );
             }
             "--http-prefix" => {
                 http_prefixes.push(
@@ -108,6 +116,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         ipp_server::websocket::ServeOptions {
             http_prefixes,
+            asset_cache_bytes,
             uncapped,
             shutdown: Some(shutdown),
             ..Default::default()

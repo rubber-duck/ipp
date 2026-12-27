@@ -289,13 +289,8 @@ impl<P: HostServices> Host<P> {
             HostRequestBody::ListWorlds {
                 after,
             } => {
-                let mut worlds: Vec<_> = self
-                    .runtime
-                    .list_worlds()
-                    .into_iter()
-                    .filter(|world| world.id.0 > after)
-                    .take(33)
-                    .collect();
+                let mut worlds: Vec<_> =
+                    self.runtime.worlds_after(WorldId(after)).take(33).collect();
                 let next = if worlds.len() > 32 {
                     worlds.truncate(32);
                     worlds.last().expect("full page").id.0
@@ -328,7 +323,6 @@ impl<P: HostServices> Host<P> {
                         Default::default(),
                         ipp_core::WorldCreateOptions {
                             symbolic_id: options.symbolic_id,
-                            capacity_hints: options.capacity_hints,
                             selected_systems,
                             canvas: options.canvas,
                         },
@@ -443,22 +437,6 @@ impl<P: HostServices> Host<P> {
                 self.detach_world_session(session);
                 Ok(HostResponseBody::Complete)
             }
-            HostRequestBody::SetCapacityHints {
-                session,
-                hints,
-            } => {
-                Self::require_session(connection, session)?;
-                let id = self
-                    .session_world(session)
-                    .ok_or("World session is closed")?;
-                let mut world = self.runtime.world_mut(id).ok_or("World does not exist")?;
-                let hints = hints.apply(world.capacity_hints());
-                world
-                    .set_capacity_hints(hints)
-                    .map_err(|error| error.to_string())?;
-                drop(world);
-                Ok(HostResponseBody::World(self.world_descriptor(id)?))
-            }
             request => self.apply_persistence_request(connection, request),
         }
     }
@@ -476,9 +454,7 @@ impl<P: HostServices> Host<P> {
 
     pub(super) fn world_descriptor(&self, id: WorldId) -> Result<WorldDescriptor, String> {
         self.runtime
-            .list_worlds()
-            .into_iter()
-            .find(|world| world.id == id)
+            .world_descriptor(id)
             .ok_or_else(|| "World does not exist".into())
     }
 
@@ -580,14 +556,6 @@ impl<P: HostServices> Host<P> {
 }
 
 impl<P: HostServices> Host<P> {
-    pub(crate) fn connection_for_session(&self, session: u64) -> u64 {
-        self.connections
-            .states
-            .iter()
-            .find_map(|(&id, connection)| connection.sessions.contains(&session).then_some(id))
-            .unwrap_or(session)
-    }
-
     fn control_sessions(
         &self,
         connection: &HostConnectionState,
@@ -596,10 +564,6 @@ impl<P: HostServices> Host<P> {
         let world = match request {
             HostRequestBody::SaveWorld {
                 session,
-            }
-            | HostRequestBody::SetCapacityHints {
-                session,
-                ..
             } => {
                 return connection
                     .sessions

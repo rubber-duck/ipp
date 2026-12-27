@@ -1,8 +1,5 @@
 use super::*;
-use systems::{
-    System, SystemCommitContext, SystemDependency, SystemFactory, SystemId, SystemInitContext,
-    SystemInitError, SystemUpdateContext,
-};
+use systems::{System, SystemCommitContext, SystemDependency, SystemId, SystemUpdateContext};
 
 /// Compiled affine propagation over the core's effective ordered links.
 #[derive(Default)]
@@ -16,40 +13,29 @@ impl HierarchySystem {
     pub const ID: SystemId = SystemId("ipp.hierarchy");
 }
 
-crate::system_parameter!(HierarchySystem);
-
 /// Reusable initial propagation factory with no per-World state.
 pub struct HierarchySystemFactory;
 
-impl SystemFactory for HierarchySystemFactory {
-    fn id(&self) -> SystemId {
-        HierarchySystem::ID
-    }
+crate::systems::composition::system_factory! {
+    HierarchySystemFactory for HierarchySystem {
+        capabilities {
+            components [TRANSFORM, PRESENTATION_GATE];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::TRANSFORM,
-                crate::ComponentValue::PRESENTATION_GATE,
-            ],
-            [],
-        )
-    }
+        dependencies: &[
+            SystemDependency::After(crate::systems::animation::AnimationSystem::ID),
+            SystemDependency::After(crate::systems::constraints::ConstraintSystem::ID),
+            SystemDependency::After(crate::systems::skeleton::SkeletonSystem::ID),
+            SystemDependency::After(crate::systems::physics::PhysicsSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::After(SystemId("ipp.animation")),
-            SystemDependency::After(SystemId("ipp.constraints")),
-            SystemDependency::After(SystemId("ipp.skeleton")),
-        ]
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(HierarchySystem::default()))
+        create(self, _context) => HierarchySystem::default()
     }
 }
 
 impl System for HierarchySystem {
+    operation_hooks!(After);
+
     fn after_operation(
         &mut self,
         context: &mut systems::SystemOperationContext<'_>,
@@ -138,9 +124,8 @@ impl System for HierarchySystem {
 }
 
 /// Final affine propagation after terminal aiming.
-#[derive(Default)]
 pub struct FinalPropagationSystem {
-    bindings: systems::SystemBindings<Self>,
+    hierarchy: systems::SystemDependencyBinding<HierarchySystem>,
     refresh: bool,
 }
 
@@ -152,23 +137,17 @@ impl FinalPropagationSystem {
 /// Reusable final propagation factory with no per-World state.
 pub struct FinalPropagationSystemFactory;
 
-impl SystemFactory for FinalPropagationSystemFactory {
-    fn id(&self) -> SystemId {
-        FinalPropagationSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    FinalPropagationSystemFactory for FinalPropagationSystem {
+        dependencies: &[
+            SystemDependency::Required(HierarchySystem::ID),
+            SystemDependency::Required(systems::look_at::LookAtSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        <FinalPropagationSystem as systems::SystemBoundUpdate>::dependencies()
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(FinalPropagationSystem {
-            bindings: systems::SystemBindings::resolve(context)?,
+        create(self, context) => FinalPropagationSystem {
+            hierarchy: context.dependency(HierarchySystem::ID)?,
             refresh: false,
-        }))
+        }
     }
 }
 
@@ -188,17 +167,17 @@ impl System for FinalPropagationSystem {
         _: &mut crate::WorldUpdateReport,
     ) {
         if self.refresh {
-            <Self as systems::SystemBoundUpdate>::update_bound(self, self.bindings.get(), context);
+            self.update(context);
         }
     }
 
-    crate::system_update!(bindings);
-}
-
-#[systems::system_update(SystemDependency::Required(systems::look_at::LookAtSystem::ID))]
-impl FinalPropagationSystem {
-    fn update(&mut self, ecs: systems::SystemEcsAccess<'_>, hierarchy: &HierarchySystem, _dt: f64) {
-        hierarchy.graph.propagate(ecs.world, true);
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let runtime = &mut context.world;
+        let hierarchy = self
+            .hierarchy
+            .resolve(runtime.world.identity, runtime.instances.before)
+            .expect("initialized hierarchy dependency");
+        hierarchy.graph.propagate(runtime.world, true);
         self.refresh = false;
     }
 }

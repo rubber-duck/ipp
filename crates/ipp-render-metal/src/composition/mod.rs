@@ -63,6 +63,8 @@ impl From<ipp_render_scene::lighting::InvalidCamera> for MetalRenderError {
 /// Completed draw statistics.
 #[derive(Default)]
 pub struct MetalFrameSummary {
+    /// Per-frame glyph coverage and residency.
+    pub glyphs: ipp_render_scene::glyph_images::GlyphStatistics,
     /// Submitted draw calls.
     pub draw_calls: u32,
     /// Submitted triangles.
@@ -108,8 +110,8 @@ struct OutputSource {
 
 struct DrawResources<'a> {
     root: OutputRef,
-    old_damage: Option<ScreenDamage>,
-    next_damage: Option<ScreenDamage>,
+    old_damage: Option<ScreenDamage<crate::canvas_batches::Recording>>,
+    next_damage: Option<ScreenDamage<crate::canvas_batches::Recording>>,
     frame: &'a mut Frame,
     summary: &'a mut MetalFrameSummary,
     images: BTreeMap<ImageKey, PreparedImage>,

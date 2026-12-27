@@ -1,6 +1,5 @@
 //! Immutable static font metrics and quadratic glyph outlines.
 
-use super::quadratic::Decoder;
 use crate::ErrorReason;
 use crate::services::asset_management::{
     Asset, AssetLoader, AssetTypeId, AsyncAssetLoader, IoReader,
@@ -113,101 +112,7 @@ impl FontAsset {
 
     /// Validate and decode one complete IPPF version 1 payload.
     pub fn decode(bytes: &[u8]) -> Result<Self, ErrorReason> {
-        if bytes.len() < 36 || &bytes[..4] != b"IPPF" {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let mut decoder = Decoder::new(bytes, 4);
-        if decoder.u32()? != 1 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let units_per_em = decoder.u32()?;
-        if units_per_em == 0 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let ascender = decoder.f32()?;
-        let descender = decoder.f32()?;
-        let line_gap = decoder.f32()?;
-        let glyph_count = decoder.u32()?;
-        let cmap_count = decoder.u32()?;
-        let kerning_count = decoder.u32()?;
-        if glyph_count == 0
-            || glyph_count > 1_000_000
-            || glyph_count as usize > decoder.remaining() / 28
-        {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        let mut glyphs = Vec::new();
-        glyphs
-            .try_reserve_exact(glyph_count as usize)
-            .map_err(|_| ErrorReason::Capacity)?;
-        for _ in 0..glyph_count {
-            let advance = decoder.f32()?;
-            let left_side_bearing = decoder.f32()?;
-            let bounds = decoder.bounds()?;
-            let contour_count = decoder.u32()?;
-            glyphs.push(FontGlyph {
-                advance,
-                left_side_bearing,
-                bounds,
-                contours: decoder.contours(contour_count)?,
-            });
-        }
-        let mut cmap = Vec::new();
-        if cmap_count as usize > decoder.remaining() / 8 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        cmap.try_reserve_exact(cmap_count as usize)
-            .map_err(|_| ErrorReason::Capacity)?;
-        for _ in 0..cmap_count {
-            let entry = FontCmapEntry {
-                codepoint: decoder.u32()?,
-                glyph_id: decoder.u32()?,
-            };
-            if entry.codepoint > 0x10ffff
-                || entry.glyph_id >= glyph_count
-                || cmap
-                    .last()
-                    .is_some_and(|previous: &FontCmapEntry| previous.codepoint >= entry.codepoint)
-            {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            cmap.push(entry);
-        }
-        let mut kerning = Vec::new();
-        if kerning_count as usize > decoder.remaining() / 12 {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        kerning
-            .try_reserve_exact(kerning_count as usize)
-            .map_err(|_| ErrorReason::Capacity)?;
-        for _ in 0..kerning_count {
-            let pair = FontKerningPair {
-                left: decoder.u32()?,
-                right: decoder.u32()?,
-                adjustment: decoder.f32()?,
-            };
-            if pair.left >= glyph_count
-                || pair.right >= glyph_count
-                || kerning.last().is_some_and(|previous: &FontKerningPair| {
-                    (previous.left, previous.right) >= (pair.left, pair.right)
-                })
-            {
-                return Err(ErrorReason::InvalidAsset);
-            }
-            kerning.push(pair);
-        }
-        if decoder.position() != bytes.len() {
-            return Err(ErrorReason::InvalidAsset);
-        }
-        Ok(Self {
-            units_per_em,
-            ascender,
-            descender,
-            line_gap,
-            glyphs,
-            cmap,
-            kerning,
-        })
+        crate::services::asset_management::decode::asset_slice(bytes, Self::decode_reader)
     }
 }
 

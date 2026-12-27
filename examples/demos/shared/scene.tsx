@@ -26,7 +26,6 @@ import type { GalleryFont } from "./fonts.js";
 export type GallerySceneId =
   | "shapes"
   | "lighting"
-  | "platformer"
   | "particles"
   | "gui"
   | "charts"
@@ -62,7 +61,6 @@ export interface GalleryAssets {
     path: string,
     signal?: AbortSignal,
   ): Promise<Uint8Array<ArrayBuffer>>;
-  readJson<T>(path: string, signal?: AbortSignal): Promise<T>;
 }
 
 export interface GallerySceneContext {

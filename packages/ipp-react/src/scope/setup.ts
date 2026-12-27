@@ -42,12 +42,16 @@ export function guiWorldOptions(
   return { ...options, selectedSystems: options.selectedSystems ?? guiSystems };
 }
 
-export function sceneWorldOptions(
-  options: WorldPresetOptions = {},
-): WorldCreateOptions {
+/** Include the Physics System when requested on the scene preset. An explicit selection is authoritative. */
+export function sceneWorldOptions({
+  physics = false,
+  ...options
+}: WorldPresetOptions & { physics?: boolean } = {}): WorldCreateOptions {
   return {
     ...options,
-    selectedSystems: options.selectedSystems ?? sceneSystems,
+    selectedSystems:
+      options.selectedSystems ??
+      (physics ? [...sceneSystems, "ipp.physics"] : sceneSystems),
   };
 }
 

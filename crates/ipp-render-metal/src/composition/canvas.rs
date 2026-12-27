@@ -1,7 +1,7 @@
 //! Canvas paint preparation, retained draw runs and ordered attachment composition.
 
 use ipp_core::{
-    HostRuntime, OutputKind,
+    HostRuntime,
     systems::canvas::{CanvasPaintEntry, CanvasPrimitive},
 };
 use ipp_render_scene::screen_damage::{CanvasSurfaceView, Repaint};
@@ -11,6 +11,7 @@ use super::{DrawResources, MetalRenderError, MetalRenderService};
 use crate::{
     canvas::{
         CanvasAssets, CanvasPass, CanvasPlacement, CanvasProjection, CanvasScene, PaintSources,
+        PlacedChild,
     },
     canvas_batches::{Lookup, PRIMITIVES_PER_RUN, RunKey},
     canvas_images::{PaintImage, ProjectedPaint},
@@ -136,6 +137,33 @@ impl MetalRenderService {
                     .iter()
                     .map(|&i| scene.canvas.entries[i].as_ref()),
             );
+            draw.included.insert(scene.canvas.selection, scene.world.id);
+        } else if let Some(direct) = draw.next_damage.as_ref().filter(|d| d.recordable)
+            && matches!(projection, CanvasProjection::Plane { .. })
+        {
+            if let Some(recording) = &direct.prepared {
+                self.paths.borrow_mut().replay_glyphs();
+                recording.replay(draw.frame, draw.summary);
+            } else {
+                let before = (draw.summary.draw_calls, draw.summary.triangles);
+                let record = direct.repeated && draw.frame.begin_canvas_record();
+                self.draw_canvas_primitives(
+                    host,
+                    scene,
+                    placement,
+                    projection,
+                    draw,
+                    scene.canvas.entries.iter().map(AsRef::as_ref),
+                );
+                if record {
+                    draw.next_damage.as_mut().expect("direct Canvas").prepared =
+                        self.canvas_batches.borrow().finish_root(
+                            draw.frame,
+                            draw.summary.draw_calls - before.0,
+                            draw.summary.triangles - before.1,
+                        );
+                }
+            }
             draw.included.insert(scene.canvas.selection, scene.world.id);
         } else {
             self.draw_canvas(host, scene, placement, projection, None, draw, 0, None);
@@ -318,55 +346,45 @@ impl MetalRenderService {
                     );
                 }
                 CanvasPaintEntry::Attachment(slot) => {
-                    let Some((output, publication)) = scene.child(host, slot) else {
+                    let Ok(Some(child)) = scene.placed_child(host, placement, slot) else {
                         continue;
                     };
-                    match output.kind() {
-                        OutputKind::Canvas => {
-                            if let Some(child) = CanvasScene::new(host, output, publication)
-                                && let Some(placement) =
-                                    placement.slot(slot, child.canvas.logical_extent)
-                            {
-                                self.draw_canvas(
-                                    host,
-                                    child,
-                                    &placement,
-                                    projection,
-                                    None,
-                                    draw,
-                                    depth + 1,
-                                    Some(owner),
-                                );
+                    match child {
+                        PlacedChild::Canvas(child, placed) => self.draw_canvas(
+                            host,
+                            child,
+                            &placed,
+                            projection,
+                            None,
+                            draw,
+                            depth + 1,
+                            Some(owner),
+                        ),
+                        PlacedChild::Camera(output, _, placed) => {
+                            let key = DrawResources::image_key(output, slot.physical_extent);
+                            let Some(image) = draw.images.get(&key) else {
+                                continue;
+                            };
+                            let before = draw.summary.draw_calls;
+                            CanvasPass {
+                                plot: false,
+                                frame: draw.frame,
+                                summary: draw.summary,
+                                projection,
+                                owner: owner_id,
                             }
-                        }
-                        OutputKind::Camera => {
-                            let extent = slot.physical_extent.map(|v| v as f32);
-                            if let Some(placement) = placement.slot(slot, extent)
-                                && let Some(image) = draw
-                                    .images
-                                    .get(&DrawResources::image_key(output, slot.physical_extent))
-                            {
-                                let mut pass = CanvasPass {
-                                    plot: false,
-                                    frame: draw.frame,
-                                    summary: draw.summary,
-                                    projection,
-                                    owner: owner_id,
-                                };
-                                let before = pass.summary.draw_calls;
-                                pass.draw_image(
-                                    &placement,
-                                    CanvasBinding::Target(&image.target),
-                                    extent,
+                            .draw_image(
+                                &placed,
+                                CanvasBinding::Target(&image.target),
+                                slot.physical_extent.map(|v| v as f32),
+                            );
+                            if draw.summary.draw_calls > before {
+                                draw.included.extend(
+                                    image
+                                        .included
+                                        .iter()
+                                        .map(|(&output, &publication)| (output, publication)),
                                 );
-                                if pass.summary.draw_calls > before {
-                                    draw.included.extend(
-                                        image
-                                            .included
-                                            .iter()
-                                            .map(|(&output, &publication)| (output, publication)),
-                                    );
-                                }
                             }
                         }
                     }

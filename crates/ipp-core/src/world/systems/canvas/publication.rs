@@ -25,6 +25,8 @@ pub enum CanvasPart {
     /// Compact runtime-generated Plot primitive identity.
     Plot(u32),
     Content,
+    /// Text whose complete paint clip is private to the display.
+    SensitiveText,
     Background,
     Fill,
     Label,

@@ -740,6 +740,11 @@ fn main() -> Result<()> {
     let (front_label, front_area) = label_region(&reordered, &front);
 
     set_view(&mut host, true)?;
+    // The projected em height selects a new band. Its first use must still
+    // show the label before the retained batch can be built.
+    let first = render(&mut renderer, &mut host, world)?;
+    assert_eq!(first.glyph_populates, 0);
+    assert!(label_region(&context.capture()?, &project).0 > 0.);
     let perspective_stats = render(&mut renderer, &mut host, world)?;
     let perspective = context.capture()?;
     std::fs::write(evidence.join("gui-layout-perspective.rgba"), &perspective)?;

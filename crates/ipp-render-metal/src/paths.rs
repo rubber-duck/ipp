@@ -1,8 +1,10 @@
+use ipp_render_scene::glyph_atlas::{ATLAS_PAGE_SIZE, GlyphDevice};
+use ipp_render_scene::glyph_images::GlyphPass;
+
 use std::rc::Rc;
 
 use crate::device::{Device, Object};
 
-pub(super) type Path = ipp_render_scene::path_cache::UploadedPath<Rc<Object>>;
 pub(super) type PathCache = ipp_render_scene::path_cache::PathCache<PathPages>;
 
 const PATH_PAGE_RECORDS: usize = 64 * 1024;
@@ -17,7 +19,16 @@ pub(super) struct PathPages {
 
 impl ipp_render_scene::path_cache::PathPages for PathPages {
     type Device = Device;
+    type GlyphPages = GlyphPages;
     type Buffer = Rc<Object>;
+
+    fn same_buffer(a: &Rc<Object>, b: &Rc<Object>) -> bool {
+        Rc::ptr_eq(a, b)
+    }
+
+    fn rasterize(device: &Device, passes: &[GlyphPass<'_, Self>]) -> Result<(), &'static str> {
+        device.rasterize_glyphs(passes)
+    }
 
     fn upload(&mut self, device: &Device, data: &[[f32; 4]]) -> Option<(Rc<Object>, u32)> {
         if data.len() > PATH_PAGE_RECORDS {
@@ -35,4 +46,24 @@ impl ipp_render_scene::path_cache::PathPages for PathPages {
         self.next_record += data.len();
         Some((page.clone(), start as u32))
     }
+}
+
+#[derive(Default)]
+pub(super) struct GlyphPages;
+
+impl GlyphDevice for GlyphPages {
+    type Context = Device;
+    type GlyphAtlasPage = Rc<Object>;
+    type Texture = Rc<Object>;
+    type Error = ();
+
+    fn create(&self, device: &Device) -> Result<Rc<Object>, ()> {
+        device.glyph_page(ATLAS_PAGE_SIZE).map(Rc::new).ok_or(())
+    }
+
+    fn glyph_atlas_texture(page: &Rc<Object>) -> &Rc<Object> {
+        page
+    }
+
+    fn error(_: &'static str) {}
 }

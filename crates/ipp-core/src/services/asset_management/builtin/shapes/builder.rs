@@ -8,7 +8,12 @@ pub(in crate::services::asset_management::builtin) fn mesh(
         normals: !positions_only,
         ..BuiltinMesh::default()
     };
-    if uri.starts_with("ipp://mesh/sphere?") {
+    if uri == "ipp://mesh/unit-triangle" {
+        mesh.vertex([0.; 3], Z, [0., 0.])?;
+        mesh.vertex(X, Z, [1., 0.])?;
+        mesh.vertex(Y, Z, [0., 1.])?;
+        mesh.triangle([0, 1, 2])?;
+    } else if uri.starts_with("ipp://mesh/sphere?") {
         let [radius] = dimensions(uri, "ipp://mesh/sphere?", ["radius"])?;
         solid(&mut mesh, radius, diameter(radius)?)?;
     } else if uri.starts_with("ipp://mesh/pill?") {

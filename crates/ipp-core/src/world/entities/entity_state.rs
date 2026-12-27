@@ -81,7 +81,6 @@ impl WorldMutationState {
         metadata.classes.sort();
         metadata.classes.dedup();
 
-        let changed = self.entities_state.entities[&id].metadata != metadata;
         self.remove_indexes(id);
         if let Some(symbol) = &metadata.symbolic_id {
             self.entities_state.symbols.insert(symbol.clone(), id);
@@ -99,15 +98,6 @@ impl WorldMutationState {
             .get_mut(&id)
             .expect("validated entity")
             .metadata = metadata;
-        if changed {
-            self.lifecycle_effects.push(
-                systems::lifecycle_publisher::LifecycleObservation::Entity {
-                    entity: id,
-                    kind: systems::lifecycle_publisher::EntityLifecycleKind::MetadataChanged,
-                },
-            );
-        }
-
         Ok(())
     }
 
@@ -173,18 +163,16 @@ impl WorldMutationState {
         );
         self.links.insert(id, persistent_id);
         self.operation_created.insert(id);
-        self.lifecycle_effects
-            .push(systems::lifecycle_publisher::LifecycleObservation::Entity {
-                entity: id,
-                kind: systems::lifecycle_publisher::EntityLifecycleKind::Created,
-            });
         self.record_entity_effect("entity.create", id);
         aliases.insert_created(alias, id);
         created.push((alias, id));
-        let observation_count = self.lifecycle_effects.len();
-        let metadata_result = self.set_metadata(id, metadata.clone());
-        self.lifecycle_effects.truncate(observation_count);
-        metadata_result
+        self.set_metadata(id, metadata.clone())
+    }
+
+    fn record_entity_effect(&mut self, event: &'static str, entity: EntityId) {
+        if crate::diagnostics::enabled(crate::diagnostics::Level::Debug) {
+            self.entities_state.entity_effects.push((event, entity));
+        }
     }
 
     pub(in crate::world) fn delete_entity(&mut self, id: EntityId) {
@@ -195,7 +183,7 @@ impl WorldMutationState {
             .copied()
             .collect();
         for component in components {
-            self.touch_component(id, component);
+            self.stage_value(id, component, None);
         }
         self.remove_indexes(id);
         self.entities_state.entities.remove(&id);

@@ -764,6 +764,31 @@ float path_coverage(const device float4 *records, float2 local, float mode, floa
     return coverage;
 }
 
+struct GlyphInstance {
+    packed_float4 clip;
+    packed_float4 bounds;
+    uint start;
+};
+
+struct GlyphRaster {
+    float4 position [[position]];
+    float2 local;
+    uint start [[flat]];
+};
+
+vertex GlyphRaster glyph_vertex(uint vertex_id [[vertex_id]], uint instance [[instance_id]],
+                                constant GlyphInstance *instances [[buffer(0)]]) {
+    GlyphInstance glyph = instances[instance];
+    float2 uv = float2(vertex_id & 1u, vertex_id >> 1u);
+    float4 clip = glyph.clip;
+    float4 bounds = glyph.bounds;
+    return { float4(mix(clip.xy, clip.zw, uv), 0.0, 1.0), mix(bounds.xy, bounds.zw, uv), glyph.start };
+}
+
+fragment float glyph_coverage(GlyphRaster glyph [[stage_in]], const device float4 *paths [[buffer(0)]]) {
+    return path_coverage(paths + glyph.start, glyph.local, 3.0, 0.0, dfdx(glyph.local), dfdy(glyph.local));
+}
+
 // The clip-space quad only bounds work. This writes depth and samples the
 // actual cylinder or sphere with the same stable equation as headless input.
 static bool canvas_mask_index(float2 position, float4 rect, uint height, thread uint &index) {
@@ -1015,7 +1040,12 @@ static CanvasFragment canvas_shade(CanvasRaster raster, constant Lighting &scene
             uint2 pixel = min(uint2(clamp(uv, 0.0, 1.0) * float2(extent)), extent - 1);
             if (owners.read(pixel).x != selected_layer) discard_fragment();
         }
-        color = image.sample(pixels, uv);
+        if (paint.options.y == 2.5) {
+            uv = paint.paint_origin_scale.xy + local * paint.paint_origin_scale.zw;
+            color = float4(image.sample(pixels, uv).r);
+        } else {
+            color = image.sample(pixels, uv);
+        }
         if (paint.options.y < 1.5) color.rgb *= color.a;
         color.rgb *= paint.tint.rgb;
         color *= paint.tint.a;

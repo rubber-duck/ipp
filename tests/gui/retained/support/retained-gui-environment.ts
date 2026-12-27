@@ -32,6 +32,23 @@ import {
   type WorkloadFrame,
 } from "../scenarios/retained-gui.js";
 
+export async function retainedPixels(
+  page: BrowserEnvironmentContext["page"],
+  module: string,
+  label: string,
+): Promise<RgbaFrame> {
+  const { width, height, pixels } = await invoke<{
+    width: number;
+    height: number;
+    pixels: string;
+  }>(page, module, "capturePixels", [label]);
+  return {
+    width,
+    height,
+    pixels: new Uint8Array(Buffer.from(pixels, "base64")),
+  };
+}
+
 /**
  * Where the runtime renders: a browser worker on WebGL, or the `gles_host`
  * testing example of `ipp-server` on native GLES, whose unchanged surface
@@ -152,16 +169,7 @@ export async function runRetainedGui(
             // Keep pixels for cross-build comparison and record the artifact path;
             // PNG data would exhaust the event log.
             await env.execute(`write ${label}.png`, [label], async () => {
-              const { width, height, pixels } = await invoke<{
-                width: number;
-                height: number;
-                pixels: string;
-              }>(env.page, module, "capturePixels", [label]);
-              const frame = {
-                width,
-                height,
-                pixels: new Uint8Array(Buffer.from(pixels, "base64")),
-              };
+              const frame = await retainedPixels(env.page, module, label);
               captured.set(label, frame);
               const path = resolve(env.evidence.directory, `${label}.png`);
               await writeFile(path, encodePng(frame));

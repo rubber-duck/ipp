@@ -12,16 +12,14 @@ pub use graph::{
     WorldSerializedReference, WorldSerializedReferenceValue, inspect_world_graph,
 };
 
-use crate::{
-    ComponentValue, EntityMetadata, EntityPersistentId, WorldCapacityHints, WorldMetadata,
-};
+use crate::{ComponentValue, EntityMetadata, EntityPersistentId, WorldMetadata};
 
 pub(crate) struct WorldCaptureReferences {
     pub worlds: std::collections::BTreeMap<crate::WorldRef, WorldGraphNodeId>,
     pub outputs: std::collections::BTreeMap<crate::OutputRef, WorldSerializedOutput>,
 }
 
-/// Host resource policy for a complete owned save/load candidate, independent of hints.
+/// Host resource policy for a complete owned save/load candidate.
 #[derive(Clone, Copy, Debug)]
 pub struct WorldPersistenceLimits {
     /// Complete encoded container and captured authored data budget.
@@ -64,8 +62,6 @@ pub struct WorldSerializedEntityLink {
 pub struct WorldSnapshot {
     /// World symbolic and persistent identity.
     pub metadata: WorldMetadata,
-    /// Configured reservations, independent of allocator spare capacity.
-    pub capacity_hints: WorldCapacityHints,
     /// Immutable selected factory identities in resolved construction order.
     pub selected_systems: Vec<String>,
     /// Highest allocated durable entity identity, including subsequently deleted entities.
@@ -76,13 +72,11 @@ pub struct WorldSnapshot {
     pub systems: std::collections::BTreeMap<String, crate::systems::SystemPersistentState>,
 }
 
-/// Optional request overrides. Omitted hints retain the complete saved configuration.
+/// Names to use when loading a saved graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldLoadOptions {
     /// Use a different Host-visible name when loading a copy of a published World.
     pub symbolic_id: Option<String>,
     /// Explicit names for nodes identified by inspection of this exact graph container.
     pub world_names: std::collections::BTreeMap<WorldGraphNodeId, String>,
-    /// Explicit reservation overrides, merged with saved system reservations.
-    pub capacity_hints: crate::WorldCapacityHintsPatch,
 }

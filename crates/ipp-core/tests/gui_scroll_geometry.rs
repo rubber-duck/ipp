@@ -889,6 +889,7 @@ fn scrolling_moves_every_leaf_kind_under_fixed_viewport_clips() {
         ),
         leaf(
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: font.uri.clone(),
                 variant: 0,

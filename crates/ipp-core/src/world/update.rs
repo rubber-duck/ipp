@@ -2,14 +2,23 @@
 //! of every selected System phase, published as one [`WorldUpdateReport`].
 
 use crate::world::WorldContext;
-use crate::world::context::SystemInstanceAccess;
 use crate::world::ingress::Ingress;
-use crate::world::systems::{self, SystemRuntimeAccess};
+use crate::world::systems;
 use crate::{BatchOutcome, ErrorReason};
 
 /// Stage 8 publication after mutation and evaluation complete.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldUpdateReport {
+    /// Ordered soft-body command receipts.
+    pub physics_edits: Vec<crate::systems::physics::PhysicsActionReceipt>,
+    /// Completed fixed-step callback observations.
+    pub physics_callbacks: Vec<crate::systems::physics::PhysicsCallbackSample>,
+    /// Thresholded contact forces in fixed step order.
+    pub physics_forces: Vec<crate::systems::physics::PhysicsContactForce>,
+    /// Remeshing events from the mutation boundary and fixed steps.
+    pub physics_topology: Vec<crate::systems::physics::PhysicsTopologyEvent>,
+    /// Rapier collision transitions in fixed step order.
+    pub physics_collisions: Vec<crate::systems::physics::PhysicsCollision>,
     /// Ordered playback transitions committed during this frame.
     pub playback_events: Vec<crate::systems::animation::AnimationPlaybackEvent>,
     /// Correlated outcomes for ordered controller mutations.
@@ -121,33 +130,6 @@ impl WorldContext<'_> {
                             .push(systems::SystemCommandOutcome {
                                 session,
                                 request_id,
-                                applied: usize::from(result.is_ok()),
-                                result,
-                            });
-                    }
-                }
-                Ingress::SystemBatch {
-                    system,
-                    session,
-                    request_id,
-                    commands,
-                } => {
-                    let mut applied = 0;
-                    let mut result = Ok(());
-                    for command in commands {
-                        result = self.apply_system_command(system, session, command.as_ref());
-                        if result.is_err() {
-                            break;
-                        }
-                        applied += 1;
-                    }
-                    if request_id != 0 {
-                        report
-                            .system_command_outcomes
-                            .push(systems::SystemCommandOutcome {
-                                session,
-                                request_id,
-                                applied,
                                 result,
                             });
                     }
@@ -174,10 +156,7 @@ impl WorldContext<'_> {
         self.data.begin_evaluation();
         if self.world.fault.is_none() {
             self.dispatch_phase(dt, SystemFramePhase::Prepare, &mut report)?;
-            self.world.accepting_removals = true;
             self.dispatch_phase(dt, SystemFramePhase::Evaluate, &mut report)?;
-            self.world.accepting_removals = false;
-            self.drain_deferred_removals();
         } else {
             report.time = self.world.time;
         }
@@ -201,27 +180,10 @@ impl WorldContext<'_> {
         report: &mut WorldUpdateReport,
     ) -> Result<(), ErrorReason> {
         for index in 0..self.instances.before.len() {
-            let (systems_before_current, tail) = self.instances.before.split_at_mut(index);
-            let (current_system, systems_after_current) =
-                tail.split_first_mut().expect("schedule index");
+            let (current_system, world) = self.system_at(index);
             let mut context = systems::SystemUpdateContext {
-                world: SystemRuntimeAccess {
-                    world: self.world,
-                    instances: SystemInstanceAccess {
-                        before: systems_before_current,
-                        current: Some(current_system.id),
-                        after: systems_after_current,
-                    },
-                    asset_acquisition: self.asset_acquisition,
-                    io: self.io,
-                    data: self.data,
-                    web_content: self.web_content,
-                    topology: self.topology,
-                    frame_context: self.frame_context,
-                    reference_worlds: self.reference_worlds.as_ref(),
-                },
+                world,
                 dt: &dt,
-                dependent: index,
             };
             #[cfg(feature = "instrumentation")]
             let _measurement = crate::profiling::Stage::system(

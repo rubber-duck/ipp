@@ -52,7 +52,35 @@ pub fn run<D: RenderDevice>(
                 asset: id,
                 variant: 0,
             },
-            bytes: std::fs::read(fixtures.join(name))?,
+            bytes: {
+                let bytes = std::fs::read(fixtures.join(name))?;
+                // Keep the independent image oracle, with source ordinals above u8.
+                if kind == SKELETON_TYPE {
+                    let mut expanded = bytes[..12].to_vec();
+                    expanded[8..12].copy_from_slice(&300u32.to_le_bytes());
+                    for _ in 0..299 {
+                        expanded.extend_from_slice(&bytes[12..56]);
+                    }
+                    expanded.extend_from_slice(&bytes[56..100]);
+                    expanded[12 + 299 * 44..16 + 299 * 44].copy_from_slice(&298u32.to_le_bytes());
+                    expanded
+                } else if kind == POSE_TYPE {
+                    let mut expanded = bytes[..12].to_vec();
+                    expanded[8..12].copy_from_slice(&300u32.to_le_bytes());
+                    for _ in 0..299 {
+                        expanded.extend_from_slice(&bytes[12..52]);
+                    }
+                    expanded.extend_from_slice(&bytes[52..92]);
+                    expanded
+                } else if kind == SKIN_TYPE {
+                    let mut mapped = bytes;
+                    mapped[12..16].copy_from_slice(&299u32.to_le_bytes());
+                    mapped[80..84].copy_from_slice(&298u32.to_le_bytes());
+                    mapped
+                } else {
+                    bytes
+                }
+            },
         })?;
     }
     let mut ops = vec![

@@ -68,6 +68,6 @@ The [ordinary control scene](gui_control_publications.rs) joins real `GuiCanvasP
 
 ## Evidence and scope
 
-Scenarios cover ready/pending resources, transforms, textures, lighting, private geometry visualization and recovery with independent image assertions. [Deferred removals](deferred_removal.rs) verify that later Systems can still read queued targets, invalidation sees old storage, the next presentation contains no stale mesh, and a peer World keeps drawing shared resources.
+Scenarios cover ready/pending resources, transforms, textures, lighting, private geometry visualization and recovery with independent image assertions. [Ordered removals](removal.rs) verify that the next presentation contains no stale mesh and a peer World keeps drawing shared resources.
 
 Artifacts include PPM captures, sample/operation records and graphics environment identity in the chosen directory. The runner owns and releases its context and Worlds. Resource reconstruction within the native context and actual browser context-loss/restoration are distinct evidence; neither a failed run nor software GL timing establishes hardware performance.

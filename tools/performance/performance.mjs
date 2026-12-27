@@ -16,7 +16,7 @@ const source = new Map([
   ["native-import", "tests/performance/native-import.ts"],
   ["mixed-import", "tests/performance/mixed-import.ts"],
   ["stress", "tests/performance/stress.ts"],
-  ["robot", "tests/profiling/platformer-profile.test.ts"],
+  ["lighting", "tests/profiling/lighting-profile.test.ts"],
   ["cockpit-surfaces", "tests/performance/cockpit-surfaces.ts"],
   ["metal-camera", "tests/performance/metal-camera.ts"],
   ["webgpu-camera", "tests/performance/metal-camera.ts"],

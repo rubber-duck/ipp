@@ -4,8 +4,6 @@ import type {
   LifecycleMemberId,
   LifecycleMembershipCut,
   LifecycleTarget,
-  LifecycleTargetEvent,
-  LifecycleTargetSelection,
   LifecycleTargetWatch,
   LifecycleWatchClosure,
   LifecycleWatchRemoveError as LifecycleWatchRemoveFailure,
@@ -40,7 +38,6 @@ interface Group {
 interface Active {
   group: Group;
   baseline: LifecycleBaseline;
-  kinds: number;
   sequence: bigint;
   /** Tick of the member's last value record; value members only. */
   valueTick?: bigint;
@@ -161,15 +158,19 @@ export class LifecycleWatches {
 
   async watch(
     world: WorldReference,
-    targets: readonly LifecycleTargetSelection[],
+    targets: readonly LifecycleTarget[],
     listener: (event: LifecycleWatchEvent) => void,
     pageSize: number,
   ): Promise<LifecycleTargetWatch> {
     if (this.stopped) throw this.stopped;
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || targets.length === 0)
       throw new RangeError("Invalid lifecycle membership page");
-    const selections = targets.map((selection) =>
-      immutable({ ...selection, target: { ...selection.target } }),
+    const selections = targets.map((target) =>
+      immutable(
+        target.fields
+          ? { ...target, fields: [...target.fields] }
+          : { ...target },
+      ),
     );
     let finish!: (closure: LifecycleWatchClosure) => void;
     const closed = new Promise<LifecycleWatchClosure>((resolve) => {
@@ -436,8 +437,8 @@ export class LifecycleWatches {
           previous = generation;
           if (request.kind === "add") {
             if (
-              !sameTarget(baseline.target, request.targets[index]!.target) ||
-              baseline.lifetime.kind !== lifetimeKind(baseline.target) ||
+              !sameTarget(baseline.target, request.targets[index]!) ||
+              baseline.lifetime.kind !== "component" ||
               this.active.has(generation)
             )
               throw new Error("Invalid lifecycle acquisition baseline");
@@ -472,7 +473,6 @@ export class LifecycleWatches {
               this.active.set(baseline.member.generation, {
                 group,
                 baseline,
-                kinds: request.targets[index]!.kinds,
                 sequence: cut.sequence,
               });
             }
@@ -498,7 +498,7 @@ export class LifecycleWatches {
       const target = entry?.baseline.target;
       if (
         !entry ||
-        target?.kind !== "value" ||
+        !target?.fields?.length ||
         record.member.output !== this.output ||
         (entry.valueTick !== undefined && record.tick <= entry.valueTick) ||
         (record.values !== null && !sameOffsets(record.values, target.fields))
@@ -513,8 +513,10 @@ export class LifecycleWatches {
       !entry ||
       record.member.output !== this.output ||
       record.sequence <= entry.sequence ||
-      !sameTarget(record.observation, entry.baseline.target) ||
-      !(entry.kinds & changeBit(record))
+      entry.baseline.target.kind !== "component" ||
+      entry.baseline.target.entity !== record.observation.entity ||
+      (record.observation.kind === "component" &&
+        entry.baseline.target.component !== record.observation.component)
     )
       throw new Error("Unexpected lifecycle target observation");
     entry.sequence = record.sequence;
@@ -555,20 +557,17 @@ function sameWorld(left: WorldReference, right: WorldReference): boolean {
 }
 
 function sameTarget(left: LifecycleTarget, right: LifecycleTarget): boolean {
-  if (left.kind !== right.kind || left.entity !== right.entity) return false;
-  if (left.kind === "entity") return true;
-  if (left.component !== (right as typeof left).component) return false;
-  if (left.kind === "component") return true;
-  const fields = (right as typeof left).fields;
+  const fields = right.fields;
   return (
-    left.fields.length === fields.length &&
-    left.fields.every((offset, index) => offset === fields[index])
+    left.kind === right.kind &&
+    left.entity === right.entity &&
+    left.component === right.component &&
+    (left.fields === fields ||
+      (!!left.fields &&
+        !!fields &&
+        left.fields.length === fields.length &&
+        left.fields.every((offset, index) => offset === fields[index])))
   );
-}
-
-/** Value members report the lifetime of their component. */
-function lifetimeKind(target: LifecycleTarget): "entity" | "component" {
-  return target.kind === "entity" ? "entity" : "component";
 }
 
 /** Whether a value record reports exactly the target's fields, in order. */
@@ -580,13 +579,6 @@ function sameOffsets(
     values.length === fields.length &&
     values.every((value, index) => value.offset === fields[index])
   );
-}
-
-function changeBit(event: LifecycleTargetEvent): number {
-  const change = event.observation;
-  return change.kind === "entity"
-    ? { created: 1, metadataChanged: 2, deleted: 4 }[change.change]
-    : { inserted: 8, updated: 16, replaced: 32, removed: 64 }[change.change];
 }
 
 function asError(value: unknown): Error {

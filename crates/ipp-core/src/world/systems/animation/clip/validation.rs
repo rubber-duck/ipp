@@ -83,10 +83,7 @@ impl ClipValidation {
             }
             AnimationTrackTarget::Joints(joints) => {
                 if joints.is_empty()
-                    || joints.len() > crate::MAX_JOINTS
-                    || joints
-                        .iter()
-                        .any(|&joint| joint as usize >= crate::MAX_JOINTS)
+                    || u32::try_from(joints.len()).is_err()
                     || joints.windows(2).any(|pair| pair[0] >= pair[1])
                     || !matches!(first.value, AnimationValue::Pose(_))
                 {

@@ -22,7 +22,7 @@ const sourceFailure: GallerySceneDefinition = {
 };
 const retryCleanup: GallerySceneDefinition = {
   ...geometryScene,
-  id: "platformer",
+  id: "charts",
   shortLabel: "Cleanup retry",
   async mount(context, options) {
     const mount = await geometryScene.mount(context, options);

@@ -49,12 +49,9 @@ export class TerminalSession {
     this.lifetime = await client.watchLifecycle(
       [
         {
-          target: {
-            kind: "component",
-            entity: target,
-            component: descriptor.id,
-          },
-          kinds: 32 | 64,
+          kind: "component",
+          entity: target,
+          component: descriptor.id,
         },
       ],
       () => {
@@ -111,13 +108,10 @@ export class TerminalSession {
     this.layout = await client.watchLifecycle(
       [
         {
-          target: {
-            kind: "value",
-            entity: target,
-            component: layout.id,
-            fields: [width, height].sort((a, b) => a - b),
-          },
-          kinds: 128,
+          kind: "value",
+          entity: target,
+          component: layout.id,
+          fields: [width, height].sort((a, b) => a - b),
         },
       ],
       (event) => {

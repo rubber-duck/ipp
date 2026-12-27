@@ -1,24 +1,24 @@
 //! Prepare ordered mesh instances from one completed Camera domain.
 
 use ipp_core::{
-    HostRuntime, OutputRef, PublishedSceneTraversal, WorldAttachmentMode, WorldPublicationId,
+    HostRuntime, OutputRef, PublishedSceneTraversal, WorldPublicationId,
     math::multiply,
-    services::asset_management::{AssetKey, MAX_JOINTS},
     systems::{
         camera::CameraPublication,
-        geometry::{GeometryBounds, GeometryPublication, GeometrySystem, frustum_planes},
+        geometry::frustum_planes,
         plot::{PlotPublication, PlotSystem},
-        render::{
-            PublishedRenderItem, RenderPublication, RenderSystem, plot_presentation::RenderEntity,
-        },
+        render::{RenderPublication, RenderSystem, plot_presentation::RenderEntity},
     },
 };
+pub(super) use ipp_render_scene::camera::SurfaceVisit;
+use ipp_render_scene::camera::{self, Plots, plot_material};
 use ipp_render_scene::lighting::{
     LightCatalog, LightSelections, Lighting, MAX_DOMAIN_LIGHTS, light_receiver,
 };
+use ipp_render_scene::transparency::{Blended, Transparency};
 
 use crate::{
-    assets::{MeshBuffers, WebGpuMesh, WebGpuTexture},
+    assets::{MeshBuffers, TextureViews, WebGpuTexture},
     service::RenderError,
 };
 
@@ -65,6 +65,8 @@ impl CameraUniform {
 }
 
 pub(super) struct Batch<'a> {
+    /// Number of ordered Surfaces submitted before this batch.
+    pub after_surfaces: usize,
     pub custom: Option<crate::custom_mesh::CustomDraw<'a>>,
     pub mesh: MeshBuffers,
     pub pose: MeshBuffers,
@@ -79,9 +81,9 @@ pub(super) struct Batch<'a> {
 impl Batch<'_> {
     fn matches(&self, streams: &Streams<'_>, camera: &CameraUniform) -> bool {
         self.mesh.vertices == streams.mesh.vertices
-            && self.pose.vertices == streams.pose.vertices
+            && self.pose.vertices == streams.pose.unwrap_or(streams.mesh).vertices
             && std::ptr::eq(self.palette, streams.palette)
-            && self.texture == streams.texture
+            && self.texture == streams.texture.map(|v| &v.0)
             && self.camera == *camera
             && match (&self.custom, &streams.custom) {
                 (Some(a), Some(b)) => a.matches(b),
@@ -91,91 +93,18 @@ impl Batch<'_> {
     }
 }
 
-struct Streams<'a> {
-    custom: Option<crate::custom_mesh::CustomDraw<'a>>,
-    asset: &'a WebGpuMesh,
-    mesh: &'a MeshBuffers,
-    pose: &'a MeshBuffers,
-    palette: &'a [[f32; 16]],
-    texture: Option<&'a wgpu::BindGroup>,
-    weight: f32,
-}
-
-impl<'a> Streams<'a> {
-    fn resolve(
-        host: &'a HostRuntime,
-        publication: WorldPublicationId,
-        published: &'a PublishedRenderItem,
-    ) -> Option<Self> {
-        let draw = &published.item;
-        if draw.particle.is_some_and(|particle| particle.sprite) {
-            return None;
-        }
-
-        let asset = resource::<WebGpuMesh>(host, publication, draw.mesh.asset)?;
-        let mesh = asset.buffers.as_ref()?;
-        let custom = match &published.custom {
-            Some(custom) => Some(crate::custom_mesh::CustomDraw::resolve(
-                host,
-                publication,
-                custom,
-                asset.metadata.attributes(),
-            )?),
-            None => None,
-        };
-        let (pose, weight) = match draw.pose {
-            Some((key, weight)) => {
-                let pose = resource::<WebGpuMesh>(host, publication, key.asset)?;
-                if pose.metadata.vertex_count() != asset.metadata.vertex_count() {
-                    return None;
-                }
-                (pose.buffers.as_ref()?, weight)
-            }
-            None => (mesh, 0.0),
-        };
-
-        let palette = if draw.skinned {
-            let last = usize::from(asset.metadata.max_joint_index()?);
-            published
-                .palette
-                .as_deref()
-                .filter(|p| last < p.len() && p.len() <= MAX_JOINTS)?
-        } else {
-            &[]
-        };
-
-        let texture = match draw.texture {
-            Some(key) => Some(
-                &resource::<WebGpuTexture>(host, publication, key.asset)?
-                    .texture
-                    .as_ref()?
-                    .0,
-            ),
-            None => None,
-        };
-        Some(Self {
-            custom,
-            asset,
-            mesh,
-            pose,
-            palette,
-            texture,
-            weight,
-        })
-    }
-}
-
-pub(super) struct SurfaceVisit<'a> {
-    pub edge: &'a ipp_core::PublishedWorldAttachment,
-    pub output: OutputRef,
-    pub publication: WorldPublicationId,
-    pub model: [f32; 16],
-}
+type Streams<'a> = ipp_render_scene::assets::MeshInputs<
+    'a,
+    MeshBuffers,
+    TextureViews,
+    crate::custom_mesh::CustomDraw<'a>,
+>;
 
 pub(super) struct CameraScene<'a> {
     pub batches: Vec<Batch<'a>>,
     pub failed: u32,
     pub surfaces: Vec<SurfaceVisit<'a>>,
+    pub surface_order: Vec<usize>,
     pub projection: [f32; 16],
     pub lighting: Lighting,
     pub camera_pose: [f32; 16],
@@ -183,11 +112,7 @@ pub(super) struct CameraScene<'a> {
     pub shadow_views: Vec<(u32, [f32; 16])>,
     pub casters: Vec<Batch<'a>>,
     pub caster_instances: Vec<Instance>,
-    pub plots: Vec<(
-        &'a ipp_core::WorldPublication,
-        [f32; 16],
-        &'a PlotPublication,
-    )>,
+    pub plots: Vec<Plots<'a>>,
 }
 
 #[derive(Default)]
@@ -200,6 +125,12 @@ pub(super) struct Scene {
 }
 
 impl Scene {
+    pub fn begin_frame(&mut self, host: &HostRuntime, frame: u64) {
+        self.frame = frame;
+        self.lights.begin_frame(host, frame);
+        self.generated.retain(frame);
+    }
+
     pub fn prepare<'a>(
         &mut self,
         host: &'a HostRuntime,
@@ -217,19 +148,19 @@ impl Scene {
         let shadow_views = lights.shadow_views().collect::<Vec<_>>();
         let mut casters = Vec::new();
         let mut caster_instances = Vec::new();
-        self.frame = self.frame.saturating_add(1);
-        self.lights.begin_frame(host, self.frame);
         let projection = camera
             .prepare_for_extent(extent)
             .map_err(|_| RenderError::Draw("Invalid Camera projection"))?
             .view_projection;
-        self.generated.retain(self.frame);
         let camera_pose = camera
             .pose
             .render_matrix()
             .map_err(|_| RenderError::Draw("Invalid camera pose"))?;
         let mut plots = Vec::new();
         let mut sprites = Vec::new();
+        let mut transparency = Transparency::new(projection);
+        let mut blended_meshes = Vec::new();
+        let mut blended_plots = Vec::new();
         let frustum = frustum_planes(projection);
         let lighting = lights.root();
         let state = host
@@ -253,19 +184,14 @@ impl Scene {
                 .placement
                 .render_matrix()
                 .map_err(|_| RenderError::Draw("Invalid spatial placement"))?;
-            for edge in &source.attachments {
-                if edge.mode != WorldAttachmentMode::Spatial
-                    && edge.placement_output.is_none_or(|owner| owner == output)
-                    && let Some((child, publication)) =
-                        edge.output.zip(host.attached_publication(edge))
-                {
-                    surfaces.push(SurfaceVisit {
-                        edge,
-                        output: child,
-                        publication: publication.id,
-                        model: multiply(placement, edge.placement.map(|v| v as f32)),
-                    });
-                }
+            for surface in camera::surfaces(host, source, output, placement) {
+                transparency.push(
+                    surface.model,
+                    surface.entity,
+                    None,
+                    Blended::Surface(surfaces.len()),
+                );
+                surfaces.push(surface);
             }
             if let Some(plot) = source
                 .chunk(PlotSystem::ID)
@@ -293,6 +219,7 @@ impl Scene {
                 generated_batch(
                     &mut batches,
                     &mut self.instances,
+                    0,
                     &mesh.buffers,
                     multiply(placement, item.model),
                     [r, g, b, 1.],
@@ -301,62 +228,8 @@ impl Scene {
                 );
             }
 
-            let geometry = source
-                .chunk(GeometrySystem::ID)
-                .and_then(|c| c.data::<GeometryPublication>());
-            let planes = frustum.map(|plane| visit.placement.local_plane(&plane));
-
-            for published in &scene.items {
+            for (published, entity, culled) in camera::items(&visit, scene, frustum) {
                 let draw = &published.item;
-                if !shadow_views.is_empty()
-                    && (published
-                        .custom
-                        .as_ref()
-                        .is_some_and(|c| c.casts_shadows && c.alpha_mode != 2)
-                        || draw.pbr.is_some_and(|p| p.cast_shadows))
-                    && let Some(streams) = Streams::resolve(host, source.id, published)
-                {
-                    if streams
-                        .custom
-                        .as_ref()
-                        .is_some_and(|c| c.program.shadow.is_none())
-                    {
-                        return Err(RenderError::Draw("Missing custom material shadow pass"));
-                    }
-                    casters.push(Batch {
-                        mesh: streams.mesh.clone(),
-                        pose: streams.pose.clone(),
-                        custom: streams.custom,
-                        blend: 0,
-                        palette: streams.palette,
-                        texture: None,
-                        camera: CameraUniform::new(projection, &lighting),
-                        first: caster_instances.len(),
-                        count: 1,
-                    });
-                    caster_instances.push(Instance {
-                        model: multiply(placement, draw.model),
-                        tint: [1.; 4],
-                        options: [streams.weight, f32::from(draw.skinned), 0., 0.],
-                        surface: [0.; 4],
-                    });
-                }
-                if draw.particle.is_none()
-                    && published
-                        .custom
-                        .as_ref()
-                        .is_none_or(|c| c.conservative_bounds)
-                    && let Some(geometry) = geometry
-                    && let Ok(i) = geometry
-                        .entities
-                        .binary_search_by_key(&draw.entity, |item| item.entity)
-                    && geometry.entities[i]
-                        .culling
-                        .as_ref()
-                        .is_some_and(|shape| !shape.intersects_frustum(&planes))
-                {
-                    continue;
-                }
                 if let Some(particle) = draw.particle.filter(|p| p.sprite) {
                     let Some(model) = ipp_render_scene::particles::billboard(
                         draw,
@@ -368,8 +241,7 @@ impl Scene {
                         continue;
                     };
                     let texture = if let Some(key) = draw.texture {
-                        let Some(texture) = resource::<WebGpuTexture>(host, source.id, key.asset)
-                            .and_then(|t| t.texture.as_ref())
+                        let Some(texture) = WebGpuTexture::allocation(host, source.id, key.asset)
                         else {
                             failed += 1;
                             continue;
@@ -378,20 +250,13 @@ impl Scene {
                     } else {
                         None
                     };
-                    let depth = if particle.additive {
-                        f32::INFINITY
-                    } else {
-                        multiply(projection, model)[14]
-                    };
-                    let entity = RenderEntity {
-                        world: source.world,
-                        entity: draw.entity,
-                        incarnation: published.incarnation,
-                    };
-                    sprites.push((
-                        depth,
+                    transparency.push(
+                        model,
                         entity,
-                        particle.id,
+                        Some(particle),
+                        Blended::Sprite(sprites.len()),
+                    );
+                    sprites.push((
                         texture,
                         usize::from(particle.additive) + 1,
                         Instance {
@@ -408,47 +273,65 @@ impl Scene {
                     ));
                     continue;
                 }
-                let Some(streams) = Streams::resolve(host, source.id, published) else {
-                    failed = failed.saturating_add(1);
+                let may_cast = !shadow_views.is_empty()
+                    && (published
+                        .custom
+                        .as_ref()
+                        .is_some_and(|c| c.casts_shadows && c.alpha_mode != 2)
+                        || draw.pbr.is_some_and(|p| p.cast_shadows));
+                if culled && !may_cast {
+                    continue;
+                }
+                let Some(streams) = Streams::resolve(
+                    host,
+                    source.id,
+                    published,
+                    crate::custom_mesh::CustomDraw::resolve,
+                ) else {
+                    failed = failed.saturating_add(u32::from(!culled));
                     continue;
                 };
-
                 let model = multiply(placement, draw.model);
-                let camera = if draw.pbr.is_some() && lights.over_capacity() {
-                    let entity = RenderEntity {
-                        world: source.world,
-                        entity: draw.entity,
-                        incarnation: published.incarnation,
-                    };
-                    let (center, radius) =
-                        light_receiver(model, Some(streams.asset.metadata.bounds()));
-                    CameraUniform::new(
-                        projection,
-                        &lights.select(output, entity, center, radius, &mut self.lights),
+                // Only the selected candidate can contribute to the shadow atlas.
+                if may_cast
+                    && streams.custom.as_ref().map_or_else(
+                        || draw.pbr.is_some_and(|p| p.cast_shadows),
+                        |c| c.casts_shadows,
                     )
-                } else {
-                    CameraUniform::new(projection, &lighting)
-                };
-                if let Some(batch) = batches
-                    .last_mut()
-                    .filter(|batch| batch.matches(&streams, &camera))
                 {
-                    batch.count += 1;
-                } else {
-                    batches.push(Batch {
-                        blend: usize::from(streams.custom.as_ref().is_some_and(|m| m.blended)),
-                        custom: streams.custom,
+                    casters.push(Batch {
+                        after_surfaces: 0,
                         mesh: streams.mesh.clone(),
-                        pose: streams.pose.clone(),
+                        pose: streams.pose.unwrap_or(streams.mesh).clone(),
+                        custom: streams.custom.clone(),
+                        blend: 0,
                         palette: streams.palette,
-                        texture: streams.texture,
-                        camera,
-                        first: self.instances.len(),
+                        texture: None,
+                        camera: CameraUniform::new(projection, &lighting),
+                        first: caster_instances.len(),
                         count: 1,
                     });
+                    caster_instances.push(Instance {
+                        model,
+                        tint: [1.; 4],
+                        options: [streams.weight, f32::from(draw.skinned), 0., 0.],
+                        surface: [0.; 4],
+                    });
+                }
+                if culled {
+                    continue;
                 }
 
-                self.instances.push(Instance {
+                let selected = if lights.over_capacity()
+                    && (draw.pbr.is_some()
+                        || published.custom.as_ref().is_some_and(|c| c.receives_light))
+                {
+                    let (center, radius) = light_receiver(model, Some(streams.metadata.bounds()));
+                    Some(lights.select(output, entity, center, radius, &mut self.lights))
+                } else {
+                    None
+                };
+                let instance = Instance {
                     model,
                     tint: [draw.material.r, draw.material.g, draw.material.b, 1.0],
                     options: [
@@ -465,7 +348,25 @@ impl Scene {
                             f32::from(draw.normals),
                         ]
                     }),
-                });
+                };
+                if streams.custom.as_ref().is_some_and(|m| m.blended) {
+                    transparency.push(
+                        model,
+                        entity,
+                        draw.particle,
+                        Blended::Mesh(blended_meshes.len()),
+                    );
+                    blended_meshes.push(Some((streams, instance, selected.map(Box::new))));
+                } else {
+                    append_mesh(
+                        &mut batches,
+                        &mut self.instances,
+                        0,
+                        streams,
+                        instance,
+                        CameraUniform::new(projection, selected.as_ref().unwrap_or(&lighting)),
+                    );
+                }
             }
         }
 
@@ -473,71 +374,114 @@ impl Scene {
             for chart in &plot.charts {
                 for item in &chart.meshes {
                     let mesh = &item.geometry.meshes[item.mesh_index];
-                    let custom = mesh
-                        .material
-                        .as_ref()
-                        .zip(item.render.custom.as_ref())
-                        .and_then(|(streams, material)| {
-                            let attributes = u32::from(!streams.colors.is_empty())
-                                | (u32::from(!streams.uvs.is_empty()) << 1)
-                                | (u32::from(!streams.normals.is_empty()) << 2);
-                            crate::custom_mesh::CustomDraw::resolve(
-                                host, source.id, material, attributes,
-                            )
-                        });
-                    let Some(generated) = self.generated.plot(gpu, item, custom.is_some()) else {
+                    let custom = plot_material(item, |material, attributes| {
+                        crate::custom_mesh::CustomDraw::resolve(
+                            host, source.id, material, attributes,
+                        )
+                    });
+                    let model = multiply(placement, item.render.item.model);
+                    let blended = custom.as_ref().map_or(mesh.color[3] < 1., |c| c.blended);
+                    let Some(generated) = self.generated.plot(
+                        gpu,
+                        item,
+                        custom.is_some(),
+                        blended.then(|| multiply(projection, model)),
+                    ) else {
                         failed += 1;
                         continue;
                     };
-                    generated_batch(
-                        &mut batches,
-                        &mut self.instances,
-                        &generated.buffers,
-                        multiply(placement, item.render.item.model),
-                        mesh.color,
-                        CameraUniform::new(projection, &lighting),
-                        custom,
-                    );
+
+                    if blended {
+                        let entity = RenderEntity {
+                            world: source.world,
+                            entity: chart.target.entity,
+                            incarnation: chart.target.incarnation,
+                        };
+                        transparency.push(model, entity, None, Blended::Plot(blended_plots.len()));
+                        blended_plots.push(Some((
+                            generated.buffers.clone(),
+                            model,
+                            mesh.color,
+                            custom,
+                        )));
+                    } else {
+                        generated_batch(
+                            &mut batches,
+                            &mut self.instances,
+                            0,
+                            &generated.buffers,
+                            model,
+                            mesh.color,
+                            CameraUniform::new(projection, &lighting),
+                            custom,
+                        );
+                    }
                 }
             }
         }
-        sprites.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
-        });
-        for (_, _, _, texture, blend, instance) in sprites {
-            if let Some(batch) = batches.last_mut().filter(|b| {
-                b.mesh.vertices == gpu.quad.vertices && b.texture == texture && b.blend == blend
-            }) {
-                batch.count += 1;
-            } else {
-                batches.push(Batch {
-                    custom: None,
-                    mesh: gpu.quad.clone(),
-                    pose: gpu.quad.clone(),
-                    blend,
-                    palette: &[],
-                    texture,
-                    camera: CameraUniform::new(projection, &lighting),
-                    first: self.instances.len(),
-                    count: 1,
-                });
+
+        let mut surface_order = Vec::with_capacity(surfaces.len());
+        let camera = CameraUniform::new(projection, &lighting);
+        for draw in transparency.ordered() {
+            let after_surfaces = surface_order.len();
+            match draw {
+                Blended::Surface(index) => surface_order.push(index),
+                Blended::Mesh(index) => {
+                    let (streams, instance, selected) = blended_meshes[index].take().unwrap();
+                    append_mesh(
+                        &mut batches,
+                        &mut self.instances,
+                        after_surfaces,
+                        streams,
+                        instance,
+                        CameraUniform::new(projection, selected.as_deref().unwrap_or(&lighting)),
+                    );
+                }
+                Blended::Plot(index) => {
+                    let (buffers, model, color, custom) = blended_plots[index].take().unwrap();
+                    generated_batch(
+                        &mut batches,
+                        &mut self.instances,
+                        after_surfaces,
+                        &buffers,
+                        model,
+                        color,
+                        camera,
+                        custom,
+                    );
+                }
+                Blended::Sprite(index) => {
+                    let (texture, blend, instance) = sprites[index];
+                    if let Some(batch) = batches.last_mut().filter(|b| {
+                        b.after_surfaces == after_surfaces
+                            && b.mesh.vertices == gpu.quad.vertices
+                            && b.texture == texture
+                            && b.blend == blend
+                    }) {
+                        batch.count += 1;
+                    } else {
+                        batches.push(Batch {
+                            after_surfaces,
+                            custom: None,
+                            mesh: gpu.quad.clone(),
+                            pose: gpu.quad.clone(),
+                            blend,
+                            palette: &[],
+                            texture,
+                            camera,
+                            first: self.instances.len(),
+                            count: 1,
+                        });
+                    }
+                    self.instances.push(instance);
+                }
             }
-            self.instances.push(instance);
         }
-        let depth = |surface: &SurfaceVisit<'_>| {
-            let m = surface.model;
-            projection[2] * m[12] + projection[6] * m[13] + projection[10] * m[14] + projection[14]
-        };
-        surfaces.sort_by(|a, b| {
-            depth(b)
-                .total_cmp(&depth(a))
-                .then_with(|| a.edge.anchor.cmp(&b.edge.anchor))
-        });
         Ok(CameraScene {
             batches,
             failed,
             surfaces,
+            surface_order,
             projection,
             lighting,
             camera_pose,
@@ -550,20 +494,43 @@ impl Scene {
     }
 }
 
-pub(super) fn resource<T: 'static>(
-    host: &HostRuntime,
-    publication: WorldPublicationId,
-    key: u64,
-) -> Option<&T> {
-    host.publication_resource(publication, AssetKey::from_u64(key))?
-        .data()?
-        .as_any()
-        .downcast_ref()
+pub(super) use ipp_render_scene::assets::resource;
+
+fn append_mesh<'a>(
+    batches: &mut Vec<Batch<'a>>,
+    instances: &mut Vec<Instance>,
+    after_surfaces: usize,
+    streams: Streams<'a>,
+    instance: Instance,
+    camera: CameraUniform,
+) {
+    if let Some(batch) = batches
+        .last_mut()
+        .filter(|b| b.after_surfaces == after_surfaces && b.matches(&streams, &camera))
+    {
+        batch.count += 1;
+    } else {
+        batches.push(Batch {
+            after_surfaces,
+            blend: usize::from(streams.custom.as_ref().is_some_and(|m| m.blended)),
+            custom: streams.custom,
+            mesh: streams.mesh.clone(),
+            pose: streams.pose.unwrap_or(streams.mesh).clone(),
+            palette: streams.palette,
+            texture: streams.texture.map(|v| &v.0),
+            camera,
+            first: instances.len(),
+            count: 1,
+        });
+    }
+    instances.push(instance);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generated_batch<'a>(
     batches: &mut Vec<Batch<'a>>,
     instances: &mut Vec<Instance>,
+    after_surfaces: usize,
     mesh: &MeshBuffers,
     model: [f32; 16],
     tint: [f32; 4],
@@ -572,6 +539,7 @@ fn generated_batch<'a>(
 ) {
     let blend = usize::from(custom.as_ref().map_or(tint[3] < 1., |m| m.blended));
     batches.push(Batch {
+        after_surfaces,
         blend,
         custom,
         mesh: mesh.clone(),

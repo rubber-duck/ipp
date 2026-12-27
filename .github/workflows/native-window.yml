@@ -12,6 +12,8 @@ on:
       - "tools/shared-host/**"
       - "tools/pipeline/**"
       - "tests/rendering/native-cef.test.mjs"
+      - "tests/data/plots-runtime.test.ts"
+      - "tests/data/scenarios/plot-glass*.ts*"
       - "tests/rendering/metal-camera.native.test.ts"
       - "tests/rendering/webgpu-camera.native.test.ts"
       - "tests/rendering/metal-cef.native.test.ts"
@@ -65,7 +67,7 @@ jobs:
           done
           echo "IPP_EGL_LIBRARY_DIR=$ipp_angle/lib" >> "$GITHUB_ENV"
       - name: Exercise native window and offscreen clients
-        run: python tools/ipp.py regression --only test:native-window:macos --only test:shared-host:native --only test:native-cef:macos --only test:webgpu-camera:native --only test:metal-camera:native --only test:metal-cef:macos
+        run: python tools/ipp.py regression --only test:native-window:macos --only test:shared-host:native --only test:native-cef:macos --only test:webgpu-camera:native --only test:metal-camera:native --only test:plots:ordering-metal --only test:metal-cef:macos
       - name: Preserve frame and failure evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -73,6 +75,7 @@ jobs:
           name: native-window-evidence
           path: |
             target/pipeline/runs/
+            target/integration-artifacts/plots/
             target/integration-artifacts/native-window/
             target/integration-artifacts/native-cef/
             target/integration-artifacts/shared-host/

@@ -8,7 +8,6 @@ import type {
   PickingWorldClient,
   CameraWorldClient,
   Client,
-  Command,
   WorldReference,
   GuiTarget,
   LifecycleTargetWatch,
@@ -31,30 +30,22 @@ import type {
 } from "../../shared/scene.js";
 import {
   COCKPIT_DEFAULTS,
+  COCKPIT_SCREEN_DISTANCE,
   COCKPIT_PANE_COUNT,
   cockpitOptions,
   type CockpitOptions,
 } from "./options.js";
-import {
-  CockpitControls,
-  CockpitPane,
-  DashboardInstrument,
-  PANEL_DENSITY,
-} from "./panels.js";
+import { CockpitControls, CockpitPane, PANEL_DENSITY } from "./panels.js";
 import { CockpitSkin } from "./skin.js";
 import { DEMO_FONT_RESOURCES, DEMO_ICON_FONT } from "../../shared/fonts.js";
-import {
-  INSTRUMENT_RESOURCES,
-  type InstrumentContract,
-} from "./instruments.js";
-import { CockpitExterior } from "./exterior.js";
-import { CockpitLighting } from "./lighting.js";
-import { validateRuntime, type CockpitRuntime } from "./runtime.js";
+import type { GuiKitContract } from "@ipp/react/gui-kit";
+import { initializeCamera, setCameraPose } from "../../shared/camera.js";
+import { GALLERY_SYSTEMS } from "../../shared/scene.js";
 import {
   carouselScreenMounts,
   readPose,
   TRANSFORM_FIELDS,
-  type Pose,
+  PANEL_WIDTH,
 } from "./placement.js";
 
 import {
@@ -70,7 +61,6 @@ import { CockpitCarouselInput } from "./carousel-input.js";
 import type { CockpitNavigationSource } from "./control-screen.js";
 import { monitorInView } from "./monitor-visibility.js";
 
-export const COCKPIT_WORLD = "/target/demos-cockpit-assets/cockpit.ipp";
 const PANEL_SYSTEMS = [
   "ipp.animation",
   "ipp.asset-dependencies",
@@ -81,26 +71,11 @@ const PANEL_SYSTEMS = [
   "ipp.data-bindings",
   "ipp.plot",
 ] as const;
-const SURFACE_NAMES = [
-  "cockpit-screen-0",
-  "cockpit-screen-1",
-  "cockpit-screen-2",
-  "cockpit-screen-3",
-  "cockpit-screen-4",
-  "cockpit-screen-5",
-  "cockpit-pulse-surface",
-  "cockpit-scanner-surface",
-] as const;
-interface Anchor {
-  readonly id: bigint;
-  readonly pose: Pose;
-  readonly extent: readonly [number, number];
-}
+// Keep the panel height legible while leaving room to grab a neighbour.
+const VERTICAL_FOV = 0.54;
 
 function CockpitWorld({
   context,
-  anchors,
-  material,
   state,
   update,
   report,
@@ -108,15 +83,11 @@ function CockpitWorld({
   startTerminal,
   monitor,
   wheelTarget,
-  runtime,
   navigation,
 }: {
   navigation: CockpitNavigationSource;
-  runtime: CockpitRuntime;
   monitor?: GalleryDiagnosticsMonitor | undefined;
   context: GallerySceneContext;
-  anchors: readonly Anchor[];
-  material: number;
   state: CockpitOptions;
   update(patch: GalleryOptions): void | Promise<void>;
   report(error: unknown): void;
@@ -128,52 +99,44 @@ function CockpitWorld({
     target: GuiTarget | null,
   ): void;
 }) {
-  const contract = context.contract as unknown as InstrumentContract;
-  const placements = carouselScreenMounts(runtime.bridge, state.projection);
+  const contract = context.contract as unknown as GuiKitContract;
+  const placements = carouselScreenMounts(state.projection);
   const transform = context.canvas.client.components.Transform!;
   const pane = (index: number) => {
-    const dashboard = index >= 6;
-    const anchor = dashboard
-      ? anchors[index - 3]!
-      : anchors[Math.min(index, 2)]!;
-    const placement = dashboard ? undefined : placements[index]!;
-    const size = placement?.extent ?? anchor.extent;
-    const density = dashboard ? 280 / size[0] : PANEL_DENSITY;
-    const width = size[0] * density,
-      height = size[1] * density;
-    const name = SURFACE_NAMES[index]!;
-    const identity = index < 3 || dashboard ? { bindTo: name } : { id: name };
+    const placement = placements[index]!;
+    const size = placement.extent;
+    const width = size[0] * PANEL_DENSITY;
+    const height = size[1] * PANEL_DENSITY;
+    const name = `cockpit-screen-${index}`;
     return (
-      <Entity key={name} {...identity}>
-        {!dashboard && <Transform {...placement!.pose} />}
-        {!dashboard && (
-          <CarouselQuality
-            index={index}
-            navigation={navigation}
-            caching={state.surfaceCaching}
-            refreshHz={state.surfaceRefreshHz}
-            textureSize={state.surfaceTextureSize}
-          />
-        )}
-        {!dashboard && state.surface === "curved" ? (
+      <Entity key={name} id={name}>
+        <Transform {...placement.pose} />
+        <CarouselQuality
+          index={index}
+          navigation={navigation}
+          caching={state.surfaceCaching}
+          refreshHz={state.surfaceRefreshHz}
+          textureSize={state.surfaceTextureSize}
+        />
+        {state.surface === "curved" ? (
           <CylinderSurface
             width={size[0]}
             height={size[1]}
-            curvature={placement!.curvature}
+            curvature={placement.curvature}
             layer_spacing={state.exploded ? 0.06 : 0}
           />
         ) : (
           <FlatSurface
             width={size[0]}
             height={size[1]}
-            layer_spacing={!dashboard && state.exploded ? 0.06 : 0}
+            layer_spacing={state.exploded ? 0.06 : 0}
           />
         )}
         <CanvasWorld
           presentation={{ anchor: name }}
           create={{ selectedSystems: PANEL_SYSTEMS, temporary: true }}
           extent={[width, height]}
-          unitsPerMetre={density}
+          unitsPerMetre={PANEL_DENSITY}
           ref={(handle) => ready(index, handle)}
           onReady={(handle) => ready(index, handle)}
           onError={report}
@@ -183,63 +146,39 @@ function CockpitWorld({
             assets={context.assets}
             state={state}
           >
-            {dashboard ? (
-              <DashboardInstrument
-                width={width}
-                height={height}
-                radar={index === 7}
-                contract={contract}
-                assets={context.assets}
-                state={state}
-                report={report}
-              />
-            ) : (
-              <CockpitPane
-                index={index}
-                startTerminal={startTerminal}
-                browserHost={context.canvas.host}
-                navigation={navigation}
-                wheelTarget={(role, target) => wheelTarget(index, role, target)}
-                width={width}
-                height={height}
-                state={state}
-                update={update}
-                monitor={monitor}
-                application={context.application}
-                contract={context.contract as unknown as FrameRateContract}
-              />
-            )}
+            <CockpitPane
+              index={index}
+              startTerminal={startTerminal}
+              browserHost={context.canvas.host}
+              navigation={navigation}
+              wheelTarget={(role, target) => wheelTarget(index, role, target)}
+              width={width}
+              height={height}
+              state={state}
+              update={update}
+              monitor={monitor}
+              application={context.application}
+              contract={context.contract as unknown as FrameRateContract}
+            />
           </CockpitSkin>
         </CanvasWorld>
       </Entity>
     );
   };
   return (
-    <>
-      <CockpitExterior runtime={runtime} component={material} state={state} />
-      <CockpitLighting runtime={runtime} component={material} state={state} />
-      <Entity bindTo={runtime.bridge.carouselMount}>
-        <Children>
-          <Entity id={CAROUSEL_ENTITY}>
-            <Transform />
-            <CarouselRotation
-              component={transform.id}
-              offsets={["qx", "qy", "qz", "qw"].map(
-                (field) => transform.fields[field]!.offset,
-              )}
-              step={carouselStep(placements[0]!.extent[0], state.projection)}
-            />
-            <Children>
-              {Array.from({ length: COCKPIT_PANE_COUNT }, (_, index) =>
-                pane(index),
-              )}
-            </Children>
-          </Entity>
-        </Children>
-      </Entity>
-      {pane(6)}
-      {pane(7)}
-    </>
+    <Entity id={CAROUSEL_ENTITY}>
+      <Transform />
+      <CarouselRotation
+        component={transform.id}
+        offsets={["qx", "qy", "qz", "qw"].map(
+          (field) => transform.fields[field]!.offset,
+        )}
+        step={carouselStep(placements[0]!.extent[0], state.projection)}
+      />
+      <Children>
+        {Array.from({ length: COCKPIT_PANE_COUNT }, (_, index) => pane(index))}
+      </Children>
+    </Entity>
   );
 }
 
@@ -286,107 +225,38 @@ async function waitResources(
 
 export const cockpitScene: GallerySceneDefinition = {
   id: "cockpit",
-  label: "Starship bridge",
-  shortLabel: "Cockpit",
+  label: "Floating panels",
+  shortLabel: "Panels",
   description:
-    "Adjust the bridge displays, send a pulse and explore sample telemetry.",
+    "Swipe through curved controls, live performance charts, a terminal and a browser.",
   cameraNavigation: "yaw",
   controls: CockpitControls,
   defaultOptions: { ...COCKPIT_DEFAULTS },
-  actions: [
-    "pulse",
-    "scan",
-    "carousel",
-    "projection",
-    "atmosphere",
-    "atmospherePlayback",
-    "illumination",
-    "lightsPlayback",
-    "cities",
-    "stars",
-    "resetCamera",
-  ],
-  resources: [...DEMO_FONT_RESOURCES, ...INSTRUMENT_RESOURCES],
-  world: (assets) => ({ load: { url: assets.url(COCKPIT_WORLD) } }),
-  async initialize(client, signal, _host, assets) {
-    const manifest = await assets.readJson<{
-      ambientLight: [number, number, number];
-    }>("/target/demos-cockpit-assets/manifest.json", signal);
-    (client as CameraWorldClient).sendCommand({
-      type: "RenderStateUpdateCommand",
-      changes: { ambientLight: manifest.ambientLight },
-    });
-  },
+  actions: ["carousel", "projection", "resetCamera"],
+  resources: DEMO_FONT_RESOURCES,
+  world: () => ({ create: { selectedSystems: GALLERY_SYSTEMS } }),
   async mount(context, options) {
-    const client = context.canvas.client;
-    const inspection = await client.inspect();
-    const runtime = validateRuntime(
-      await context.assets.readJson<CockpitRuntime>(
-        "/target/demos-cockpit-assets/manifest.json",
-        context.signal,
-      ),
-    );
-    const named = (name: string) => {
-      const entity = inspection.entities.find(
-        (entity) => entity.metadata.symbolicId === name,
+    const client = context.canvas.client as CameraWorldClient &
+      AnimationWorldClient &
+      PickingWorldClient;
+    const camera = await initializeCamera(client);
+    let currentFov = VERTICAL_FOV;
+    const resetCamera = () =>
+      setCameraPose(
+        client,
+        camera,
+        [0, 0, 0],
+        [0, 0, -COCKPIT_DEFAULTS.projection],
+        currentFov,
       );
-      if (!entity)
-        throw new Error(`Exported cockpit entity is missing: ${name}`);
-      return entity;
-    };
+    await resetCamera();
     const transform = client.components.Transform!;
-    const anchors = SURFACE_NAMES.filter(
-      (_, index) => index < 3 || index >= 6,
-    ).map((name) => {
-      const entity = named(name);
-      const fields = entity.components.find(
-        (component) => component.component === transform.id,
-      )?.fields;
-      if (!fields)
-        throw new Error(`Cockpit anchor has no exported transform: ${name}`);
-      const size = runtime.surfaces[name];
-      if (!size)
-        throw new Error(`Cockpit export has no surface extent: ${name}`);
-      return {
-        id: entity.id,
-        pose: readPose(fields),
-        extent: [size.width, size.height] as const,
-      };
-    });
-    for (const body of runtime.lighting.bodies) named(body.entity);
-    for (const body of runtime.exterior.bodies) named(body.entity);
-    const carriers = [
-      ...runtime.lighting.carrierEntityNames,
-      ...runtime.exterior.carrierEntityNames,
-    ];
-    if (carriers.length) {
-      const removed = await client.batch(
-        carriers.map((name) => ({
-          kind: "delete",
-          entity: { kind: "handle", id: named(name).id },
-        })),
-      );
-
-      if (!removed.ok) throw new Error(removed.error.reason);
-    }
-    const camera = named("cockpit-camera");
-    named(runtime.bridge.entity);
-    named(runtime.bridge.carouselMount);
-    const cameraProjection = camera.components.find(
-      (component) => component.component === client.components.Camera!.id,
-    )?.fields;
-    if (!cameraProjection)
-      throw new Error("Exported cockpit Camera projection is missing");
-    const cameraPose = camera.components.find(
-      (component) => component.component === transform.id,
-    )?.fields;
-    if (!cameraPose)
-      throw new Error("Exported cockpit Camera transform is missing");
+    const cameraPose = readPose({});
     if (!client.worldReference)
-      throw new Error("Cockpit requires an explicit World");
+      throw new Error("Panels require an explicit World");
     const output = await context.canvas.host.bindOutput(
       client.worldReference,
-      camera.id,
+      camera,
       "camera",
     );
     const panels = new Map<number, WorldReference>();
@@ -435,10 +305,10 @@ export const cockpitScene: GallerySceneDefinition = {
                     callbacksWasm: asset("ghostty-callbacks.wasm"),
                     bashkit: asset("bashkit.wasm"),
                     shell: {
-                      cwd: "/home/pilot",
+                      cwd: "/home/demo",
                       files: {
-                        "/home/pilot/bridge.txt":
-                          "Welcome aboard IPP Explorer.\nThis shell runs locally in your browser.\nTry pipelines, vi notes.txt, or ANSI colors with printf.\n",
+                        "/home/demo/readme.txt":
+                          "Welcome to the IPP terminal.\nThis shell runs locally in your browser.\nTry pipelines, vi notes.txt, or ANSI colors with printf.\n",
                       },
                     },
                   },
@@ -492,7 +362,7 @@ export const cockpitScene: GallerySceneDefinition = {
       }
       panelHandles.set(index, handle);
       panels.set(index, handle.world);
-      if (panels.size === COCKPIT_PANE_COUNT + 2) resolvePanels();
+      if (panels.size === COCKPIT_PANE_COUNT) resolvePanels();
     };
     const notifyNavigation = () => {
       for (const listener of navigationListeners) listener();
@@ -541,8 +411,8 @@ export const cockpitScene: GallerySceneDefinition = {
               monitorInView(
                 state.time,
                 Number(mount.options.projection),
-                runtime.bridge.paneExtent[0],
-                Number(cameraProjection.fov_y),
+                PANEL_WIDTH,
+                VERTICAL_FOV,
                 viewAspect,
               ),
           );
@@ -573,16 +443,10 @@ export const cockpitScene: GallerySceneDefinition = {
     const base: GallerySceneMount = await (async () => {
       return mountGalleryScene(context, {
         output,
-        // The Earth textures can take longer on a cold software renderer.
-        // The application's scene-preparation deadline still bounds startup.
-        resourceTimeoutMs: 60_000,
         options: initialSettings,
         render: (value) => (
           <CockpitWorld
-            runtime={runtime}
             context={context}
-            anchors={anchors}
-            material={client.components.CustomMaterial!.id}
             state={cockpitOptions({ ...value, carousel: navigation.focus() })}
             update={update}
             report={report}
@@ -598,8 +462,6 @@ export const cockpitScene: GallerySceneDefinition = {
           />
         ),
         actions: {
-          pulse: () => mount.update({ pulse: Number(mount.options.pulse) + 1 }),
-          scan: (value) => mount.update({ scanning: Boolean(value) }),
           carousel: (direction) =>
             retarget(
               boundFocus(
@@ -607,30 +469,7 @@ export const cockpitScene: GallerySceneDefinition = {
               ),
             ),
           projection: (value) => mount.update({ projection: Number(value) }),
-          atmosphere: (value) => mount.update({ atmosphere: Number(value) }),
-          atmospherePlayback: (value) =>
-            mount.update({ atmospherePlaying: Boolean(value) }),
-          cities: (value) => mount.update({ cities: Number(value) }),
-          stars: (value) => mount.update({ stars: Number(value) }),
-          illumination: (value) =>
-            mount.update({ illumination: Number(value) }),
-          lightsPlayback: (value) =>
-            mount.update({ lightsPlaying: Boolean(value) }),
-          async resetCamera() {
-            if (!cameraPose)
-              throw new Error("Exported camera transform is missing");
-            const commands: Command[] = TRANSFORM_FIELDS.map((name) => ({
-              kind: "setField",
-              entity: { kind: "handle", id: camera.id },
-              component: transform.id,
-              field: {
-                offset: transform.fields[name]!.offset,
-                value: { kind: "f32", value: Number(cameraPose[name]) },
-              },
-            }));
-            const result = await client.batch(commands);
-            if (!result.ok) throw new Error(result.error.reason);
-          },
+          resetCamera,
         },
       });
     })().catch(async (failure) => {
@@ -649,7 +488,6 @@ export const cockpitScene: GallerySceneDefinition = {
     let trackingEpoch = 0;
     let trackingKind: "drag" | "wheel" | undefined;
     const pendingTracking = new Set<Promise<void>>();
-    const animation = client as AnimationWorldClient;
     const boundFocus = (focus: number) =>
       Math.max(0, Math.min(COCKPIT_PANE_COUNT - 1, focus));
     const sendMotion = (
@@ -657,7 +495,7 @@ export const cockpitScene: GallerySceneDefinition = {
     ) => {
       if (carouselController === undefined)
         throw new Error("Carousel controller is not ready");
-      const pending = animation.controlAnimationController(carouselController, {
+      const pending = client.controlAnimationController(carouselController, {
         action: "motion",
         motion: { ...motion, min: 0, max: COCKPIT_PANE_COUNT - 1 },
       });
@@ -758,9 +596,7 @@ export const cockpitScene: GallerySceneDefinition = {
         context.signal.throwIfAborted();
         observers.push(await context.canvas.host.openWorld(world));
       }
-      for (const [index, observer] of observers
-        .slice(0, COCKPIT_PANE_COUNT)
-        .entries()) {
+      for (const [index, observer] of observers.entries()) {
         const { entities } = await observer.inspect();
         const grip = entities.find(
           (entity) => entity.metadata.symbolicId === `cockpit-grip-${index}`,
@@ -780,12 +616,11 @@ export const cockpitScene: GallerySceneDefinition = {
       );
       if (!rotation) throw new Error("Cockpit carousel rotation is not ready");
       carouselController = rotation.id;
-      const animation = client as AnimationWorldClient;
-      await animation.controlAnimationController(rotation.id, {
+      await client.controlAnimationController(rotation.id, {
         action: "seek",
         time: selectedFocus,
       });
-      await animation.controlAnimationController(rotation.id, {
+      await client.controlAnimationController(rotation.id, {
         action: "playAtSpeed",
         speed: 0,
       });
@@ -799,15 +634,12 @@ export const cockpitScene: GallerySceneDefinition = {
       cameraWatch = await client.watchLifecycle(
         [
           {
-            target: {
-              kind: "value",
-              entity: camera.id,
-              component: transform.id,
-              fields: TRANSFORM_FIELDS.map(
-                (name) => transform.fields[name]!.offset,
-              ).sort((a, b) => a - b),
-            },
-            kinds: 128,
+            kind: "value",
+            entity: camera,
+            component: transform.id,
+            fields: TRANSFORM_FIELDS.map(
+              (name) => transform.fields[name]!.offset,
+            ).sort((a, b) => a - b),
           },
         ],
         (event) => {
@@ -847,10 +679,10 @@ export const cockpitScene: GallerySceneDefinition = {
         camera: async () => {
           const page = await client.inspectPage({
             collection: "entities",
-            target: camera.id,
+            target: camera,
           });
           const fields = page.entities
-            .find((entity) => entity.id === camera.id)
+            .find((entity) => entity.id === camera)
             ?.components.find(
               (component) => component.component === transform.id,
             )?.fields;
@@ -858,14 +690,14 @@ export const cockpitScene: GallerySceneDefinition = {
             throw new Error("Cockpit camera transform is unavailable");
           return readPose(fields);
         },
-        client: context.presentationClient ?? (client as PickingWorldClient),
+        client: context.presentationClient ?? client,
         view: () => {
           if (!context.cameraView)
             throw new Error("Cockpit drag requires a qualified Camera view");
           return context.cameraView();
         },
         panes: () =>
-          observers.slice(0, COCKPIT_PANE_COUNT).map((observer, index) => ({
+          observers.map((observer, index) => ({
             client: observer,
             grip: gripIds[index]!,
           })),
@@ -886,7 +718,7 @@ export const cockpitScene: GallerySceneDefinition = {
             !prefix.every((token, index) => sameToken(hit.path[index]!, token))
           )
             return false;
-          return observers.slice(0, COCKPIT_PANE_COUNT).some((_, index) => {
+          return observers.some((_, index) => {
             const handle = panelHandles.get(index);
             const attachment = handle?.attachment;
             const target = hit.target;
@@ -912,13 +744,7 @@ export const cockpitScene: GallerySceneDefinition = {
           });
         },
         focus: () => Number(mount.options.carousel),
-        step: () =>
-          carouselStep(
-            anchors
-              .slice(0, 3)
-              .reduce((sum, anchor) => sum + anchor.extent[0], 0) / 3,
-            Number(mount.options.projection),
-          ),
+        step: () => carouselStep(PANEL_WIDTH, Number(mount.options.projection)),
         wheel: (focus, current) => track(focus, "wheel", current),
         releaseWheel: async (focus, current) => {
           if (pendingTracking.size)
@@ -972,18 +798,21 @@ export const cockpitScene: GallerySceneDefinition = {
         const aspect = viewport.width / viewport.height;
         viewAspect = aspect;
         scheduleMonitor();
-        // Fit a central panel on narrow displays; surrounding scenery and other
-        // carousel segments naturally leave the view. World geometry stays fixed.
+        // Reserve an 8% margin around the widest angular span at minimum radius.
         const fov =
           2 *
           Math.atan(
-            Math.tan(Number(cameraProjection.fov_y) / 2) *
-              Math.max(1, 1 / aspect),
+            Math.max(
+              Math.tan(VERTICAL_FOV / 2),
+              (Math.tan(PANEL_WIDTH / (2 * COCKPIT_SCREEN_DISTANCE.min)) *
+                1.08) /
+                aspect,
+            ),
           );
         const result = await client.batch([
           {
             kind: "setField",
-            entity: { kind: "handle", id: camera.id },
+            entity: { kind: "handle", id: camera },
             component: client.components.Camera!.id,
             field: {
               offset: client.components.Camera!.fields.fov_y!.offset,
@@ -992,6 +821,7 @@ export const cockpitScene: GallerySceneDefinition = {
           },
         ]);
         if (!result.ok) throw new Error(result.error.reason);
+        currentFov = fov;
       },
       update(patch: GalleryOptions) {
         const {

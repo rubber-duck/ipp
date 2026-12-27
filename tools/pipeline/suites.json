@@ -1,12 +1,15 @@
 {
   "webgpu-camera": {
-    "description": "Native WebGPU Camera publication, resize and pixel parity on the hardware Metal adapter",
+    "description": "WebGPU Camera transparency in browser workers and native frame parity on Metal",
     "sourceRoots": [
       "crates/ipp-render-webgpu/",
       "crates/ipp-webgpu-host/",
       "crates/ipp-render-scene/",
       "tests/rendering/webgpu-camera.native.test.ts",
+      "tests/rendering/webgpu-camera.browser.test.ts",
+      "tests/rendering/pages/webgpu-camera.ts",
       "tests/rendering/scenarios/metal-camera.ts",
+      "tests/rendering/scenarios/transparency.ts",
       "tests/rendering/scenarios/metal-composition.ts",
       "tests/rendering/scenarios/metal-canvas-retention.ts"
     ],
@@ -17,6 +20,12 @@
         "builds": ["webgpu-host", "typescript","font-assets"],
         "requirements": ["node", "npm"],
         "platforms": ["darwin"]
+      },
+      {
+        "name": "browser",
+        "command": ["@node", "--test", "dist/tests/rendering/webgpu-camera.browser.test.js"],
+        "builds": ["browser:webgpu", "typescript"],
+        "requirements": ["node", "npm", "browser"]
       }
     ]
   },
@@ -29,6 +38,7 @@
       "tests/rendering/metal-camera.native.test.ts",
       "tests/rendering/scenarios/metal-camera.ts",
       "tests/rendering/scenarios/metal-canvas-retention.ts",
+      "tests/rendering/scenarios/transparency.ts",
       "tests/rendering/scenarios/metal-composition.ts"
     ],
     "commands": [
@@ -152,7 +162,7 @@
       },
       {
         "name": "navigation",
-        "command": ["cargo", "test", "-p", "ipp-host-session", "-p", "ipp-protocol", "--lib", "--locked", "--", "camera", "view_queries", "manifest_tests"],
+        "command": ["cargo", "test", "-p", "ipp-host-session", "-p", "ipp-protocol", "--lib", "--features", "ipp-host-session/instrumentation", "--locked", "--", "camera", "view_queries", "manifest_tests"],
         "builds": [], "requirements": ["rust"]
       },
       {
@@ -266,6 +276,8 @@
           "ipp-render-gl",
           "--test",
           "publication_rendering",
+          "--features",
+          "instrumentation",
           "--locked"
         ],
         "builds": [],
@@ -456,7 +468,6 @@
     "sourceRoots": [
       "examples/demos/",
       "tools/build/",
-      "tools/assets/demos_drawings.py",
       "tools/performance/performance.mjs",
       "tools/performance/chart-data.mjs"
     ],
@@ -765,17 +776,17 @@
       }
     ]
   },
-  "platformer-profile": {
-    "description": "Bounded legacy worker semantic readback and heap growth with actual platformer pixels",
+  "lighting-profile": {
+    "description": "Worker profiling and heap growth with animated lights and a skinned mesh",
     "sourceRoots": [
-      "tests/profiling/platformer-profile.test.ts",
+      "tests/profiling/lighting-profile.test.ts",
       "packages/ipp-client/src/profile-worker.ts",
       "crates/ipp-wasm/src/profiling.rs"
     ],
     "commands": [
       {
         "name": "worker",
-        "command": ["@node", "--test", "target/worker-profiling/robot.mjs"],
+        "command": ["@node", "--test", "target/worker-profiling/lighting.mjs"],
         "builds": ["worker-profiling-fixture"],
         "requirements": ["node", "npm", "browser"]
       }
@@ -2036,6 +2047,26 @@
       }
     ]
   },
+  "physics": {
+    "description": "Rapier geometry, entity lifetimes and rendered React physics on native GLES and worker WebGL",
+    "sourceRoots": ["crates/ipp-core/src/world/systems/physics/", "packages/ipp-react/src/physics/", "tests/react/scenarios/physics-rendering.tsx", "tests/react/scenarios/physics-interactions.tsx", "tests/react/scenarios/physics-tearing.tsx","tests/react/scenarios/physics-extensions.tsx", "tests/react/scenarios/physics-controls.tsx", "tests/react/scenarios/physics-restore.tsx", "tests/react/scenarios/physics.ts"],
+    "commands": [
+      {
+        "name": "webgl",
+        "command": ["@node", "--test", "dist/tests/react/physics-rendering.browser.test.js"],
+        "builds": ["typescript", "react-fixtures", "browser:render"],
+        "requirements": ["node", "npm", "browser"]
+      },
+      {
+        "name": "gles",
+        "command": ["@node", "--test", "dist/tests/react/physics-rendering.native.test.js"],
+        "builds": ["typescript", "react-fixtures", "gles-host"],
+        "requirements": ["node", "npm", "browser", "gles"]
+      },
+      {"name":"geometry","command":["cargo","test","-p","ipp-core","--lib","systems::physics","--locked"],"builds":[],"requirements":["rust"]},
+      {"name":"runtime","command":["cargo","test","-p","ipp-core","--test","physics","--locked"],"builds":[],"requirements":["rust"]}
+    ]
+  },
   "react": {
     "description": "React reconciliation, ownership and public package consumers",
     "files": [
@@ -2184,7 +2215,8 @@
   "skinning": {
     "description": "Skeletal rigs, pose-keyframe players, blended deformation, normals and recovery",
     "files": [
-      "dist/tests/rendering/skinning.test.js"
+      "dist/tests/rendering/skinning.test.js",
+      "dist/tests/rendering/skinning.native.test.js"
     ],
     "commands": [
       {
@@ -2900,6 +2932,9 @@
       "crates/ipp-core/src/text.rs",
       "crates/ipp-core/src/text_tests.rs",
       "crates/ipp-render-gl/src/services/render/",
+      "crates/ipp-render-scene/",
+      "crates/ipp-render-webgpu/",
+      "crates/ipp-wasm/src/services/render/",
       "crates/ipp-core/src/services/asset_management/",
       "packages/ipp-client/src/",
       "examples/surface-terminal/",
@@ -2933,7 +2968,7 @@
       {
         "name": "browser",
         "command": ["@node", "--test", "target/surface-gui-build/retained-gui.browser.test.js"],
-        "builds": ["surface-gui-fixtures", "browser:render-instrumentation"],
+        "builds": ["surface-gui-fixtures", "browser:render-instrumentation", "browser:webgpu"],
         "partitionExcludes": ["target/gles-host-instrumentation"],
         "requirements": ["node", "npm", "browser"]
       }
@@ -3316,6 +3351,7 @@
       "crates/ipp-render-gl/src/services/render/assets/generated_meshes.rs",
       "crates/ipp-render-gl/src/services/render/outputs/scene.rs",
       "crates/ipp-render-gl/src/services/render/plot/",
+      "crates/ipp-render-scene/src/triangle_order.rs",
       "tests/data/support/plot-2d-scene.ts",
       "tests/data/support/plot-3d-scene.ts",
       "tests/data/support/plot-capture.ts",
@@ -3402,7 +3438,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "dense-native",
@@ -3414,7 +3450,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "browser",
@@ -3426,7 +3462,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "dense-browser",
@@ -3438,7 +3474,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "views-native",
@@ -3450,7 +3486,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "views-browser",
@@ -3462,7 +3498,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "3d-native",
@@ -3474,7 +3510,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "3d-browser",
@@ -3486,7 +3522,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "axis-native",
@@ -3498,7 +3534,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "axis-browser",
@@ -3510,7 +3546,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "axis-gating-native",
@@ -3522,7 +3558,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "axis-gating-browser",
@@ -3534,7 +3570,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "percentage-native",
@@ -3546,7 +3582,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "percentage-browser",
@@ -3558,7 +3594,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-2d-native",
@@ -3570,7 +3606,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-2d-browser",
@@ -3582,7 +3618,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-3d-native",
@@ -3594,7 +3630,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-3d-browser",
@@ -3606,7 +3642,22 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
+      },
+      {
+        "name": "ordering-webgpu",
+        "command": ["@node", "--test", "--test-name-pattern=^ordering Plot through worker WASM/WebGPU", "target/plots/plots-runtime.test.js"],
+        "builds": ["plots-fixtures", "browser:webgpu", "font-assets"],
+        "requirements": ["rust", "wasm", "node", "npm", "browser"],
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation"]
+      },
+      {
+        "name": "ordering-metal",
+        "command": ["@node", "--test", "--test-name-pattern=^ordering Plot through native WebSocket/Metal", "target/plots/plots-runtime.test.js"],
+        "builds": ["plots-fixtures", "metal-host", "font-assets"],
+        "requirements": ["rust", "node", "npm"],
+        "platforms": ["darwin"],
+        "partitionExcludes": ["target/gles-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-lifecycle-native",
@@ -3618,7 +3669,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "glass-lifecycle-browser",
@@ -3630,7 +3681,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "fills-native",
@@ -3642,7 +3693,7 @@
         ],
         "builds": ["plots-fixtures", "gles-host", "font-assets"],
         "requirements": ["rust", "node", "npm", "gles"],
-        "partitionExcludes": ["target/browser-build/render", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/metal-host", "target/browser-build/render", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "fills-browser",
@@ -3654,7 +3705,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render-instrumentation"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render-instrumentation", "target/browser-build/webgpu"]
       },
       {
         "name": "fills-recovery-browser",
@@ -3666,7 +3717,7 @@
         ],
         "builds": ["plots-fixtures", "browser:render-instrumentation", "font-assets"],
         "requirements": ["rust", "wasm", "node", "npm", "browser"],
-        "partitionExcludes": ["target/gles-host", "target/browser-build/render"]
+        "partitionExcludes": ["target/gles-host", "target/metal-host", "target/browser-build/render", "target/browser-build/webgpu"]
       }
     ]
   },
@@ -3693,18 +3744,10 @@
       "tests/gallery/support/application-fonts.ts",
       "tests/gallery/scenarios/gallery-chart-skins.ts",
       "tests/gallery/fixtures/application-scenes.ts",
-      "tests/gallery/gallery-platformer-controls.test.ts",
-      "tests/gallery/drivers/native-platformer-controls.ts",
-      "tests/gallery/scenarios/platformer-controls.ts",
-      "tests/gallery/scenarios/platformer-poses.ts",
       "tests/gallery/scenarios/chart-input.ts",
       "tests/gallery/scenarios/particle-lifetime.ts",
       "tests/gallery/scenarios/controls-dropdown.ts",
-      "tests/gallery/drivers/native-behavior.ts",
-      "tests/gallery/gallery-platformer-streaming.native.test.ts",
-      "tests/gallery/drivers/native-platformer-streaming.ts",
-      "tests/gallery/scenarios/platformer-streaming.ts",
-      "tests/gallery/fixtures/platformer-streaming-scene.ts"
+      "tests/gallery/drivers/native-behavior.ts"
     ],
     "commands": [
       {
@@ -3726,7 +3769,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3748,7 +3790,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3770,7 +3811,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3792,7 +3832,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3806,7 +3845,7 @@
         "command": [
           "@node",
           "--test",
-          "--test-name-pattern=^native gallery (preserves|captures|explains)",
+          "--test-name-pattern=^native gallery (preserves|captures)",
           "dist/tests/gallery/native-gallery.test.js"
         ],
         "builds": [
@@ -3814,7 +3853,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3836,7 +3874,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3858,7 +3895,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -3880,49 +3916,6 @@
           "gles-host",
           "font-assets",
           "gallery-assets",
-          "gallery-platformer-native-assets",
-          "shared-host"
-        ],
-        "requirements": [
-          "node",
-          "npm",
-          "gles"
-        ]
-      },
-      {
-        "name": "robot-controls",
-        "command": [
-          "@node",
-          "--test",
-          "dist/tests/gallery/gallery-platformer-controls.test.js"
-        ],
-        "builds": [
-          "typescript",
-          "gles-host",
-          "font-assets",
-          "gallery-assets",
-          "gallery-platformer-native-assets",
-          "shared-host"
-        ],
-        "requirements": [
-          "node",
-          "npm",
-          "gles"
-        ]
-      },
-      {
-        "name": "robot-streaming",
-        "command": [
-          "@node",
-          "--test",
-          "dist/tests/gallery/gallery-platformer-streaming.native.test.js"
-        ],
-        "builds": [
-          "typescript",
-          "gles-host",
-          "font-assets",
-          "gallery-assets",
-          "gallery-platformer-native-assets",
           "shared-host"
         ],
         "requirements": [
@@ -4247,6 +4240,23 @@
           "npm",
           "gles"
         ]
+      }
+    ]
+  },
+  "resource-provider": {
+    "description": "Native resource provider ABI, immutable library revisions, failure and recovery",
+    "sourceRoots": [
+      "crates/ipp-resource-provider/",
+      "crates/ipp-server/src/services/io/native_provider/",
+      "crates/ipp-server/tests/fixtures/resource_provider.c"
+    ],
+    "commands": [
+      {
+        "name": "loader",
+        "command": ["cargo", "test", "-p", "ipp-server", "--lib", "native_library_revisions", "--locked"],
+        "platforms": ["linux", "darwin"],
+        "builds": [],
+        "requirements": ["rust"]
       }
     ]
   },
@@ -4846,15 +4856,8 @@
       "tests/gallery/scenarios/frame-rate-history.ts",
       "tests/gallery/surface-quality.browser.test.ts",
       "tests/gallery/scenarios/surface-quality.ts",
-      "tests/gallery/platformer.browser.test.ts",
-      "tests/gallery/cockpit-lights.browser.test.ts",
       "tests/gallery/cockpit-camera.browser.test.ts",
       "tests/gallery/render-scale.browser.test.ts",
-      "tests/gallery/scenarios/cockpit-lights.ts",
-      "tests/gallery/scenarios/platformer-startup.ts",
-      "tests/gallery/scenarios/platformer-controls.ts",
-      "tests/gallery/drivers/browser-platformer.ts",
-      "examples/demos/scenes/platformer/",
       "examples/demos/frame-rate-panel.tsx",
       "tests/gallery/drivers/browser-application.ts",
       "packages/ipp-react/src/gui/",
@@ -4918,15 +4921,13 @@
       "dist/tests/gallery/application.browser.test.js",
       "dist/tests/gallery/frame-rate.browser.test.js",
       "dist/tests/gallery/surface-quality.browser.test.js",
-      "dist/tests/gallery/platformer.browser.test.js",
-      "dist/tests/gallery/cockpit-lights.browser.test.js",
       "dist/tests/gallery/cockpit-camera.browser.test.js",
       "dist/tests/gallery/render-scale.browser.test.js",
       "dist/tests/gallery/chart-programs.browser.test.js"
     ]
   },
   "gallery-cockpit": {
-    "description": "Blender cockpit with native projected GUI controls, skin identity and owned cleanup",
+    "description": "Floating panels with native projected GUI controls, skin identity and owned cleanup",
     "sourceRoots": [
       "examples/demos/scenes/cockpit/",
       "tests/gallery/cockpit-oracle.ts",
@@ -4934,14 +4935,12 @@
       "tests/gallery/scenarios/cockpit.ts",
       "tests/gallery/scenarios/cockpit-camera.ts",
       "tests/gallery/cockpit-camera.browser.test.ts",
-      "tests/gallery/scenarios/cockpit-lights.ts",
       "tests/gallery/drivers/native-cockpit.ts",
       "tests/gallery/scenarios/cockpit-wheel.ts",
       "tests/gallery/scenarios/cockpit-quality.ts",
       "tests/gallery/scenarios/cockpit-spatial.ts",
       "tests/gallery/scenarios/cockpit-framing.ts",
-      "tests/gallery/scenarios/cockpit-light-textures.ts",
-      "tests/gallery/drivers/native-cockpit-framing.ts"
+      "tests/gallery/support/panel-scroll.ts"
     ],
     "commands": [
       {
@@ -4957,9 +4956,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -4980,9 +4977,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5003,9 +4998,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5019,16 +5012,14 @@
           "@node",
           "--test",
           "--test-name-pattern",
-          "cockpit (presentation|exterior) ",
+          "cockpit presentation ",
           "dist/tests/gallery/cockpit.native.test.js"
         ],
         "builds": [
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5049,9 +5040,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5072,9 +5061,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5095,9 +5082,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",
@@ -5118,9 +5103,7 @@
           "typescript",
           "gles-host",
           "shared-host",
-          "font-assets",
-          "demos-cockpit-native-assets",
-          "demos-drawings"
+          "font-assets"
         ],
         "requirements": [
           "node",

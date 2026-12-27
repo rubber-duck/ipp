@@ -6,16 +6,13 @@ use crate::systems::{
 };
 use crate::{ComponentValue, ErrorReason};
 use std::collections::BTreeSet;
-use systems::{
-    System, SystemFactory, SystemId, SystemInitContext, SystemInitError, SystemUpdateContext,
-};
+use systems::{System, SystemId, SystemUpdateContext};
 
 /// Owns dependency diagnosis; each LookAt owns its evaluated local rotation.
 #[derive(Default)]
 pub struct LookAtSystem {
     dependencies: super::system_state::LookAtDependencies,
     references: super::entity_references::ProducerReferenceIndex,
-    bindings: systems::SystemBindings<Self>,
     refresh: bool,
 }
 
@@ -47,34 +44,22 @@ fn changed_dependencies(context: &systems::SystemCommitContext<'_>) -> BTreeSet<
 /// Fresh terminal constraint evaluator per World.
 pub struct LookAtSystemFactory;
 
-impl SystemFactory for LookAtSystemFactory {
-    fn id(&self) -> SystemId {
-        LookAtSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    LookAtSystemFactory for LookAtSystem {
+        capabilities {
+            components [LOOK_AT];
+            operations [LookAt];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [crate::ComponentValue::LOOK_AT],
-            [crate::systems::WorldOperation::LookAt],
-        )
-    }
+        dependencies: &[systems::SystemDependency::Required(HierarchySystem::ID)];
 
-    fn dependencies(&self) -> &[systems::SystemDependency] {
-        <LookAtSystem as systems::SystemBoundUpdate>::dependencies()
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(LookAtSystem {
-            bindings: systems::SystemBindings::resolve(context)?,
-            ..Default::default()
-        }))
+        create(self, _context) => LookAtSystem::default()
     }
 }
 
 impl System for LookAtSystem {
+    operation_hooks!(After);
+
     fn after_operation(
         &mut self,
         context: &mut systems::SystemOperationContext<'_>,
@@ -90,7 +75,7 @@ impl System for LookAtSystem {
         let mut changed: BTreeSet<_> = context
             .staged
             .operation_components
-            .iter()
+            .keys()
             .filter(|(_, c)| *c == ComponentValue::LOOK_AT)
             .map(|(entity, _)| *entity)
             .chain(context.staged.operation_deleted.iter().copied())
@@ -194,21 +179,12 @@ impl System for LookAtSystem {
         _: &mut crate::WorldUpdateReport,
     ) {
         if self.refresh {
-            <Self as systems::SystemBoundUpdate>::update_bound(self, self.bindings.get(), context);
+            self.update(context);
         }
     }
 
-    crate::system_update!(bindings);
-}
-
-#[systems::system_update]
-impl LookAtSystem {
-    fn update(
-        &mut self,
-        ecs: systems::SystemEcsAccess<'_>,
-        _hierarchy: &HierarchySystem,
-        _dt: f64,
-    ) {
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let world = &mut *context.world.world;
         let owners: BTreeSet<_> = self
             .dependencies
             .targets
@@ -218,7 +194,7 @@ impl LookAtSystem {
             .collect();
         for entity in owners {
             let index = entity.index() as usize;
-            let Some(value) = ecs.world.components.look_at(index) else {
+            let Some(value) = world.components.look_at(index) else {
                 continue;
             };
             let mut invalid = self.dependencies.invalid.contains(&entity);
@@ -233,7 +209,7 @@ impl LookAtSystem {
                         f64::from(value.point_z),
                     ]
                 } else if value.target.to_bits() != 0 {
-                    match evaluated_affine(ecs.world, value.target) {
+                    match evaluated_affine(world, value.target) {
                         Ok(target) => target.point([0.0; 3]),
                         Err(_) => {
                             invalid = true;
@@ -243,8 +219,8 @@ impl LookAtSystem {
                 } else {
                     return None;
                 };
-                let parent = match ecs.world.state.links.parent(entity) {
-                    Some(parent) => match parent_affine(ecs.world, entity, parent) {
+                let parent = match world.state.links.parent(entity) {
+                    Some(parent) => match parent_affine(world, entity, parent) {
                         Ok(parent) => parent,
                         Err(_) => {
                             invalid = true;
@@ -253,8 +229,7 @@ impl LookAtSystem {
                     },
                     None => Default::default(),
                 };
-                let transform = ecs
-                    .world
+                let transform = world
                     .components
                     .transform(index)
                     .copied()
@@ -265,10 +240,10 @@ impl LookAtSystem {
                 // Pull World up through the complete parent inverse, retaining shear.
                 math::aim(direction, parent.inverse_vector([0.0, 1.0, 0.0]))
             })();
-            let runtime = &mut ecs.world.components.look_at_mut(index).unwrap().runtime;
+            let runtime = &mut world.components.look_at_mut(index).unwrap().runtime;
             runtime.rotation = rotation;
             runtime.invalid = invalid;
-            if let Some(runtime) = ecs.world.state.links.transform_mut(entity) {
+            if let Some(runtime) = world.state.links.transform_mut(entity) {
                 runtime.clear();
             }
         }

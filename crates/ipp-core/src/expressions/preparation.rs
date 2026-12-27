@@ -163,8 +163,7 @@ impl PreparedExpression {
     /// Inputs remain indexed bindings owned by the consumer. Clones share immutable
     /// instructions and input declarations, and accept scratch from the same preparation.
     pub fn prepare(declaration: &ExpressionDeclaration) -> Result<Self, ExpressionPrepareError> {
-        let (kinds, operations) = validate_declaration(declaration)?;
-        let operation_count = operations[declaration.output];
+        let (output_kind, operation_count) = validate_declaration(declaration)?;
         let (instructions, slots, output) =
             super::compilation::compile(declaration, operation_count);
 
@@ -174,7 +173,7 @@ impl PreparedExpression {
             instructions: instructions.into(),
             slots,
             output,
-            output_kind: kinds[declaration.output].expect("output validated"),
+            output_kind,
         })
     }
 
@@ -203,207 +202,145 @@ impl PreparedExpression {
     }
 }
 
-// Shared with the declaration codec: validate semantics without compiling or
-// cloning constants/input names into a reconstructible execution plan.
+// The declaration codec needs the same checks without building a plan.
 pub(super) fn validate_declaration(
     declaration: &ExpressionDeclaration,
-) -> Result<(Vec<Option<DynamicPropertyKind>>, Vec<usize>), ExpressionPrepareError> {
-    if declaration.inputs.len() > MAX_ITEMS || declaration.nodes.len() > MAX_ITEMS {
-        return Err(ExpressionPrepareError::TooComplex);
-    }
-
-    let mut names = HashSet::new();
-    for input in &declaration.inputs {
-        if input.name.is_empty() {
-            return Err(ExpressionPrepareError::EmptyInputName);
-        }
-        if !names.insert(input.name.as_str()) {
-            return Err(ExpressionPrepareError::DuplicateInputName);
-        }
-        if !supported(input.kind) {
-            return Err(ExpressionPrepareError::UnsupportedType);
-        }
-    }
-    if declaration.output >= declaration.nodes.len() {
-        return Err(ExpressionPrepareError::InvalidReference);
-    }
-
-    let (kinds, operations) = validate_graph(declaration)?;
-    if operations[declaration.output] > MAX_ITEMS {
-        return Err(ExpressionPrepareError::TooComplex);
-    }
-    Ok((kinds, operations))
-}
-
-fn validate_graph(
-    declaration: &ExpressionDeclaration,
-) -> Result<(Vec<Option<DynamicPropertyKind>>, Vec<usize>), ExpressionPrepareError> {
-    let count = declaration.nodes.len();
-    let mut kinds = vec![None; count];
-    let mut visiting = vec![false; count];
-    let mut heights = vec![0; count];
-    let mut operations = vec![0; count];
-    let mut stack = Vec::new();
-
-    for root in 0..count {
-        if kinds[root].is_some() {
-            continue;
-        }
-        visiting[root] = true;
-        stack.push((root, 0));
-
-        while let Some(&(index, cursor)) = stack.last() {
-            let node = &declaration.nodes[index];
-            let children = node.children();
-            if let Some(child) = children.get(cursor).copied().flatten() {
-                stack.last_mut().expect("active node").1 += 1;
-                if child >= count {
-                    return Err(ExpressionPrepareError::InvalidReference);
-                }
-                if visiting[child] {
-                    return Err(ExpressionPrepareError::Cycle);
-                }
-                if kinds[child].is_none() {
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(ExpressionPrepareError::TooComplex);
-                    }
-                    visiting[child] = true;
-                    stack.push((child, 0));
-                }
-                continue;
-            }
-
-            // Cache subtree height as well as type. Cached children can conceal
-            // long paths when declaration order already matches dependencies.
-            let height = 1 + children
-                .iter()
-                .flatten()
-                .map(|&i| heights[i])
-                .max()
-                .unwrap_or(0);
-            if height > MAX_DEPTH {
-                return Err(ExpressionPrepareError::TooComplex);
-            }
-            heights[index] = height;
-            kinds[index] = Some(check_type(declaration, index, &kinds)?);
-
-            // The compiler emits each occurrence, including both lazy branches.
-            // Saturation makes even an exponentially shared DAG cheap to refuse
-            // before compilation without overflowing arithmetic or growing a plan.
-            operations[index] = children
-                .iter()
-                .flatten()
-                .fold(node.own_operation_count(), |total, &i| {
-                    (total + operations[i]).min(MAX_ITEMS + 1)
-                });
-            visiting[index] = false;
-            stack.pop();
-        }
-    }
-    Ok((kinds, operations))
+) -> Result<(DynamicPropertyKind, usize), ExpressionPrepareError> {
+    let mut validation = Validation::new(declaration)?;
+    while validation.step()?.is_some() {}
+    validation.output()
 }
 
 pub(super) async fn validate_declaration_async(
     declaration: &ExpressionDeclaration,
-) -> Result<(Vec<Option<DynamicPropertyKind>>, Vec<usize>), ExpressionPrepareError> {
-    if declaration.inputs.len() > MAX_ITEMS || declaration.nodes.len() > MAX_ITEMS {
-        return Err(ExpressionPrepareError::TooComplex);
-    }
-
+) -> Result<(DynamicPropertyKind, usize), ExpressionPrepareError> {
+    let mut validation = Validation::new(declaration)?;
     let mut budget = crate::services::asset_management::decode::DecodeBudget::default();
-    let mut names = HashSet::new();
-    for input in &declaration.inputs {
-        budget.advance(input.name.len()).await;
-        if input.name.is_empty() {
-            return Err(ExpressionPrepareError::EmptyInputName);
-        }
-        if !names.insert(input.name.as_str()) {
-            return Err(ExpressionPrepareError::DuplicateInputName);
-        }
-        if !supported(input.kind) {
-            return Err(ExpressionPrepareError::UnsupportedType);
-        }
+    while let Some(bytes) = validation.step()? {
+        budget.advance(bytes).await;
     }
-    if declaration.output >= declaration.nodes.len() {
-        return Err(ExpressionPrepareError::InvalidReference);
-    }
-
-    let (kinds, operations) = validate_graph_async(declaration).await?;
-    if operations[declaration.output] > MAX_ITEMS {
-        return Err(ExpressionPrepareError::TooComplex);
-    }
-    Ok((kinds, operations))
+    validation.output()
 }
 
-async fn validate_graph_async(
-    declaration: &ExpressionDeclaration,
-) -> Result<(Vec<Option<DynamicPropertyKind>>, Vec<usize>), ExpressionPrepareError> {
-    let count = declaration.nodes.len();
-    let mut kinds = vec![None; count];
-    let mut visiting = vec![false; count];
-    let mut heights = vec![0; count];
-    let mut operations = vec![0; count];
-    let mut stack = Vec::new();
+/// One iterative dependency walk. Both entry points check every node, including
+/// unused nodes, and only retain the output type and expanded instruction count.
+struct Validation<'a> {
+    declaration: &'a ExpressionDeclaration,
+    names: HashSet<&'a str>,
+    root: usize,
+    stack: Vec<(usize, usize)>,
+    kinds: Vec<Option<DynamicPropertyKind>>,
+    visiting: Vec<bool>,
+    heights: Vec<usize>,
+    operations: Vec<usize>,
+}
 
-    let mut budget = crate::services::asset_management::decode::DecodeBudget::default();
-    for root in 0..count {
-        budget.advance(0).await;
-        if kinds[root].is_some() {
-            continue;
+impl<'a> Validation<'a> {
+    fn new(declaration: &'a ExpressionDeclaration) -> Result<Self, ExpressionPrepareError> {
+        let count = declaration.nodes.len();
+        if declaration.inputs.len() > MAX_ITEMS || count > MAX_ITEMS {
+            return Err(ExpressionPrepareError::TooComplex);
         }
-        visiting[root] = true;
-        stack.push((root, 0));
 
-        while let Some(&(index, cursor)) = stack.last() {
-            budget.advance(0).await;
-            let node = &declaration.nodes[index];
-            let children = node.children();
-            if let Some(child) = children.get(cursor).copied().flatten() {
-                stack.last_mut().expect("active node").1 += 1;
-                if child >= count {
-                    return Err(ExpressionPrepareError::InvalidReference);
-                }
-                if visiting[child] {
-                    return Err(ExpressionPrepareError::Cycle);
-                }
-                if kinds[child].is_none() {
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(ExpressionPrepareError::TooComplex);
-                    }
-                    visiting[child] = true;
-                    stack.push((child, 0));
-                }
-                continue;
-            }
-
-            // Cache subtree height as well as type. Cached children can conceal
-            // long paths when declaration order already matches dependencies.
-            let height = 1 + children
-                .iter()
-                .flatten()
-                .map(|&i| heights[i])
-                .max()
-                .unwrap_or(0);
-            if height > MAX_DEPTH {
-                return Err(ExpressionPrepareError::TooComplex);
-            }
-            heights[index] = height;
-            kinds[index] = Some(check_type(declaration, index, &kinds)?);
-
-            // The compiler emits each occurrence, including both lazy branches.
-            // Saturation makes even an exponentially shared DAG cheap to refuse
-            // before compilation without overflowing arithmetic or growing a plan.
-            operations[index] = children
-                .iter()
-                .flatten()
-                .fold(node.own_operation_count(), |total, &i| {
-                    (total + operations[i]).min(MAX_ITEMS + 1)
-                });
-            visiting[index] = false;
-            stack.pop();
-        }
+        Ok(Self {
+            declaration,
+            names: HashSet::new(),
+            root: 0,
+            stack: Vec::new(),
+            kinds: vec![None; count],
+            visiting: vec![false; count],
+            heights: vec![0; count],
+            operations: vec![0; count],
+        })
     }
-    Ok((kinds, operations))
+
+    /// Process one name, root or dependency edge. The byte count lets the
+    /// cooperative driver budget long names as well as record counts.
+    fn step(&mut self) -> Result<Option<usize>, ExpressionPrepareError> {
+        let declaration = self.declaration;
+        if let Some(input) = declaration.inputs.get(self.names.len()) {
+            if input.name.is_empty() {
+                return Err(ExpressionPrepareError::EmptyInputName);
+            }
+            if !self.names.insert(input.name.as_str()) {
+                return Err(ExpressionPrepareError::DuplicateInputName);
+            }
+            if !supported(input.kind) {
+                return Err(ExpressionPrepareError::UnsupportedType);
+            }
+            return Ok(Some(input.name.len()));
+        }
+
+        let count = declaration.nodes.len();
+        let Some(&mut (index, ref mut cursor)) = self.stack.last_mut() else {
+            if declaration.output >= count {
+                return Err(ExpressionPrepareError::InvalidReference);
+            }
+            if self.root == count {
+                return Ok(None);
+            }
+            if self.kinds[self.root].is_none() {
+                self.visiting[self.root] = true;
+                self.stack.push((self.root, 0));
+            }
+            self.root += 1;
+            return Ok(Some(0));
+        };
+
+        let node = &declaration.nodes[index];
+        let children = node.children();
+        if let Some(child) = children.get(*cursor).copied().flatten() {
+            *cursor += 1;
+            if child >= count {
+                return Err(ExpressionPrepareError::InvalidReference);
+            }
+            if self.visiting[child] {
+                return Err(ExpressionPrepareError::Cycle);
+            }
+            if self.kinds[child].is_none() {
+                if self.stack.len() >= MAX_DEPTH {
+                    return Err(ExpressionPrepareError::TooComplex);
+                }
+                self.visiting[child] = true;
+                self.stack.push((child, 0));
+            }
+            return Ok(Some(0));
+        }
+
+        // Cached children can conceal long paths when declaration order matches dependencies.
+        let height = 1 + children
+            .iter()
+            .flatten()
+            .map(|&i| self.heights[i])
+            .max()
+            .unwrap_or(0);
+        if height > MAX_DEPTH {
+            return Err(ExpressionPrepareError::TooComplex);
+        }
+        self.heights[index] = height;
+        self.kinds[index] = Some(check_type(declaration, index, &self.kinds)?);
+
+        // Each occurrence expands, including lazy branches. Saturate before
+        // allocating instructions, even for an exponentially shared DAG.
+        self.operations[index] = children
+            .iter()
+            .flatten()
+            .fold(node.own_operation_count(), |total, &i| {
+                (total + self.operations[i]).min(MAX_ITEMS + 1)
+            });
+        self.visiting[index] = false;
+        self.stack.pop();
+        Ok(Some(0))
+    }
+
+    fn output(self) -> Result<(DynamicPropertyKind, usize), ExpressionPrepareError> {
+        let index = self.declaration.output;
+        let count = self.operations[index];
+        if count > MAX_ITEMS {
+            return Err(ExpressionPrepareError::TooComplex);
+        }
+        Ok((self.kinds[index].expect("output validated"), count))
+    }
 }
 
 impl PreparedExpression {
@@ -411,8 +348,7 @@ impl PreparedExpression {
     pub async fn prepare_async(
         declaration: &ExpressionDeclaration,
     ) -> Result<Self, ExpressionPrepareError> {
-        let (kinds, operations) = validate_declaration_async(declaration).await?;
-        let operation_count = operations[declaration.output];
+        let (output_kind, operation_count) = validate_declaration_async(declaration).await?;
         let (instructions, slots, output) =
             super::compilation::compile_async(declaration, operation_count).await;
         let mut inputs = Vec::with_capacity(declaration.inputs.len());
@@ -427,7 +363,7 @@ impl PreparedExpression {
             instructions: instructions.into(),
             slots,
             output,
-            output_kind: kinds[declaration.output].expect("output validated"),
+            output_kind,
         })
     }
 }

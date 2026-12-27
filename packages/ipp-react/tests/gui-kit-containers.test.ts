@@ -23,6 +23,9 @@ import {
   ScrollArea,
   Separator,
   TextLine,
+  WindowHeader,
+  WindowSidebar,
+  windowStackLayout,
   WindowControl,
   WindowControls,
   type DataGridColumn,
@@ -867,4 +870,101 @@ test("padded panel content and explicit framed bodies preserve identities when l
     TOKENS.inset * 2,
   );
   assert.equal(fields("content-panel/body").get("gap"), TOKENS.inset * 2);
+});
+
+test("Window stacks scroll a bounded set behind a pinned surface", () => {
+  const windows = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
+  const options = {
+    windows,
+    front: "b",
+    x: 1,
+    y: 1,
+    z: 2,
+    width: 8,
+    height: 6,
+    unitsPerMetre: 60,
+    behind: 2,
+    headerHeight: 36,
+    depthStep: 0.25,
+    sideStep: 0.25,
+  };
+  const first = windowStackLayout({ ...options, position: 0.3 });
+  assert.equal(first.position, 0.3);
+  assert.equal(first.max, 2);
+  assert.deepEqual(
+    first.slots.map(({ window, depth, x, y, z }) => [
+      window.id,
+      depth,
+      x,
+      y,
+      z,
+    ]),
+    [
+      ["c", 2, 1.5, 2.2, 1.5],
+      ["a", 1, 1.25, 1.6, 1.75],
+      ["b", 0, 1, 1, 2],
+    ],
+  );
+  const end = windowStackLayout({ ...options, position: 100 });
+  assert.equal(end.position, 2);
+  assert.deepEqual(
+    end.slots.map((s) => s.window.id),
+    ["e", "d", "b"],
+  );
+  assert.deepEqual(end.slots.at(-1), first.slots.at(-1));
+  const pick = windowStackLayout({ ...options, front: "e", position: -2 });
+  assert.equal(pick.position, 0);
+  assert.equal(pick.slots.at(-1)?.window, windows[4]);
+  assert.deepEqual(windowStackLayout({ ...options, windows: [] }).slots, []);
+  assert.throws(
+    () => windowStackLayout({ ...options, front: "missing" }),
+    RangeError,
+  );
+  assert.throws(
+    () => windowStackLayout({ ...options, windows: [...windows, ...windows] }),
+    RangeError,
+  );
+  assert.throws(
+    () => windowStackLayout({ ...options, depthStep: 0 }),
+    RangeError,
+  );
+});
+
+test("Window header keeps its status beside a clipped title and the rail starts below it", async () => {
+  const { world } = await render([
+    h(WindowHeader, {
+      key: "a",
+      id: "head",
+      title: "A long title",
+      width: 240,
+      height: 36,
+      status: { label: "Running", tone: "accent" },
+    }),
+    h(
+      WindowSidebar,
+      { key: "b", id: "rail", top: 36, width: 48, height: 220 },
+      h(WindowControl, { id: "close", kind: "close" }),
+    ),
+    h(WindowSidebar, {
+      key: "c",
+      id: "compact",
+      top: 36,
+      width: 220,
+      height: 48,
+      horizontal: true,
+    }),
+  ]);
+  assert.equal(world.fields("head/title", "GuiLayout").get("clip"), true);
+  assert.equal(
+    world.fields("head/status", "CanvasText").get("text"),
+    "Running",
+  );
+  assert.equal(
+    world.fields("head", "GuiBehavior").get("semantic_label"),
+    "A long title, Running",
+  );
+  assert.equal(world.fields("rail", "CanvasStyle").get("y"), 36);
+  assert.equal(world.fields("rail", "GuiLayout").get("kind"), 2);
+  assert.equal(world.fields("compact", "GuiLayout").get("kind"), 1);
+  assert.deepEqual(world.children("rail"), ["close"]);
 });

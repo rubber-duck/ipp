@@ -36,6 +36,7 @@ const stateFields: Record<GuiAgentKind, readonly string[]> = {
   textInput: [
     "text",
     "masked",
+    "sensitive",
     "read_only",
     "multiline",
     "purpose",
@@ -216,21 +217,14 @@ export function createGuiAgent(
         entity.components
           .filter((component) => kinds.has(component.component))
           .map((component) => ({
-            target: {
-              kind: "component" as const,
-              entity: entity.id,
-              component: component.component,
-            },
-            kinds: 8 | 32 | 64,
+            kind: "component" as const,
+            entity: entity.id,
+            component: component.component,
           })),
       );
       if (!targets.length) return { controls: [], observations: [observation] };
       watch = await client.watchLifecycle(targets, (event) => {
-        if (
-          event.kind === "event" &&
-          event.observation.kind === "component" &&
-          event.observation.change !== "updated"
-        )
+        if (event.kind === "event" && event.observation.kind === "component")
           changed.add(
             identity(event.observation.entity, event.observation.component),
           );
@@ -246,7 +240,7 @@ export function createGuiAgent(
       await watch.remove();
       const controls: GuiAgentControl[] = [];
       const watched = new Set(
-        targets.map(({ target }) => identity(target.entity, target.component)),
+        targets.map((target) => identity(target.entity, target.component)),
       );
       // The second read may discover additions that had no lifetime baseline.
       // Omitting those is incomplete discovery, especially for label uniqueness.
@@ -291,6 +285,7 @@ export function createGuiAgent(
             state[name] = value;
         }
         if (
+          state.sensitive ||
           state.masked ||
           state.purpose === 1 ||
           state.purpose === 2 ||

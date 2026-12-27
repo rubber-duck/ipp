@@ -621,9 +621,7 @@ export async function openCompositePage(
     await host.presentation.frame(view);
   };
 
-  /** Lifecycle notifications of watched overlays' `GuiBehavior`. */
-  const overlayChanges: { name: string; change: string }[] = [];
-  const subscriptions: { unsubscribe(): Promise<void> }[] = [];
+  const overlayChanges = new Map<string, { values: unknown[] }[]>();
   const watches: { remove(): Promise<unknown> }[] = [];
 
   /**
@@ -644,13 +642,10 @@ export async function openCompositePage(
       await panel.client.watchLifecycle(
         [
           {
-            target: {
-              kind: "value",
-              entity,
-              component: descriptor.id,
-              fields: offsets,
-            },
-            kinds: 128,
+            kind: "value",
+            entity,
+            component: descriptor.id,
+            fields: offsets,
           },
         ],
         (event) => {
@@ -693,7 +688,7 @@ export async function openCompositePage(
     window.removeEventListener("contextmenu", menus);
     detach();
     await input.close();
-    for (const subscription of subscriptions) await subscription.unsubscribe();
+
     for (const watch of watches) await watch.remove();
     for (const panel of panels.values()) await panel.log.close();
     await host.presentation.clear(view);
@@ -1057,38 +1052,22 @@ export async function openCompositePage(
      */
     async watchOverlay(name: string) {
       const { panel, entity } = entry(name);
-      subscriptions.push(
-        await panel.client.subscribeLifecycle(
-          {
-            entities: false,
-            components: true,
-            assets: false,
-            entity,
-            component: panel.client.components.GuiBehavior!.id,
-          },
-          (event) => {
-            if (event.observation.kind === "component")
-              overlayChanges.push({ name, change: event.observation.change });
-          },
-        ),
-      );
-    },
-    /**
-     * Wait until the watched overlay's `GuiBehavior` was observed updated at
-     * least `count` times; returns the changes observed.
-     */
-    async expectOverlayChanges(name: string, count: number) {
-      const changes = () =>
-        overlayChanges
-          .filter((item) => item.name === name)
-          .map((item) => item.change);
+      const records = await watchValuesOn(panel, entity, "GuiBehavior", [
+        "visible",
+      ]);
       await until(
-        () =>
-          changes().filter((change) => change === "updated").length >= count,
-        () =>
-          `Overlay ${name} changes ${json(changes())}, expected ${count} updates`,
+        () => records.length > 0,
+        () => "Overlay baseline missing",
       );
-      return changes();
+      overlayChanges.set(name, records);
+    },
+    async expectOverlayChanges(name: string, count: number) {
+      const records = overlayChanges.get(name)!;
+      await until(
+        () => records.length > count,
+        () => "Missing visibility changes for " + name,
+      );
+      return records.slice(1).map((record) => record.values[0]);
     },
     /**
      * Before the pointer moves onto (or off) a hint's parent: watch the

@@ -789,6 +789,51 @@ test("negative routing releases capture and later events are not blocked", async
   assert.deepEqual(state.unhandled, [{ kind: "key", key: "enter" }]);
 });
 
+test("custom hosts retain their gestures while an admitted GUI drag keeps capture", async (context) => {
+  const state = harness(context, undefined, undefined, {
+    acceptCanvasEvent: (event) => "clientX" in event && event.clientX < 140,
+  });
+  const point = { pointerId: 7, button: 0, clientY: 45 };
+  state.canvas.dispatch("keydown", { key: "Home" });
+  state.canvas.dispatch("wheel", { clientX: 220 });
+  state.canvas.dispatch("pointerdown", { ...point, clientX: 180 });
+  state.canvas.dispatch("pointerup", { ...point, clientX: 180 });
+  assert.equal(state.sent.length, 0);
+  state.canvas.dispatch("pointerdown", { ...point, clientX: 110 });
+  state.canvas.dispatch("pointermove", { ...point, clientX: 220, buttons: 1 });
+  state.canvas.dispatch("pointerup", { ...point, clientX: 220 });
+  await flush();
+  assert.deepEqual(
+    state.sent.map((input) => input.kind),
+    ["pointerDown", "pointerMove", "pointerUp"],
+  );
+});
+
+test("multiline submit mode preserves Shift+Enter and IME confirmation", async (context) => {
+  const state = harness(context, undefined, undefined, { submitOnEnter: true });
+  state.input.observeText({
+    fence,
+    multiline: true,
+    text: "ab",
+    masked: false,
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  state.area.dispatch("keydown", { key: "Enter", isComposing: true });
+  state.area.dispatch("keydown", { key: "Enter", shiftKey: true });
+  state.area.dispatch("keydown", { key: "Enter" });
+  state.area.dispatch("beforeinput", { inputType: "insertParagraph" });
+  await state.detach.flushText();
+  assert.deepEqual(state.sent, [{ kind: "key", key: "enter" }]);
+  assert.deepEqual(
+    state.edits.map((entry) => entry.edit),
+    [
+      { kind: "key", key: "enter" },
+      { kind: "key", key: "enter" },
+    ],
+  );
+});
+
 test("native editor receives focus without a Core blur and sends each edit once", async (context) => {
   const state = harness(context);
   state.canvas.focus();

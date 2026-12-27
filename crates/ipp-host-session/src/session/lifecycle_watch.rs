@@ -1,16 +1,13 @@
 //! Fixed-session target membership, sole typed ACKs and lease-preserving delivery.
 
 use crate::*;
-use ipp_core::services::reliable_output::{
-    OutputCharge, OutputFailure, OutputStatus, ReliableOutputLease,
-};
+use ipp_core::services::reliable_output::{OutputCharge, OutputFailure, OutputStatus};
 use ipp_core::systems::lifecycle_publisher::*;
 use ipp_protocol::world::lifecycle_watch::{
     self as wire, LifecycleWatchChange, LifecycleWatchRequest,
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     rc::{Rc, Weak},
 };
 
@@ -24,23 +21,8 @@ mod tests;
 
 pub(crate) struct SessionLifecycleWatch {
     output: LifecycleWatchOutput,
-    identity: Option<u64>,
-    members: BTreeMap<u64, Registration>,
-    pending_adds: BTreeMap<u64, PendingAdd>,
     /// The last value record handed to the outbox, until its transport completes it.
     delivering_value: Option<Weak<RefCell<reliable_output::ReplyReservation>>>,
-    #[cfg(test)]
-    registration_visits: usize,
-}
-
-struct Registration {
-    member: LifecycleWatchMember,
-    _metadata: ReliableOutputLease,
-}
-
-struct PendingAdd {
-    generations: Vec<u64>,
-    _metadata: ReliableOutputLease,
 }
 
 impl SessionLifecycleWatch {
@@ -54,46 +36,6 @@ impl SessionLifecycleWatch {
         self.delivering_value
             .as_ref()
             .is_some_and(|reservation| reservation.strong_count() != 0)
-    }
-
-    fn discard_add(&mut self, request: u64) {
-        if let Some(pending) = self.pending_adds.remove(&request) {
-            for generation in &pending.generations {
-                #[cfg(test)]
-                {
-                    self.registration_visits += 1;
-                }
-                self.members.remove(generation);
-            }
-        }
-    }
-
-    fn acknowledge_add(
-        &mut self,
-        request: u64,
-        baselines: &[LifecycleMembershipBaseline],
-    ) -> Result<(), String> {
-        let pending = self
-            .pending_adds
-            .remove(&request)
-            .ok_or("Missing lifecycle add request")?;
-        if pending.generations.len() != baselines.len() {
-            return Err("Lifecycle add baseline count mismatch".into());
-        }
-        for (generation, baseline) in pending.generations.iter().zip(baselines) {
-            #[cfg(test)]
-            {
-                self.registration_visits += 1;
-            }
-            let entry = self
-                .members
-                .get(generation)
-                .ok_or("Missing lifecycle add member")?;
-            if entry.member.id() != baseline.member || entry.member.target() != baseline.target {
-                return Err("Lifecycle add baseline identity mismatch".into());
-            }
-        }
-        Ok(())
     }
 }
 
@@ -111,7 +53,7 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                 .lifecycle_watch
                 .as_ref()
                 .ok_or("Missing lifecycle endpoint")?;
-            if watch.identity != Some(query.output) {
+            if watch.output.identity() != query.output {
                 return Err("Stale lifecycle diagnostic endpoint");
             }
             let traffic = watch.output.traffic().ok_or("Lifecycle tracking ended")?;
@@ -141,21 +83,6 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
         request: u64,
         control: LifecycleWatchRequest,
     ) -> Result<(), String> {
-        let original = self.session.request_origins[&request].0;
-        let result = self.prepare_lifecycle_membership(request, control);
-        if result.is_err()
-            && let Some(watch) = &mut self.session.lifecycle_watch
-        {
-            watch.discard_add(original);
-        }
-        result
-    }
-
-    fn prepare_lifecycle_membership(
-        &mut self,
-        request: u64,
-        control: LifecycleWatchRequest,
-    ) -> Result<(), String> {
         let world = self.world.world_ref();
         if control.world != world.into() {
             return Err("Lifecycle World does not match its session".into());
@@ -181,12 +108,7 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                     encoding,
                 )
                 .map_err(|error| format!("Lifecycle output unavailable: {error:?}"))?,
-                identity: None,
-                members: BTreeMap::new(),
-                pending_adds: BTreeMap::new(),
                 delivering_value: None,
-                #[cfg(test)]
-                registration_visits: 0,
             });
         }
         let watch = self
@@ -215,56 +137,12 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
         let mut members = Vec::with_capacity(count);
         let action = match control.change {
             LifecycleWatchChange::Add(targets) => {
-                let metadata = watch
-                    .output
-                    .account()
-                    .reserve(OutputCharge {
-                        entries: 0,
-                        bytes: count
-                            .checked_mul(std::mem::size_of::<u64>())
-                            .and_then(|bytes| {
-                                bytes.checked_add(
-                                    std::mem::size_of::<PendingAdd>()
-                                        + reliable_output::RESPONSE_METADATA_BYTES,
-                                )
-                            })
-                            .ok_or("Lifecycle add allocation overflow")?,
-                    })
-                    .map_err(|error| format!("Lifecycle add unavailable: {error:?}"))?;
-                watch.pending_adds.insert(
-                    original,
-                    PendingAdd {
-                        generations: Vec::with_capacity(count),
-                        _metadata: metadata,
-                    },
-                );
-                let pending = watch
-                    .pending_adds
-                    .get_mut(&original)
-                    .expect("prepared add request");
-                for (target, kinds) in targets {
-                    let metadata = watch
-                        .output
-                        .account()
-                        .reserve(OutputCharge {
-                            entries: 0,
-                            bytes: std::mem::size_of::<Registration>()
-                                + reliable_output::RESPONSE_METADATA_BYTES,
-                        })
-                        .map_err(|error| format!("Lifecycle member unavailable: {error:?}"))?;
-                    let member = watch
-                        .output
-                        .new_member(target, kinds)
-                        .map_err(|error| error.to_string())?;
-                    watch.identity = Some(member.id().output);
-                    pending.generations.push(member.id().generation);
-                    members.push(member.clone());
-                    watch.members.insert(
-                        member.id().generation,
-                        Registration {
-                            member,
-                            _metadata: metadata,
-                        },
+                for target in targets {
+                    members.push(
+                        watch
+                            .output
+                            .new_member(target)
+                            .map_err(|error| error.to_string())?,
                     );
                 }
                 LifecycleMembershipAction::Add
@@ -273,17 +151,15 @@ impl<P: HostServices> WorldSessionContext<'_, P> {
                 output,
                 generations,
             } => {
-                if watch.identity != Some(output) {
+                if watch.output.identity() != output {
                     return Err("Stale lifecycle endpoint".into());
                 }
                 for generation in generations {
                     members.push(
                         watch
-                            .members
-                            .get(&generation)
-                            .ok_or("Stale lifecycle member")?
-                            .member
-                            .clone(),
+                            .output
+                            .member(generation)
+                            .ok_or("Stale lifecycle member")?,
                     );
                 }
                 LifecycleMembershipAction::Remove
@@ -363,37 +239,7 @@ impl<P: HostServices> Host<P> {
                     if record.session != id {
                         return Err("Lifecycle session mismatch".into());
                     }
-                    if let LifecycleWatchRecordBody::Acknowledgement {
-                        request,
-                        action,
-                        result,
-                        ..
-                    } = &record.body
-                    {
-                        match (action, result) {
-                            (
-                                LifecycleMembershipAction::Add,
-                                LifecycleMembershipResult::Applied(baselines),
-                            ) => {
-                                watch.acknowledge_add(*request, baselines)?;
-                            }
-                            (LifecycleMembershipAction::Add, _) => {
-                                watch.discard_add(*request);
-                            }
-                            (
-                                LifecycleMembershipAction::Remove,
-                                LifecycleMembershipResult::Applied(baselines),
-                            ) => {
-                                for baseline in baselines {
-                                    watch.members.remove(&baseline.member.generation);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    let output = watch
-                        .identity
-                        .ok_or("Missing lifecycle endpoint identity")?;
+                    let output = watch.output.identity();
                     let size =
                         wire::encoded_size(output, &record).map_err(|error| error.to_string())?;
                     let encoding = wire::LIFECYCLE_WATCH_ENCODING;
@@ -466,7 +312,7 @@ impl<P: HostServices> Host<P> {
         }
         failures
             .into_iter()
-            .map(|(session, error)| (self.connection_for_session(session), error))
+            .map(|(session, error)| (self.connections.connection_for_session(session), error))
             .collect()
     }
 }

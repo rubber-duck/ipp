@@ -81,3 +81,50 @@ fn wheel_hit_path_is_bounded_before_encoding_or_decoding_entries() {
     truncated.pop();
     assert!(decode_host_response(&truncated, 1).is_err());
 }
+
+#[test]
+fn physical_keys_are_strictly_framed_and_validate_unicode_in_both_directions() {
+    fn event(character: char) -> GuiPhysicalRequest {
+        GuiPhysicalRequest::Event {
+            context: 9,
+            input: GuiPhysicalInput::Key {
+                key: GuiPhysicalKey::Character(character),
+                shift: true,
+            },
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Result<GuiPhysicalRequest, ProtocolError> {
+        Reader {
+            bytes,
+            at: 0,
+        }
+        .gui_physical_request()
+    }
+
+    // Frame length, event, context, key code, Unicode scalar and shift.
+    let mut bytes = vec![
+        16, 0, 0, 0, 2, 9, 0, 0, 0, 0, 0, 0, 0, 5, 13, 233, 0, 0, 0, 1,
+    ];
+    let mut writer = Writer::new(Vec::new());
+    writer.gui_physical_request(&event('é')).unwrap();
+    assert_eq!(writer.0, bytes);
+    assert_eq!(decode(&bytes).unwrap(), event('é'));
+
+    for end in 0..bytes.len() {
+        assert!(decode(&bytes[..end]).is_err());
+    }
+
+    bytes[15] = b'!';
+    let error = ProtocolError::Malformed("typeahead character");
+    assert_eq!(decode(&bytes).unwrap_err(), error);
+    assert_eq!(writer.gui_physical_request(&event('!')).unwrap_err(), error);
+
+    bytes[15] = b'X';
+    bytes[0] += 1;
+    bytes.push(0);
+    assert_eq!(
+        decode(&bytes),
+        Err(ProtocolError::Malformed("physical input trailing bytes"))
+    );
+}

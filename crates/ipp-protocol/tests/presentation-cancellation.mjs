@@ -230,7 +230,13 @@ function verifyTranscript(client, transcript, identity, cancel) {
       view,
       after_sequence: 0xffffffffffffffffn,
       publication: null,
-      capture: true,
+      capture: union(
+        client,
+        "PRESENTATION_CAPTURE_DISPLAY",
+        "presentation-capture",
+        70,
+        {},
+      ),
       after_outputs: [],
     },
   );

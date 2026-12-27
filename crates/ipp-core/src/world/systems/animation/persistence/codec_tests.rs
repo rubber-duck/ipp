@@ -124,6 +124,57 @@ fn version_nine_round_trips_transitions_directional_starts_and_contributions() {
 }
 
 #[test]
+fn restoration_remaps_transition_sources_and_structural_bindings() {
+    let mut state = live_and_frozen_state();
+    let mut structural = controller(3, false);
+    let driver = &mut structural.description.drivers[0];
+    driver.property = AnimationTrackTarget::EntityLink;
+    driver.weight = 1.0;
+    driver.reference_time = 0.0;
+    driver.entity_bindings = vec![EntityId::from_bits(10)];
+    state.controllers.push(structural);
+    state.next_id = 4;
+    let bytes = state.encode(1 << 20).unwrap();
+    let decoded = AnimationPersistentState::decode(&bytes, 1 << 20).unwrap();
+
+    let target = EntityId::from_bits(100);
+    let binding = EntityId::from_bits(101);
+    let mut ids = BTreeMap::from([(crate::EntityPersistentId(9), target)]);
+    assert!(decoded.clone().remap_entities(&ids).is_err());
+    ids.insert(crate::EntityPersistentId(10), binding);
+    let mut restored = decoded.remap_entities(&ids).unwrap();
+
+    for controller in &restored.controllers {
+        assert_eq!(controller.description.drivers[0].target, target);
+    }
+    assert_eq!(
+        restored.controllers[2].description.drivers[0].entity_bindings,
+        [binding]
+    );
+    for transition in &restored.transitions {
+        let controller = match &transition.source {
+            AnimationPersistentTransitionSource::Live(source) => source,
+            AnimationPersistentTransitionSource::Frozen {
+                bindings,
+                ..
+            } => bindings,
+        };
+        assert_eq!(controller.description.drivers[0].target, target);
+    }
+    assert!(
+        restored
+            .contributions
+            .iter()
+            .all(|value| value.target == target)
+    );
+    assert!(
+        frozen_values_mut(&mut restored)
+            .iter()
+            .all(|value| value.target == target)
+    );
+}
+
+#[test]
 fn controller_state_rejects_legacy_versions_and_keeps_large_binding_tables() {
     let mut state = AnimationPersistentState {
         next_id: 2,

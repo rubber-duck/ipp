@@ -183,7 +183,13 @@ def parser() -> argparse.ArgumentParser:
     )
     common(dev)
     dev.add_argument(
-        "name", choices=("gallery", "blender-viewer", "headless-client", "blender")
+        "name",
+        choices=(
+            "gallery",
+            "blender-viewer",
+            "headless-client",
+            "blender",
+        ),
     )
     dev.add_argument("url", nargs="?")
     dev.add_argument("--build", action="store_true", help="prepare without launching")
@@ -496,16 +502,10 @@ def make_plan(args: argparse.Namespace) -> Plan:
         if args.build:
             requested = list(dependencies)
         else:
-            if args.name == "gallery":
+            if args.name in ("gallery", "blender-viewer"):
                 command = operation(
                     "serve",
-                    "gallery",
-                    *([str(args.port)] if args.port is not None else []),
-                )
-            elif args.name == "blender-viewer":
-                command = operation(
-                    "serve",
-                    "blender-viewer",
+                    args.name,
                     *([str(args.port)] if args.port is not None else []),
                 )
             elif args.name == "headless-client":

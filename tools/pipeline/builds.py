@@ -14,7 +14,7 @@ from typing import Iterator
 from .artifacts import digest, source_identity, write_json
 from .catalog import PRODUCT_SCRIPTS, PROFILES, ProductScript
 from .model import ROOT
-from .processes import blender, node, run
+from .processes import node, run
 from .environment import development_python
 
 
@@ -367,107 +367,6 @@ def script_product(entry: ProductScript) -> None:
             )
 
 
-def gallery_platformer_assets(*, native: bool = False) -> None:
-    authoring = ROOT / "examples/demos/scenes/platformer/authoring"
-    name = "gallery-platformer-native-assets" if native else "gallery-platformer-assets"
-    with product(ROOT / "target" / name) as directory:
-        with tempfile.TemporaryDirectory(
-            prefix="platformer-export-", dir=ROOT / "target"
-        ) as exported:
-            run(
-                [
-                    blender(),
-                    "--background",
-                    "--factory-startup",
-                    "--python-exit-code",
-                    "17",
-                    str(authoring / "platformer.blend"),
-                    "--python",
-                    str(authoring / "export_platformer.py"),
-                    "--",
-                    exported,
-                ]
-            )
-            run(
-                [
-                    node(),
-                    "tools/assets/import-blender-scene.mjs",
-                    exported,
-                    str(directory),
-                    "--namespace",
-                    "platformer",
-                    "--world",
-                    "platformer.ipp",
-                    "--clips-only",
-                    "--system",
-                    "ipp.surface",
-                    "--system",
-                    "ipp.world-attachment",
-                    "--system",
-                    "ipp.lifecycle-publisher",
-                    *(["--native"] if native else []),
-                ]
-            )
-            shutil.copyfile(
-                Path(exported) / "pose-origins.json", directory / "pose-origins.json"
-            )
-        run(
-            [
-                development_python(),
-                str(authoring / "route.py"),
-                str(directory / "route.json"),
-            ]
-        )
-
-
-def cockpit_assets(*, native: bool = False) -> None:
-    """Import the cockpit's standard Blender export against its target contract."""
-    authoring = ROOT / "examples/demos/scenes/cockpit/authoring"
-    name = "demos-cockpit-native-assets" if native else "demos-cockpit-assets"
-    with product(ROOT / "target" / name) as directory:
-        with tempfile.TemporaryDirectory(
-            prefix="cockpit-export-", dir=ROOT / "target"
-        ) as exported:
-            run(
-                [
-                    blender(),
-                    "--background",
-                    "--factory-startup",
-                    "--python-exit-code",
-                    "17",
-                    str(authoring / "cockpit-projected.blend"),
-                    "--python",
-                    str(authoring / "export_projected.py"),
-                    "--",
-                    exported,
-                ]
-            )
-            run(
-                [
-                    node(),
-                    "tools/assets/import-blender-scene.mjs",
-                    exported,
-                    str(directory),
-                    "--namespace",
-                    "cockpit",
-                    "--world",
-                    "cockpit.ipp",
-                    "--system",
-                    "ipp.surface",
-                    "--system",
-                    "ipp.world-attachment",
-                    "--system",
-                    "ipp.lifecycle-publisher",
-                    *(["--native"] if native else []),
-                ]
-            )
-            metadata = json.loads((Path(exported) / "cockpit-runtime.json").read_text())
-            manifest_path = directory / "manifest.json"
-            manifest = json.loads(manifest_path.read_text())
-            manifest.update(metadata)
-            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-
-
 def build(name: str) -> None:
     """Prepare one `build:<name>` product; script products come from the catalog."""
     if name in PRODUCT_SCRIPTS:
@@ -496,10 +395,6 @@ def build(name: str) -> None:
                 f"ipp-{name.removesuffix('-instrumentation')}",
                 name.endswith("-instrumentation"),
             )
-    elif name in ("gallery-platformer-assets", "gallery-platformer-native-assets"):
-        gallery_platformer_assets(native=name == "gallery-platformer-native-assets")
-    elif name in ("demos-cockpit-assets", "demos-cockpit-native-assets"):
-        cockpit_assets(native=name == "demos-cockpit-native-assets")
     elif name in ("world-hosts", "scaling-host"):
         world_hosts(name == "scaling-host")
     elif name == "builtin-exporter":

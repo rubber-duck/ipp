@@ -2,15 +2,16 @@
 
 use super::{RenderReadAccess, RenderSystemState};
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemDependencyBinding, SystemId, SystemTeardownContext,
+    SystemUpdateContext, skeleton::SkeletonSystem, skinning::SkinningSystem,
 };
 
 /// Fresh runtime state owned by one World.
 #[derive(Default)]
 pub struct RenderSystem {
     pub(in crate::world) state: RenderSystemState,
-    bindings: crate::systems::SystemBindings<Self>,
+    skeleton: Option<SystemDependencyBinding<SkeletonSystem>>,
+    skinning: Option<SystemDependencyBinding<SkinningSystem>>,
     prepared_dirty: bool,
 }
 
@@ -23,41 +24,32 @@ impl RenderSystem {
 #[derive(Default)]
 pub struct RenderSystemFactory;
 
-impl SystemFactory for RenderSystemFactory {
-    fn id(&self) -> SystemId {
-        RenderSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    RenderSystemFactory for RenderSystem {
+        capabilities {
+            components [
+                PRESENTATION_GATE, UNLIT_MATERIAL, MESH_INSTANCE, UNLIT_TEXTURE, PBR_MATERIAL,
+                LIGHT, BASE_COLOR_TEXTURE, CUSTOM_MATERIAL, MESH_POSE,
+            ];
+            operations [Rendering];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::PRESENTATION_GATE,
-                crate::ComponentValue::UNLIT_MATERIAL,
-                crate::ComponentValue::MESH_INSTANCE,
-                crate::ComponentValue::UNLIT_TEXTURE,
-                crate::ComponentValue::PBR_MATERIAL,
-                crate::ComponentValue::LIGHT,
-                crate::ComponentValue::BASE_COLOR_TEXTURE,
-                crate::ComponentValue::CUSTOM_MATERIAL,
-                crate::ComponentValue::MESH_POSE,
-            ],
-            [crate::systems::WorldOperation::Rendering],
-        )
-    }
+        dependencies: &[
+            SystemDependency::After(SkeletonSystem::ID),
+            SystemDependency::After(SkinningSystem::ID),
+            SystemDependency::Required(crate::systems::geometry::GeometrySystem::ID),
+            SystemDependency::After(crate::systems::camera::CameraSystem::ID),
+            SystemDependency::After(crate::systems::particles::ParticleSystem::ID),
+            SystemDependency::After(crate::systems::data_bindings::DataBindingSystem::ID),
+            SystemDependency::After(crate::systems::plot::PlotSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        <RenderSystem as crate::systems::SystemBoundUpdate>::dependencies()
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(RenderSystem {
+        create(self, context) => RenderSystem {
             state: Default::default(),
-            bindings: crate::systems::SystemBindings::resolve(context)?,
+            skeleton: context.optional_dependency(SkeletonSystem::ID)?,
+            skinning: context.optional_dependency(SkinningSystem::ID)?,
             prepared_dirty: false,
-        }))
+        }
     }
 }
 
@@ -162,15 +154,11 @@ impl System for RenderSystem {
         report: &mut crate::WorldUpdateReport,
     ) {
         // The evaluated pass already observed final state; only changes
-        // committed after it (deferred removals, later numeric writes) or
+        // committed after it (including later numeric writes) or
         // pending resources prepare again.
         let needs_update = self.prepared_dirty || !self.state.entries_ready;
         if needs_update {
-            <Self as crate::systems::SystemBoundUpdate>::update_bound(
-                self,
-                self.bindings.get(),
-                context,
-            );
+            self.update(context);
         }
         report
             .render_state_changes
@@ -189,32 +177,22 @@ impl System for RenderSystem {
         self.state = Default::default();
     }
 
-    crate::system_update!(bindings);
-}
-
-#[crate::systems::system_update(
-    SystemDependency::Required(crate::systems::geometry::GeometrySystem::ID),
-    SystemDependency::After(crate::systems::camera::CameraSystem::ID),
-    SystemDependency::After(SystemId("ipp.particles")),
-    SystemDependency::After(crate::systems::data_bindings::DataBindingSystem::ID),
-    SystemDependency::After(crate::systems::plot::PlotSystem::ID)
-)]
-impl RenderSystem {
-    fn update(
-        &mut self,
-        ecs: crate::systems::SystemEcsAccess<'_>,
-        assets: &mut crate::services::asset_management::AssetManagementService,
-        skeleton: Option<&crate::systems::skeleton::SkeletonSystem>,
-        skinning: Option<&crate::systems::skinning::SkinningSystem>,
-        _dt: f64,
-    ) {
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let world = &*context.world.world;
+        let assets = context.world.asset_resources();
+        let skeleton = self
+            .skeleton
+            .and_then(|binding| context.dependency(binding));
+        let skinning = self
+            .skinning
+            .and_then(|binding| context.dependency(binding));
         if !self.state.entries_ready {
             let mut entries = std::mem::take(&mut self.state.entries);
             let mut debug_entries = std::mem::take(&mut self.state.debug_entries);
             let mut light_entries = std::mem::take(&mut self.state.light_entries);
             let mut diagnostics = std::mem::take(&mut self.state.compatibility_diagnostics);
             diagnostics.clear();
-            let read = RenderReadAccess::new(ecs.world, assets, &self.state);
+            let read = RenderReadAccess::new(world, assets, &self.state);
             let pending_resources = read.compile_entries(&mut entries);
             read.compile_auxiliary_entries(&mut debug_entries, &mut light_entries);
             diagnostics = read.prepare_render_diagnostics(diagnostics);
@@ -238,11 +216,11 @@ impl RenderSystem {
         diagnostics.extend(self.state.compatibility_diagnostics.iter().cloned());
         let mut written = 0;
         for entry in &self.state.entries {
-            entry.append(ecs.world, &mut items, &mut written);
+            entry.append(world, &mut items, &mut written);
         }
         items.truncate(written);
         let debug_items = {
-            let world = RenderReadAccess::new(ecs.world, assets, &self.state);
+            let world = RenderReadAccess::new(world, assets, &self.state);
             world.prepare_debug_render_items(debug_items)
         };
         self.prepared_dirty = false;

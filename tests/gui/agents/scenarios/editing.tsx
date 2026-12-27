@@ -349,6 +349,47 @@ export async function editingControls(
         null,
       "Agent snapshots redact even revealed passwords",
     );
+    // The password and OTP have separate filled fields. Revealing either
+    // must not change the protected image, including the mirrored slots.
+    async function protectedPixels() {
+      const frame = await host.presentation.captureProtected(view!, {
+        afterOutputs: [output],
+      });
+      const data = new Uint8Array(frame.pixels);
+      const black = (i: number) =>
+        data[i] === 0 &&
+        data[i + 1] === 0 &&
+        data[i + 2] === 0 &&
+        data[i + 3] === 255;
+      const bands: number[] = [];
+      let previous = -2;
+      for (let y = 0; y < 400; y++) {
+        if (![20, 40, 60, 80].every((x) => black((320 * y + x) * 4))) continue;
+        if (y !== previous + 1) bands.push(y);
+        previous = y;
+      }
+      check(
+        bands.length === 2,
+        "Password and OTP fields each have a black band: " + bands,
+      );
+      return data;
+    }
+    const safePassword = await protectedPixels();
+    // Exclude the adjacent Show/Hide button, whose caption also changes.
+    let changed = 0;
+    for (let y = 108; y < 128; y++)
+      for (let x = 12; x < 86; x++) {
+        const i = 4 * (320 * y + x);
+        if (masked[i + 1] !== revealed[i + 1]) changed++;
+        check(
+          safePassword[i] === 0 &&
+            safePassword[i + 1] === 0 &&
+            safePassword[i + 2] === 0 &&
+            safePassword[i + 3] === 255,
+          "Password glyphs and selection are protected",
+        );
+      }
+    check(changed > 10, "Reveal changed glyphs inside the protected field");
     const revealedFence = input.nativeText!.fence;
     passwordPurpose = "new-password";
     await draw(cybertronSkin(contract));
@@ -428,11 +469,17 @@ export async function editingControls(
       (await readSlotText()).join("") === "••••",
       "All populated masked slots render a bullet",
     );
+    const safeCode = await protectedPixels();
     otpMasked = false;
     await draw(cybertronSkin(contract));
     check(
       (await agent.query({ label: "Code" })).controls[0]?.state.text === null,
       "The semantic one-time code stays redacted with ordinary visual slots",
+    );
+    const safeSlots = await protectedPixels();
+    check(
+      safeCode.every((v, i) => v === safeSlots[i]),
+      "Revealing the code protects both its field and mirrored digits",
     );
     controlledCode = "123";
     await draw(cybertronSkin(contract));

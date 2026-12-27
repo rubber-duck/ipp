@@ -2,8 +2,7 @@
 
 use super::GeometrySystemState;
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemId, SystemTeardownContext, SystemUpdateContext,
 };
 
 /// Fresh runtime state owned by one World.
@@ -45,47 +44,35 @@ impl GeometrySystem {
 #[derive(Default)]
 pub struct GeometrySystemFactory;
 
-impl SystemFactory for GeometrySystemFactory {
-    fn id(&self) -> SystemId {
-        GeometrySystem::ID
-    }
+crate::systems::composition::system_factory! {
+    GeometrySystemFactory for GeometrySystem {
+        capabilities {
+            components [BOUNDING_GEOMETRY, PICKING_GEOMETRY];
+            operations [Geometry];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::BOUNDING_GEOMETRY,
-                crate::ComponentValue::PICKING_GEOMETRY,
-            ],
-            [crate::systems::WorldOperation::Geometry],
-        )
-    }
-
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::Required(SystemId("ipp.asset-dependencies")),
-            SystemDependency::Required(SystemId("ipp.final-propagation")),
-            SystemDependency::After(SystemId("ipp.skeleton")),
-            SystemDependency::After(SystemId("ipp.skinning")),
-            SystemDependency::After(SystemId("ipp.particles")),
+        dependencies: &[
+            SystemDependency::Required(crate::systems::asset_dependencies::AssetDependencySystem::ID),
+            SystemDependency::Required(crate::systems::hierarchy::FinalPropagationSystem::ID),
+            SystemDependency::After(crate::systems::skeleton::SkeletonSystem::ID),
+            SystemDependency::After(crate::systems::skinning::SkinningSystem::ID),
+            SystemDependency::After(crate::systems::particles::ParticleSystem::ID),
             SystemDependency::After(crate::systems::plot::PlotSystem::ID),
-        ]
-    }
+        ];
 
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        context.dependency::<crate::systems::asset_dependencies::AssetDependencySystem>(
-            crate::systems::asset_dependencies::AssetDependencySystem::ID,
-        )?;
-        Ok(Box::new(GeometrySystem {
-            plot: context
-                .dependency::<crate::systems::plot::PlotSystem>(
-                    crate::systems::plot::PlotSystem::ID,
-                )
-                .ok(),
-            ..Default::default()
-        }))
+        create(self, context) => {
+            context.dependency::<crate::systems::asset_dependencies::AssetDependencySystem>(
+                crate::systems::asset_dependencies::AssetDependencySystem::ID,
+            )?;
+            GeometrySystem {
+                plot: context
+                    .dependency::<crate::systems::plot::PlotSystem>(
+                        crate::systems::plot::PlotSystem::ID,
+                    )
+                    .ok(),
+                ..Default::default()
+            }
+        }
     }
 }
 

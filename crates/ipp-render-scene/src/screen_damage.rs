@@ -9,7 +9,7 @@ use crate::{
 use ipp_core::{
     HostRuntime, OutputRef,
     systems::{
-        canvas::{CanvasAffine, CanvasClip, CanvasPaintEntry, CanvasPrimitive},
+        canvas::{CanvasAffine, CanvasClip, CanvasPaintEntry, CanvasPrimitive, CanvasPublication},
         surface::SurfaceGeometry,
     },
 };
@@ -32,16 +32,55 @@ pub struct CanvasSurfaceView {
 
 type Rect = [u32; 4];
 
-/// Last complete contents of a renderer-owned presentation target. Discard when replacing the target.
-pub struct ScreenDamage {
+/// Canvas data used by prepared draws. A new publication may still share
+/// the exact immutable paint list. Attachment and view state are separate.
+pub struct CanvasInputs {
     output: OutputRef,
-    size: [u32; 2],
     extent: [f32; 2],
-    view: Option<CanvasSurfaceView>,
     resources: u64,
     paints: u64,
     entries: Arc<[Arc<CanvasPaintEntry>]>,
+}
+
+impl CanvasInputs {
+    /// Retain the identity of this paint list and its external resources.
+    pub fn new(canvas: &CanvasPublication) -> Self {
+        Self {
+            output: canvas.selection,
+            extent: canvas.logical_extent,
+            resources: canvas.resource_revision,
+            paints: canvas.paints_revision,
+            entries: canvas.entries.clone(),
+        }
+    }
+
+    fn same_resources(&self, canvas: &CanvasPublication) -> bool {
+        self.output == canvas.selection
+            && self.extent == canvas.logical_extent
+            && self.resources == canvas.resource_revision
+            && self.paints == canvas.paints_revision
+    }
+
+    /// Check inputs in constant time without hashing or comparing glyph data.
+    pub fn unchanged(&self, canvas: &CanvasPublication) -> bool {
+        Arc::ptr_eq(&self.entries, &canvas.entries) && self.same_resources(canvas)
+    }
+}
+
+/// Last contents of a persistent presentation target, plus optional backend
+/// commands for a complete direct draw. Discard when replacing the target.
+pub struct ScreenDamage<R> {
+    inputs: CanvasInputs,
+    size: [u32; 2],
+    view: Option<CanvasSurfaceView>,
     bounds: Vec<Rect>,
+    /// Only a complete, unlayered, unlit planar draw can populate this field.
+    pub prepared: Option<R>,
+    /// Eligible for replay. A partial redraw still needs one full draw.
+    pub recordable: bool,
+    /// The preceding frame used these exact inputs, so a separate recording
+    /// allocation can be justified even on a backend without reusable buffers.
+    pub repeated: bool,
 }
 
 /// A framebuffer scissor and the current painters that overlap it in publication order.
@@ -52,7 +91,15 @@ pub struct Repaint {
     pub indices: Vec<usize>,
 }
 
-impl ScreenDamage {
+impl<R> ScreenDamage<R> {
+    /// A deferred glyph needs another pass to switch to atlas coverage.
+    pub fn finish(mut self, glyphs: &crate::glyph_images::GlyphStatistics) -> Self {
+        if !self.recordable || glyphs.misses != glyphs.populates {
+            self.prepared = None;
+        }
+        self
+    }
+
     /// Compare the new Canvas and view with the contents of the same target.
     pub fn prepare(
         old: Option<Self>,
@@ -63,19 +110,22 @@ impl ScreenDamage {
     ) -> Option<(Self, Option<Repaint>)> {
         let canvas = scene.canvas;
         let extent = canvas.logical_extent;
-        let stable = old.filter(|old| {
-            old.output == canvas.selection
-                && old.size == size
-                && old.extent == extent
-                && old.view == view
-                && old.resources == canvas.resource_revision
-                && old.paints == canvas.paints_revision
+        let stable = old.filter(|last| {
+            last.size == size && last.view == view && last.inputs.same_resources(canvas)
         });
+        let planar = canvas.paints.is_empty()
+            && view
+                .as_ref()
+                .is_none_or(|v| v.geometry.exact_affine(0.).is_some());
         if stable
             .as_ref()
-            .is_some_and(|old| Arc::ptr_eq(&old.entries, &canvas.entries))
+            .is_some_and(|last| last.inputs.unchanged(canvas))
         {
-            return stable.map(|old| (old, None));
+            return stable.map(|mut last| {
+                last.repeated = true;
+                last.recordable = planar;
+                (last, None)
+            });
         }
         if scene.canvas.entries.iter().any(|e| {
             matches!(
@@ -108,7 +158,11 @@ impl ScreenDamage {
         }
         for (i, entry) in canvas.entries.iter().enumerate() {
             if let Some(old) = stable
-                && old.entries.get(i).is_some_and(|e| Arc::ptr_eq(e, entry))
+                && old
+                    .inputs
+                    .entries
+                    .get(i)
+                    .is_some_and(|e| Arc::ptr_eq(e, entry))
             {
                 bounds.push(old.bounds[i]);
                 continue;
@@ -148,13 +202,12 @@ impl ScreenDamage {
         });
         Some((
             Self {
-                output: canvas.selection,
+                inputs: CanvasInputs::new(canvas),
                 size,
-                extent,
                 view,
-                resources: canvas.resource_revision,
-                paints: canvas.paints_revision,
-                entries: canvas.entries.clone(),
+                prepared: None,
+                repeated: false,
+                recordable: planar && repaint.is_none(),
                 bounds,
             },
             repaint,

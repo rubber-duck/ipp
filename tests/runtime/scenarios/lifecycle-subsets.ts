@@ -20,14 +20,6 @@ async function failed(pending: Promise<unknown>): Promise<unknown> {
   return result;
 }
 
-function rename(entity: bigint, symbolicId: string) {
-  return {
-    kind: "setMetadata" as const,
-    entity: { kind: "handle" as const, id: entity },
-    metadata: { symbolicId, classes: [] },
-  };
-}
-
 export async function lifecycleSubsets(
   issuerHost: Host,
   observerHost: Host,
@@ -35,9 +27,16 @@ export async function lifecycleSubsets(
   probe: LifecycleTransportProbe,
 ) {
   const world = await issuerHost.createWorld({
-    selectedSystems: ["ipp.lifecycle-publisher"],
+    selectedSystems: ["ipp.lifecycle-publisher", "ipp.constraints"],
   });
   const issuer = await issuerHost.openWorld(world.reference);
+  const component = issuer.components.Scalar!.id;
+  const replaceScalar = (entity: bigint) => ({
+    kind: "insertComponent" as const,
+    entity: { kind: "handle" as const, id: entity },
+    component,
+    fields: [],
+  });
   const observer = await observerHost.openWorld(world.reference);
   const healthy = await healthyHost.openWorld(world.reference);
   let destroyed = false;
@@ -55,8 +54,9 @@ export async function lifecycleSubsets(
     const disposed = new Set<bigint>();
     const watch = await observer.watchLifecycle(
       entities.map((entity) => ({
-        target: { kind: "entity", entity },
-        kinds: 2,
+        kind: "component" as const,
+        entity,
+        component,
       })),
       (event) => {
         if (event.kind !== "event") return;
@@ -81,9 +81,7 @@ export async function lifecycleSubsets(
     );
 
     const held = probe.hold(observer.session);
-    successfulBatch(
-      await issuer.batch([rename(entities[0]!, "before-subset-ACK")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(entities[0]!)]));
     await held.waitFor(1);
     disposed.add(ids[0]!.generation);
     const first = watch.removeMembers([ids[0]!]);
@@ -103,9 +101,7 @@ export async function lifecycleSubsets(
       probe.requests(observer.session).removes === 1,
       "Duplicate removal retransmitted",
     );
-    successfulBatch(
-      await issuer.batch([rename(entities[1]!, "remaining-member")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(entities[1]!)]));
     await observer.inspectPage();
     check(
       visible.some((event) => event.member.generation === ids[1]!.generation),
@@ -114,7 +110,7 @@ export async function lifecycleSubsets(
 
     const peerEvents: LifecycleTargetEvent[] = [];
     const other = await observer.watchLifecycle(
-      [{ target: { kind: "entity", entity: entities[1]! }, kinds: 2 }],
+      [{ kind: "component" as const, entity: entities[1]!, component }],
       (event) => {
         if (event.kind === "event") peerEvents.push(event);
       },
@@ -137,9 +133,7 @@ export async function lifecycleSubsets(
       probe.requests(observer.session).removes === 3,
       "Overlapping removals did not share exact work",
     );
-    successfulBatch(
-      await issuer.batch([rename(entities[1]!, "other-user-survives")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(entities[1]!)]));
     await observer.inspectPage();
     check(
       peerEvents.length === 1,
@@ -147,7 +141,7 @@ export async function lifecycleSubsets(
     );
     const readdedEvents: LifecycleTargetEvent[] = [];
     const readded = await observer.watchLifecycle(
-      [{ target: { kind: "entity", entity: entities[0]! }, kinds: 2 }],
+      [{ kind: "component" as const, entity: entities[0]!, component }],
       (event) => {
         if (event.kind === "event") readdedEvents.push(event);
       },
@@ -158,9 +152,7 @@ export async function lifecycleSubsets(
     );
     await watch.removeMembers([ids[0]!]);
     await failed(watch.removeMembers([readded.baselines[0]!.member]));
-    successfulBatch(
-      await issuer.batch([rename(entities[0]!, "new-generation-survives")]),
-    );
+    successfulBatch(await issuer.batch([replaceScalar(entities[0]!)]));
     await observer.inspectPage();
     check(
       readdedEvents.length === 1,
@@ -181,11 +173,9 @@ export async function lifecycleSubsets(
 
     const paged = await observer.watchLifecycle(
       Array.from({ length: 2800 }, (_, index) => ({
-        target: {
-          kind: "entity" as const,
-          entity: entities[index % entities.length]!,
-        },
-        kinds: 4,
+        kind: "component" as const,
+        entity: entities[index % entities.length]!,
+        component,
       })),
       () => {},
     );

@@ -92,7 +92,9 @@ export class HtmlCanvasProducer {
       alpha: true,
       antialias: false,
       depth: false,
-      premultipliedAlpha: false,
+      // Hand off a premultiplied bitmap. The consumer unpacks straight
+      // colour exactly once when importing the canvas into its sRGB texture.
+      premultipliedAlpha: true,
       preserveDrawingBuffer: false,
     });
     if (!context || !("texElementSubImage2D" in context))
@@ -158,7 +160,7 @@ export class HtmlCanvasProducer {
       }
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
       gl.bindTexture(gl.TEXTURE_2D, this.#texture);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       // Default upload sizing also scales with the associated canvas; name

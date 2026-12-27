@@ -7,13 +7,16 @@ in vec3 v_color;
 {{#if weight}}{{weight_declarations}}{{/if}}
 uniform vec3 u_material;
 uniform float u_transparency;
+uniform bool u_ipp_hdr;
 uniform vec4 u_camera;
 uniform vec3 u_surface;
 uniform vec3 u_ambient;
 uniform vec4 u_lights[IPP_MAX_LIGHTS * 4];
 uniform int u_light_count;
 {{#if shadow}}{{shadow_declarations}}{{/if}}
-out vec4 out_color;
+layout(location = 0) out vec4 out_color;
+layout(location = 1) out vec4 ipp_receiver;
+// REFLECTION_RECEIVER
 const float PI = 3.141592653589793;
 
 vec3 safe_normalize(vec3 v) {
@@ -73,7 +76,7 @@ void main() {
         {{#if shadow}}{{shadow_body}}{{/if}}
         radiance += (diffuse + fresnel * distribution * visibility) * color_range.rgb * (nl * attenuation * shadow);
     }
-    // Direct-light subset uses unit exposure and clips before the standard sRGB transfer.
-    vec3 rgb = clamp(radiance, 0.0, 1.0);
+    ipp_receiver = ippReceiver(n, roughness, mix(0.04, 1.0, metallic));
+    vec3 rgb = clamp(radiance, 0.0, u_ipp_hdr ? 65504.0 : 1.0);
     out_color = vec4(rgb, 1.0 - u_transparency);
 }

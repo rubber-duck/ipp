@@ -92,15 +92,7 @@ fn ordinary_components_retain_exactly_one_payload_after_commit_and_unrelated_upd
         .map(|(_, entity)| material_addresses(&world, *entity))
         .collect();
     // No staged copy remains beside the single stored value after commit.
-    assert!(
-        world
-            .world
-            .state
-            .entities
-            .values()
-            .flat_map(|record| record.components.values())
-            .all(|state| state.staged.is_none())
-    );
+    assert!(world.world.state.changed.iter().next().is_none());
 
     clone_count::take();
     world
@@ -125,15 +117,7 @@ fn ordinary_components_retain_exactly_one_payload_after_commit_and_unrelated_upd
     for ((_, entity), expected) in entities.iter().zip(addresses) {
         assert_eq!(material_addresses(&world, *entity), expected);
     }
-    assert!(
-        world
-            .world
-            .state
-            .entities
-            .values()
-            .flat_map(|record| record.components.values())
-            .all(|state| state.staged.is_none())
-    );
+    assert!(world.world.state.changed.iter().next().is_none());
 }
 
 #[test]

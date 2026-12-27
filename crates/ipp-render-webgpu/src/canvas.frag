@@ -670,7 +670,12 @@ void main() {
             vec4 bytes=round(255.0*texelFetch(sampler2D(layer_pixels,nearest_sampler),pixel,0));
             if (any(notEqual(layer,bytes.xz + 256.0*bytes.yw))) discard;
         }
-        color = texture(sampler2D(pixels, pixel_sampler), uv);
+        if (paint.options.y == 2.5) {
+            uv = paint.paint_origin_scale.xy + local * paint.paint_origin_scale.zw;
+            color = vec4(texture(sampler2D(pixels, pixel_sampler), uv).r);
+        } else {
+            color = texture(sampler2D(pixels, pixel_sampler), uv);
+        }
         if (paint.options.y < 1.5) color.rgb *= color.a;
         color.rgb *= paint.tint.rgb;
         color *= paint.tint.a;

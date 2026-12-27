@@ -6,6 +6,7 @@ import {
   type BrowserBuildConfiguration,
 } from "../harness/browser.js";
 import { invoke } from "../harness/page-calls.js";
+import { exerciseSkeletonPalettes } from "./scenarios/skeleton-palettes.js";
 import { recordCapture } from "../harness/evidence.js";
 
 const workspace = resolve(process.cwd());
@@ -452,25 +453,6 @@ for (const configuration of ["render-instrumentation"] as const) {
             );
             return;
           }
-          const uploads = await call<{ rejected: { status: string } }>(
-            "uploadedFourJointScene",
-          );
-          assert.equal(
-            uploads.rejected.status,
-            "failed",
-            "malformed uploaded hierarchy rejects",
-          );
-          await capture("four-joints", 1);
-          assert.deepEqual(
-            await call("pixel", ["four-joints", 210, 138]),
-            [0, 255, 0],
-            "all four distinct joint transforms contribute after weight normalization",
-          );
-          assert.deepEqual(
-            await call("pixel", ["four-joints", 210, 250]),
-            [10, 14, 20],
-            "deformed square leaves the rest position",
-          );
         } finally {
           await call("close");
         }
@@ -478,3 +460,55 @@ for (const configuration of ["render-instrumentation"] as const) {
     );
   });
 }
+
+test("large rigs with independent high-ordinal palettes through worker/WASM/WebGL", {
+  timeout: 60_000,
+}, async (context) => {
+  const directory = resolve(
+    workspace,
+    "target/browser-build/render-instrumentation",
+  );
+  await runBrowserEnvironment(
+    "skinning-high-ordinals",
+    {
+      workspace,
+      build: {
+        name: "render-instrumentation",
+        generatedModule: resolve(directory, "generated.js"),
+        runtimeWasm: resolve(directory, "runtime.wasm"),
+        contractArtifact: resolve(directory, "contract.bin"),
+      },
+    },
+    context.signal,
+    async (environment) => {
+      const module = `${environment.urls.origin}/dist/tests/rendering/pages/skinning.js`;
+      const call = <T>(name: string, args: readonly unknown[] = []) =>
+        environment.execute(name, args, () =>
+          invoke<T>(environment.page, module, name, args),
+        );
+      const captures = new Set<string>();
+      try {
+        await call("initialize", [
+          {
+            generatedModuleUrl: environment.urls.generated,
+            workerScriptUrl: environment.urls.workerScript,
+            wasmUrl: environment.urls.wasm,
+          },
+        ]);
+        await exerciseSkeletonPalettes(call, async (label) => {
+          await call("capture", [label, 2]);
+          await recordCapture(
+            environment.page,
+            module,
+            environment.evidence.directory,
+            captures,
+            label,
+            { canvasSelector: "#skinning-canvas" },
+          );
+        });
+      } finally {
+        await call("close");
+      }
+    },
+  );
+});

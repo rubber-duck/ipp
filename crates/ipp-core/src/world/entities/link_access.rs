@@ -2,7 +2,7 @@
 
 use super::{EntityLink, EntityPlacement};
 use crate::world::mutation::commit_components;
-use crate::world::systems::{System, SystemEcsAccess, SystemRuntimeAccess, SystemWorldView};
+use crate::world::systems::{System, SystemRuntimeAccess, SystemWorldView};
 use crate::{EntityId, ErrorReason};
 
 impl SystemWorldView<'_> {
@@ -14,18 +14,6 @@ impl SystemWorldView<'_> {
     /// Traverse current siblings without reconstructing a second tree.
     pub fn entity_children(&self, parent: Option<EntityId>) -> impl Iterator<Item = EntityId> + '_ {
         self.authored.links.children(parent)
-    }
-}
-
-impl SystemEcsAccess<'_> {
-    /// Borrow the ordered link during local evaluation.
-    pub fn entity_link(&self, entity: EntityId) -> Option<&EntityLink> {
-        self.world.state.links.effective(entity)
-    }
-
-    /// Iterate siblings during local evaluation.
-    pub fn entity_children(&self, parent: Option<EntityId>) -> impl Iterator<Item = EntityId> + '_ {
-        self.world.state.links.children(parent)
     }
 }
 

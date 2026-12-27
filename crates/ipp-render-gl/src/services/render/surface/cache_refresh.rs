@@ -158,7 +158,7 @@ impl<D: RenderDevice> RenderService<D> {
                 cache.begin_publication();
                 cache.keep_waiting_surface(
                     CANVAS_SURFACE,
-                    &self.glyph_atlas,
+                    &mut self.glyph_atlas,
                     &mut self.glyph_frame,
                 );
                 cache.end_publication(&mut self.glyph_atlas);

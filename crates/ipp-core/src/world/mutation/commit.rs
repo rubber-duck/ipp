@@ -14,21 +14,13 @@ impl WorldContext<'_> {
         }
         for (entity, value) in cleanup {
             let component = value.type_id();
-            let Some(incarnation) = self
-                .world
-                .state
-                .entities
-                .get(&entity)
-                .and_then(|record| record.input(component))
-                .map(|input| input.incarnation)
-            else {
-                continue;
-            };
-            self.world
-                .state
-                .changed
-                .insert((entity, component), Some(incarnation));
-            self.world.state.prepared.insert((entity, component), value);
+            if let Some(incarnation) = self.world.state.component_incarnation(entity, component) {
+                self.world
+                    .state
+                    .changed
+                    .touch((entity, component), Some(incarnation))
+                    .candidate = Some(value);
+            }
         }
         if let Err(_error) = commit_components(
             self.world,
@@ -79,20 +71,17 @@ pub(in crate::world) fn commit_components(
         entities_state: std::mem::take(&mut world.state),
     };
     let mut cleanup = Vec::new();
-    // Staged copies of the batch move into the prepared values before any
-    // commit observer reads them.
-    staged.prepare_deferred_components();
-    let reservation = staged
-        .prepared
-        .iter()
-        .try_for_each(|(&(entity, component), value)| {
-            if value.type_id() == component {
-                world
-                    .components
-                    .try_reserve_component(component, entity.index() as usize + 1)?;
+    let reservation = staged.changed.iter().try_for_each(|(&(entity, component), change)| {
+        if let Some(value) = &change.candidate {
+            debug_assert_eq!(value.type_id(), component);
+            #[cfg(feature = "checked-invariants")]
+            if let Err(reason) = value.validate_lifecycle() {
+                panic!("checked invariant: component {component} of entity {} fails whole validation ({reason})", entity.to_bits());
             }
-            Ok::<_, ErrorReason>(())
-        });
+            world.components.try_reserve_component(component, entity.index() as usize + 1)?;
+        }
+        Ok::<_, ErrorReason>(())
+    });
     if let Err(error) = reservation {
         world.state = staged.entities_state;
         return Err(error);
@@ -136,19 +125,12 @@ pub(in crate::world) fn commit_components(
         if accept_component_cleanup {
             for (entity, value) in std::mem::take(&mut cleanup) {
                 let component = value.type_id();
-                let Some(incarnation) = staged
-                    .entities
-                    .get(&entity)
-                    .and_then(|record| record.input(component))
-                    .map(|input| input.incarnation)
-                else {
+                let Some(incarnation) = staged.component_incarnation(entity, component) else {
                     continue;
                 };
-                if staged.prepared.get(&(entity, component)) != Some(&value) {
-                    staged
-                        .changed
-                        .insert_if_absent((entity, component), Some(incarnation));
-                    staged.prepared.insert((entity, component), value);
+                let change = staged.changed.touch((entity, component), Some(incarnation));
+                if change.candidate.as_ref() != Some(&value) {
+                    change.candidate = Some(value);
                     changed = true;
                 }
             }
@@ -174,41 +156,27 @@ pub(in crate::world) fn commit_components(
         staged.links.release_retired(entity);
         staged.allocator.release(entity);
     }
-    for (&(entity, component), &previous) in staged.changed.iter() {
-        let next = staged
-            .entities
-            .get(&entity)
-            .and_then(|record| record.input(component))
-            .map(|input| input.incarnation);
-        if previous != next {
+    for (&(entity, component), change) in staged.changed.iter() {
+        if change.previous != staged.component_incarnation(entity, component) {
             world
                 .components
                 .clear(component, entity.index() as usize)
                 .expect("registered component");
         }
     }
-    for &(entity, component) in staged.entities_state.changed.keys() {
-        if let Some(value) = staged.entities_state.prepared.remove(&(entity, component)) {
+    for (&(entity, component), change) in staged.entities_state.changed.iter_mut() {
+        if let Some(value) = change.candidate.take() {
             world.components.set(entity.index() as usize, value);
-        } else if staged.evaluated_target == Some((entity, component)) {
+        } else if staged.entities_state.evaluated_target == Some((entity, component)) {
             // Validation and every before_commit observer ran against old storage.
             // No identity or resource change is permitted through this path.
             let result = world.components.write_numeric_properties(
                 component,
                 entity.index() as usize,
-                &staged.evaluated_properties,
+                &staged.entities_state.evaluated_properties,
             );
             debug_assert!(result.is_ok(), "validated numeric property patch");
             validation = validation.and(result);
-        }
-        // The staged copy is dropped once its value is installed.
-        if let Some(state) = staged
-            .entities_state
-            .entities
-            .get_mut(&entity)
-            .and_then(|record| record.components.get_mut(&component))
-        {
-            state.staged = None;
         }
     }
     staged.evaluated_target = None;
@@ -234,22 +202,24 @@ pub(in crate::world) fn commit_components(
         "post-commit handlers cannot request structural restoration"
     );
     for observation in std::mem::take(&mut staged.lifecycle_effects) {
-        instances.visit(current.as_deref_mut(), |system| {
-            system.lifecycle(
-                &systems::SystemLifecycleContext {
-                    world: systems::SystemWorldView {
-                        world,
-                        authored: &staged.entities_state,
+        instances.visit_selected(
+            &instances.operations.lifecycle,
+            current.as_deref_mut(),
+            |system| {
+                system.lifecycle(
+                    &systems::SystemLifecycleContext {
+                        world: systems::SystemWorldView {
+                            world,
+                            authored: &staged.entities_state,
+                        },
                     },
-                },
-                &observation,
-            );
-        });
+                    &observation,
+                );
+            },
+        );
     }
-    staged.changed.clear();
+    staged.changed = Default::default();
     staged.links.changed.clear();
-    staged.observed_components.clear();
-    staged.observed_writes.clear();
     world.state = staged.entities_state;
     validation
 }
@@ -266,16 +236,13 @@ impl systems::SystemRuntimeAccess<'_> {
         let incarnation = self
             .world
             .state
-            .entities
-            .get(&entity)
-            .and_then(|record| record.input(component))
-            .ok_or(ErrorReason::MissingComponent)?
-            .incarnation;
+            .component_incarnation(entity, component)
+            .ok_or(ErrorReason::MissingComponent)?;
         self.world
             .state
             .changed
-            .insert((entity, component), Some(incarnation));
-        self.world.state.prepared.insert((entity, component), value);
+            .touch((entity, component), Some(incarnation))
+            .candidate = Some(value);
         commit_components(
             self.world,
             &mut self.instances,
@@ -301,11 +268,8 @@ impl systems::SystemRuntimeAccess<'_> {
         let incarnation = self
             .world
             .state
-            .entities
-            .get(&entity)
-            .and_then(|record| record.input(component))
-            .ok_or(ErrorReason::MissingComponent)?
-            .incarnation;
+            .component_incarnation(entity, component)
+            .ok_or(ErrorReason::MissingComponent)?;
         debug_assert!(self.world.state.evaluated_target.is_none());
         self.world.state.evaluated_properties.clear();
         for (offset, value) in properties {
@@ -334,7 +298,7 @@ impl systems::SystemRuntimeAccess<'_> {
         self.world
             .state
             .changed
-            .insert((entity, component), Some(incarnation));
+            .touch((entity, component), Some(incarnation));
         commit_components(
             self.world,
             &mut self.instances,

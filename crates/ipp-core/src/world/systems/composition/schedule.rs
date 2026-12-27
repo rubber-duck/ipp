@@ -110,12 +110,56 @@ pub(in crate::world) struct SystemInstance {
     pub profile_slot: Option<usize>,
 }
 
+/// Mutation phases selected once per World, in dependency order.
+#[derive(Clone, Copy)]
+pub enum OperationHook {
+    /// Reserve delivery capacity before staging.
+    Effects,
+    /// Validate or stage inputs before applying a command.
+    Before,
+    /// Handle a domain command in place of generic mutation.
+    Apply,
+    /// Reconcile dependent state after an operation, including partial failure.
+    After,
+    /// Observe committed transitions after invalidation.
+    Lifecycle,
+}
+
+#[derive(Default)]
+pub(in crate::world) struct OperationSchedule {
+    pub effects: Vec<usize>,
+    pub before: Vec<usize>,
+    pub apply: Vec<usize>,
+    pub after: Vec<usize>,
+    pub lifecycle: Vec<usize>,
+}
+
 /// World-owned instances in their construction and update order.
 pub struct SystemSchedule {
     pub(in crate::world) instances: Vec<SystemInstance>,
+    pub(in crate::world) operations: OperationSchedule,
 }
 
 impl SystemSchedule {
+    pub(in crate::world) fn new(instances: Vec<SystemInstance>) -> Self {
+        let mut operations = OperationSchedule::default();
+        for (index, instance) in instances.iter().enumerate() {
+            for hook in instance.system.operation_hooks() {
+                match hook {
+                    OperationHook::Effects => operations.effects.push(index),
+                    OperationHook::Before => operations.before.push(index),
+                    OperationHook::Apply => operations.apply.push(index),
+                    OperationHook::After => operations.after.push(index),
+                    OperationHook::Lifecycle => operations.lifecycle.push(index),
+                }
+            }
+        }
+        Self {
+            instances,
+            operations,
+        }
+    }
+
     /// The immutable order used for every update of this World.
     pub fn ids(&self) -> impl ExactSizeIterator<Item = SystemId> + '_ {
         self.instances.iter().map(|instance| instance.id)
@@ -129,8 +173,6 @@ pub struct SystemCommandOutcome {
     pub session: u64,
     /// Caller correlation, with zero reserved for commands without replies.
     pub request_id: u64,
-    /// Successful commands before completion or the first failed command.
-    pub applied: usize,
     /// Actual applied-command result; failures do not imply rollback.
     pub result: Result<(), crate::ErrorReason>,
 }

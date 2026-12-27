@@ -4,9 +4,9 @@ import json
 import math
 import struct
 
-# The add-on ships without a generated contract, so this copies ipp-core's MAX_JOINTS
+# The add-on ships without a generated contract, so this copies ipp-core's MAX_SKIN_JOINTS
 # (services/asset_management/mod.rs); tools/check_repo.py compares the two.
-MAX_JOINTS = 32
+MAX_SKIN_JOINTS = 32
 
 
 def floats(values):
@@ -16,12 +16,22 @@ def floats(values):
     return struct.pack(f"<{len(values)}f", *values)
 
 
-def mesh_asset(positions, normals, uvs, joints, weights):
-    """Expanded triangle corners preserve material, UV and hard-normal seams."""
+def mesh_asset(positions, normals, uvs, joints, weights, *, colors=None, indices=None):
+    """Encode indexed triangles or, by default, expanded triangle corners."""
     count = len(positions)
-    if not 0 < count <= 65536 or count % 3:
-        raise ValueError("Mesh requires 1..65536 triangle-corner vertices")
+    if not 0 < count <= 65536:
+        raise ValueError("Mesh requires 1..65536 vertices")
+    if indices is None:
+        indices = range(count)
+    elif any(index < 0 or index >= count for index in indices):
+        raise ValueError("Mesh index outside vertex range")
+    if not len(indices) or len(indices) % 3:
+        raise ValueError("Mesh requires complete triangles")
     streams = [(0, 1, floats(v for p in positions for v in p))]
+    if colors is not None:
+        if len(colors) != count:
+            raise ValueError("Mesh color count must match positions")
+        streams.append((1, 1, floats(v for color in colors for v in color)))
     if uvs:
         streams.append((2, 2, floats(v for p in uvs for v in p)))
     streams.append((4, 1, floats(v for p in normals for v in p)))
@@ -32,12 +42,12 @@ def mesh_asset(positions, normals, uvs, joints, weights):
                 (6, 5, floats(v for p in weights for v in p)),
             ]
         )
-    header = b"IPPM" + struct.pack("<4I", 3, count, count, len(streams))
+    header = b"IPPM" + struct.pack("<4I", 3, count, len(indices), len(streams))
     descriptors = b"".join(
         struct.pack("<BBHI", sem, fmt, 0, len(data)) for sem, fmt, data in streams
     )
-    indices = struct.pack(f"<{count}H", *range(count))
-    return header + descriptors + b"".join(data for _, _, data in streams) + indices
+    index_data = struct.pack(f"<{len(indices)}H", *indices)
+    return header + descriptors + b"".join(data for _, _, data in streams) + index_data
 
 
 def joint_values(trs):
@@ -45,8 +55,8 @@ def joint_values(trs):
 
 
 def skeleton_asset(parents, rests):
-    if not 1 <= len(rests) <= MAX_JOINTS:
-        raise ValueError("Skeleton requires 1..32 joints")
+    if not rests:
+        raise ValueError("Skeleton requires at least one joint")
     return (
         b"IPPS"
         + struct.pack("<II", 1, len(rests))
@@ -66,14 +76,16 @@ def pose_asset(poses):
     )
 
 
-def skin_asset(matrices):
+def skin_asset(matrices, joints):
+    if not 1 <= len(joints) <= MAX_SKIN_JOINTS:
+        raise ValueError("Mesh skin palette requires 1..32 joints")
     return (
         b"IPPB"
         + struct.pack("<II", 1, len(matrices))
         + b"".join(
             struct.pack("<I", index)
             + floats(matrix[row][column] for column in range(4) for row in range(4))
-            for index, matrix in enumerate(matrices)
+            for index, matrix in zip(joints, matrices, strict=True)
         )
     )
 

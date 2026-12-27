@@ -349,41 +349,31 @@ impl<'a> AnimationReadAccess<'a> {
         if matches!(identity.property, AnimationTrackTarget::EntityLink) {
             return state.entities.contains_key(&identity.entity);
         }
+        let component = identity.property.component_target();
+        if state.component_incarnation(identity.entity, component) != Some(identity.incarnation) {
+            return false;
+        }
         if let [offset] = identity.property.indices()
             && removable_field(*offset)
         {
-            return state
-                .entities
-                .get(&identity.entity)
-                .and_then(|record| record.input(identity.property.component_target()))
-                .is_some_and(|input| input.incarnation == identity.incarnation)
-                && present_field(state.input_field(
-                    &self.world.components,
-                    identity.entity,
-                    identity.property.component_target(),
-                    *offset,
-                ));
+            return present_field(state.input_field(
+                &self.world.components,
+                identity.entity,
+                identity.property.component_target(),
+                *offset,
+            ));
         }
-        if identity
+        !identity
             .property
             .indices()
             .iter()
             .any(|key| removable_field(*key))
-            && !state
-                .input_value(
-                    &self.world.components,
-                    identity.entity,
-                    identity.property.component_target(),
-                )
-                .is_some_and(|v| self.read_animation_target(&identity.property, &v).is_ok())
-        {
-            return false;
-        }
-        state
-            .entities
-            .get(&identity.entity)
-            .and_then(|record| record.input(identity.property.component_target()))
-            .is_some_and(|input| input.incarnation == identity.incarnation)
+            || state
+                .input_value(&self.world.components, identity.entity, component)
+                .is_some_and(|value| {
+                    self.read_animation_target(&identity.property, &value)
+                        .is_ok()
+                })
     }
 
     pub(in crate::world::systems::animation) fn animation_binding_alive(
@@ -646,10 +636,7 @@ impl<'a> AnimationReadAccess<'a> {
                 AnimationValue::read(property, value)
             }
             AnimationTrackTarget::Joints(joints) => {
-                if joints.is_empty()
-                    || joints.len() > crate::MAX_JOINTS
-                    || joints.windows(2).any(|pair| pair[0] >= pair[1])
-                {
+                if joints.is_empty() || joints.windows(2).any(|pair| pair[0] >= pair[1]) {
                     return Err(ErrorReason::InvalidField);
                 }
                 let ComponentValue::Skeleton(skeleton) = value else {
@@ -720,14 +707,8 @@ impl<'a> AnimationReadAccess<'a> {
         if key.1 == ComponentValue::SKELETON {
             return false;
         }
-        let previous = staged.changed.get(&key).copied().flatten();
-        previous.is_some()
-            && previous
-                == staged
-                    .entities
-                    .get(&key.0)
-                    .and_then(|record| record.input(key.1))
-                    .map(|input| input.incarnation)
+        let previous = staged.changed.get(&key).and_then(|change| change.previous);
+        previous.is_some() && previous == staged.component_incarnation(key.0, key.1)
     }
 
     pub(in crate::world) fn validate_animation_changes(

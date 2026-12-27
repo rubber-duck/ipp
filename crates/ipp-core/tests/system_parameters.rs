@@ -1,49 +1,50 @@
-//! Generated parameter adapters execute against real Host-owned Systems and services.
+//! Explicit System dependencies and callback access on real Host-owned Worlds.
 
 use ipp_core::systems::*;
-use std::{
-    marker::PhantomData,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 mod support;
 
-struct ParameterFactory<T: System + SystemBoundUpdate> {
+struct Fixture<F> {
     id: SystemId,
-    create: Box<dyn Fn(SystemBindings<T>) -> T + Send + Sync>,
-    marker: PhantomData<fn() -> T>,
+    dependencies: &'static [SystemDependency],
+    create: F,
 }
 
-impl<T: System + SystemBoundUpdate> SystemFactory for ParameterFactory<T> {
+impl<F, T> SystemFactory for Fixture<F>
+where
+    T: System,
+    F: Fn(&SystemInitContext<'_>) -> Result<T, SystemInitError> + Send + Sync,
+{
     fn id(&self) -> SystemId {
         self.id
     }
 
     fn dependencies(&self) -> &[SystemDependency] {
-        T::dependencies()
+        self.dependencies
     }
 
     fn create(
         &self,
         context: &mut SystemInitContext<'_>,
     ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new((self.create)(SystemBindings::resolve(context)?)))
+        Ok(Box::new((self.create)(context)?))
     }
 }
 
-fn factory<T: System + SystemBoundUpdate>(
+fn factory<T: System>(
     id: SystemId,
-    create: impl Fn(SystemBindings<T>) -> T + Send + Sync + 'static,
+    dependencies: &'static [SystemDependency],
+    create: impl Fn(&SystemInitContext<'_>) -> Result<T, SystemInitError> + Send + Sync + 'static,
 ) -> Arc<dyn SystemFactory> {
-    Arc::new(ParameterFactory {
+    Arc::new(Fixture {
         id,
-        create: Box::new(create),
-        marker: PhantomData,
+        dependencies,
+        create,
     })
 }
 
 struct Source {
-    bindings: SystemBindings<Self>,
     count: u64,
 }
 
@@ -51,15 +52,10 @@ impl Source {
     const ID: SystemId = SystemId("test.parameter-source");
 }
 
-#[ipp_core::systems::system_update]
-impl Source {
-    fn update(&mut self, _ecs: SystemEcsAccess<'_>, _dt: f64) {
+impl System for Source {
+    fn update(&mut self, _: &mut SystemUpdateContext<'_, '_>) {
         self.count += 1;
     }
-}
-
-impl System for Source {
-    ipp_core::system_update!(bindings);
 
     fn save_persistent_state(
         &self,
@@ -88,85 +84,45 @@ impl System for Source {
     }
 }
 
-ipp_core::system_parameter!(Source);
-
 type Seen = Arc<Mutex<Vec<(ipp_core::WorldId, u64, f64)>>>;
 
 struct Dependent {
-    bindings: SystemBindings<Self>,
+    source: SystemDependencyBinding<Source>,
     seen: Seen,
 }
 
-#[ipp_core::systems::system_update]
-impl Dependent {
-    fn update(
-        &mut self,
-        ecs: SystemEcsAccess<'_>,
-        source: &Source,
-        io: &mut ipp_core::services::io::IoService,
-        assets: &mut ipp_core::services::asset_management::AssetManagementService,
-        dt: f64,
-    ) {
-        let _ = io;
-        let _ = assets;
-        self.seen.lock().unwrap().push((ecs.id(), source.count, dt));
-    }
-}
-
 impl System for Dependent {
-    ipp_core::system_update!(bindings);
-}
-
-struct Optional {
-    bindings: SystemBindings<Self>,
-    absent: Arc<Mutex<bool>>,
-}
-
-#[ipp_core::systems::system_update]
-impl Optional {
-    fn update(&mut self, _ecs: SystemEcsAccess<'_>, source: Option<&Source>, _dt: f64) {
-        *self.absent.lock().unwrap() = source.is_none();
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let source = context.dependency(self.source).unwrap();
+        self.seen
+            .lock()
+            .unwrap()
+            .push((context.world.id(), source.count, context.dt()));
     }
 }
 
-impl System for Optional {
-    ipp_core::system_update!(bindings);
-}
-
-struct DuplicateService {
-    bindings: SystemBindings<Self>,
-}
-
-#[ipp_core::systems::system_update]
-impl DuplicateService {
-    fn update(
-        &mut self,
-        _ecs: SystemEcsAccess<'_>,
-        _one: &ipp_core::services::io::IoService,
-        _two: &mut ipp_core::services::io::IoService,
-        _dt: f64,
-    ) {
-    }
-}
-
-impl System for DuplicateService {
-    ipp_core::system_update!(bindings);
+fn dependent(seen: Seen) -> Arc<dyn SystemFactory> {
+    factory(
+        SystemId("test.dependent"),
+        &[SystemDependency::Required(Source::ID)],
+        move |context| {
+            Ok(Dependent {
+                source: context.dependency(Source::ID)?,
+                seen: seen.clone(),
+            })
+        },
+    )
 }
 
 #[test]
-fn typed_parameters_generate_order_and_borrow_independent_mutable_services() {
+fn explicit_dependencies_keep_world_local_order_and_time() {
     let seen = Seen::default();
-    let output = seen.clone();
     let mut factories = compiled_system_factories();
-    factories.push(factory(SystemId("test.dependent"), move |bindings| {
-        Dependent {
-            bindings,
-            seen: output.clone(),
-        }
-    }));
-    factories.push(factory(Source::ID, |bindings| Source {
-        bindings,
-        count: 0,
+    factories.push(dependent(seen.clone()));
+    factories.push(factory(Source::ID, &[], |_| {
+        Ok(Source {
+            count: 0,
+        })
     }));
     let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();
     let one = host
@@ -188,35 +144,30 @@ fn typed_parameters_generate_order_and_borrow_independent_mutable_services() {
         *seen.lock().unwrap(),
         [(one, 1, 0.25), (one, 2, 0.5), (two, 1, 0.75)]
     );
-    assert_eq!(
-        Dependent::dependencies(),
-        &[SystemDependency::Required(Source::ID)]
-    );
 }
 
 #[test]
-fn optional_parameter_absence_is_valid_but_required_metadata_rejects_it() {
-    let absent = Arc::new(Mutex::new(false));
-    let output = absent.clone();
-    let mut factories = compiled_system_factories();
-    factories.push(factory(SystemId("test.optional"), move |bindings| {
-        Optional {
-            bindings,
-            absent: output.clone(),
-        }
-    }));
-    let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();
-    let world = host
-        .create_world(Default::default(), &[SystemId("test.optional")])
+fn missing_optional_predecessors_are_supported_and_required_ones_rejected() {
+    let mut host = ipp_core::HostRuntime::new();
+    let id = host
+        .create_world(
+            Default::default(),
+            &[asset_dependencies::AssetDependencySystem::ID],
+        )
         .unwrap();
-    host.world_mut(world).unwrap().step(0.0).unwrap();
-    assert!(*absent.lock().unwrap());
+    host.world_mut(id).unwrap().step(0.0).unwrap();
+    assert!(matches!(
+        host.create_world(Default::default(), &[look_at::LookAtSystem::ID]),
+        Err(ipp_core::WorldConstructionError::Systems(
+            SystemScheduleError::MissingRequired {
+                required: hierarchy::HierarchySystem::ID,
+                ..
+            }
+        ))
+    ));
 
     let mut factories = compiled_system_factories();
-    factories.push(factory(SystemId("test.dependent"), |bindings| Dependent {
-        bindings,
-        seen: Seen::default(),
-    }));
+    factories.push(dependent(Seen::default()));
     assert!(matches!(
         crate::support::task_scheduler::with_factories(factories),
         Err(SystemScheduleError::MissingRequired {
@@ -227,27 +178,13 @@ fn optional_parameter_absence_is_valid_but_required_metadata_rejects_it() {
 }
 
 #[test]
-fn duplicate_service_parameters_reject_during_initialization() {
-    let mut factories = compiled_system_factories();
-    factories.push(factory(SystemId("test.duplicate"), |bindings| {
-        DuplicateService {
-            bindings,
-        }
-    }));
-    let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();
-    assert!(
-        host.create_world(Default::default(), &[SystemId("test.duplicate")])
-            .is_err()
-    );
-}
-
-#[test]
 fn extension_system_state_round_trips_through_generic_world_file_sections() {
     use ipp_core::services::world_serialization::{WorldGraphSnapshot, WorldLoadOptions};
     let mut factories = compiled_system_factories();
-    factories.push(factory(Source::ID, |bindings| Source {
-        bindings,
-        count: 0,
+    factories.push(factory(Source::ID, &[], |_| {
+        Ok(Source {
+            count: 0,
+        })
     }));
     let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();
     let original = host
@@ -343,7 +280,6 @@ mod effective_observations {
     type Observations = Arc<Mutex<Vec<(&'static str, f32)>>>;
 
     struct EffectiveObserver {
-        bindings: SystemBindings<Self>,
         targets: Targets,
         seen: Observations,
     }
@@ -365,20 +301,15 @@ mod effective_observations {
             .unwrap()
     }
 
-    #[ipp_core::systems::system_update(SystemDependency::Required(SystemId("ipp.constraints")))]
-    impl EffectiveObserver {
-        fn update(&mut self, ecs: SystemEcsAccess<'_>, _dt: f64) {
+    impl System for EffectiveObserver {
+        fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
             if let Some((_, target)) = *self.targets.lock().unwrap() {
                 self.seen.lock().unwrap().push((
                     "typed-update",
-                    scalar(ecs.inspect_effective(target).unwrap()),
+                    scalar(context.world.inspect_effective(target).unwrap()),
                 ));
             }
         }
-    }
-
-    impl System for EffectiveObserver {
-        ipp_core::system_update!(bindings);
 
         fn after_commit(&mut self, context: &mut SystemCommitContext<'_>) {
             if context.is_evaluated()
@@ -436,10 +367,12 @@ mod effective_observations {
         let mut factories = compiled_system_factories();
         factories.push(factory(
             SystemId("test.effective-observer"),
-            move |bindings| EffectiveObserver {
-                bindings,
-                targets: observed_targets.clone(),
-                seen: observed_values.clone(),
+            &[SystemDependency::Required(SystemId("ipp.constraints"))],
+            move |_| {
+                Ok(EffectiveObserver {
+                    targets: observed_targets.clone(),
+                    seen: observed_values.clone(),
+                })
             },
         ));
         let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();

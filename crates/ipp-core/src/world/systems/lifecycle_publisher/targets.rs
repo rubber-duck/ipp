@@ -1,39 +1,32 @@
-use super::{ComponentLifecycleKind, EntityLifecycleKind, LifecycleObservation};
+use super::LifecycleObservation;
 use crate::components::schema::{FieldKind, FieldValue};
 use crate::{ComponentValue, EntityId, WorldRef};
 use std::sync::Arc;
 
-/// One exact generational entity, entity/type pair or set of a component's
-/// schema fields; lifecycle targets retain no component value.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LifecycleWatchTarget {
-    /// Entity transitions only.
-    Entity(EntityId),
-    /// Effective component transitions only; the entity generation never follows reuse.
-    Component(EntityId, u16),
-    /// Current values of these fields of one component, reported with
-    /// [`LifecycleWatchRecordBody::Value`] whenever they differ at frame end from
-    /// the values last reported to the member. Offsets ascend strictly and name
-    /// exposed schema fields of the component, never rows or named properties;
-    /// the entity generation never follows reuse.
-    Value(EntityId, u16, Arc<[u32]>),
+/// One exact entity/component pair. Lifetime transitions and frame-end
+/// fields share membership but have independent delivery rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleWatchTarget {
+    /// Generational identity. Never follows reuse.
+    pub entity: EntityId,
+    /// Component type in the selected World.
+    pub component: u16,
+    /// Observe component lifetime changes and entity deletion.
+    pub lifetime: bool,
+    /// Optional schema field offsets in ascending order.
+    pub fields: Arc<[u32]>,
 }
 
 impl LifecycleWatchTarget {
     pub(super) fn valid(&self) -> bool {
-        match self {
-            Self::Entity(entity) => entity.to_bits() != 0,
-            Self::Component(entity, component) => entity.to_bits() != 0 && *component != 0,
-            Self::Value(entity, component, fields) => {
-                entity.to_bits() != 0
-                    && *component != 0
-                    && !fields.is_empty()
-                    && fields.windows(2).all(|pair| pair[0] < pair[1])
-                    && fields
-                        .iter()
-                        .all(|&offset| Self::value_field(*component, offset))
-            }
-        }
+        self.entity.to_bits() != 0
+            && self.component != 0
+            && (self.lifetime || !self.fields.is_empty())
+            && self.fields.windows(2).all(|pair| pair[0] < pair[1])
+            && self
+                .fields
+                .iter()
+                .all(|&offset| Self::value_field(self.component, offset))
     }
 
     /// Whether a value target may observe this field: an exposed schema field,
@@ -43,93 +36,6 @@ impl LifecycleWatchTarget {
             && crate::components::rows::row_region(offset).is_none()
             && ComponentValue::has_field(component, offset)
             && ComponentValue::validate_field(component, offset, FieldKind::Rows).is_err()
-    }
-
-    pub(super) fn observation(observation: &LifecycleObservation) -> Option<Self> {
-        match observation {
-            LifecycleObservation::Entity {
-                entity,
-                ..
-            } => Some(Self::Entity(*entity)),
-            LifecycleObservation::Component {
-                entity,
-                component,
-                ..
-            } => Some(Self::Component(*entity, *component)),
-            LifecycleObservation::Asset {
-                ..
-            } => None,
-        }
-    }
-}
-
-/// Validated entity/component transition mask, applied before output allocation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LifecycleWatchKinds(u8);
-
-impl LifecycleWatchKinds {
-    /// Fresh entity identities.
-    pub const ENTITY_CREATED: Self = Self(1);
-    /// Changed authored entity metadata.
-    pub const ENTITY_METADATA_CHANGED: Self = Self(2);
-    /// Retired entity identities.
-    pub const ENTITY_DELETED: Self = Self(4);
-    /// Previously absent effective components.
-    pub const COMPONENT_INSERTED: Self = Self(8);
-    /// Value edits within an incarnation.
-    pub const COMPONENT_UPDATED: Self = Self(16);
-    /// Effective incarnation replacements.
-    pub const COMPONENT_REPLACED: Self = Self(32);
-    /// Removed effective components.
-    pub const COMPONENT_REMOVED: Self = Self(64);
-    /// Component lifetime loss, excluding insertion and value edits.
-    pub const COMPONENT_RETIRED: Self = Self(32 | 64);
-    /// Changed field values of a value target, the only kind a value target selects.
-    pub const VALUE_CHANGED: Self = Self(128);
-
-    /// Reject empty wire-independent bit sets.
-    pub fn from_bits(bits: u8) -> Option<Self> {
-        (bits != 0).then_some(Self(bits))
-    }
-
-    /// Stable semantic bits; codecs own their wire representation.
-    pub fn bits(self) -> u8 {
-        self.0
-    }
-
-    pub(super) fn valid_for(self, target: &LifecycleWatchTarget) -> bool {
-        let supported = match target {
-            LifecycleWatchTarget::Entity(_) => 7,
-            LifecycleWatchTarget::Component(_, _) => 120,
-            LifecycleWatchTarget::Value(_, _, _) => 128,
-        };
-        self.0 != 0 && self.0 & !supported == 0
-    }
-
-    pub(super) fn matches(self, observation: &LifecycleObservation) -> bool {
-        let bit = match observation {
-            LifecycleObservation::Entity {
-                kind,
-                ..
-            } => match kind {
-                EntityLifecycleKind::Created => 1,
-                EntityLifecycleKind::MetadataChanged => 2,
-                EntityLifecycleKind::Deleted => 4,
-            },
-            LifecycleObservation::Component {
-                kind,
-                ..
-            } => match kind {
-                ComponentLifecycleKind::Inserted => 8,
-                ComponentLifecycleKind::Updated => 16,
-                ComponentLifecycleKind::Replaced => 32,
-                ComponentLifecycleKind::Removed => 64,
-            },
-            LifecycleObservation::Asset {
-                ..
-            } => 0,
-        };
-        self.0 & bit != 0
     }
 }
 
@@ -147,11 +53,6 @@ pub struct LifecycleWatchId {
 /// A value target reports the lifetime of its component, as a component target does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleTargetLifetime {
-    /// Entity membership includes whether that exact generation exists.
-    Entity {
-        /// Whether the exact entity generation is currently occupied.
-        live: bool,
-    },
     /// Missing entity and missing component remain distinguishable.
     Component {
         /// Whether the containing entity generation is currently occupied.
@@ -232,15 +133,9 @@ pub struct LifecycleWatchEncoding {
 impl LifecycleWatchEncoding {
     /// Encoded capacity of one baseline for `target`, or `None` on overflow.
     pub fn baseline_capacity(&self, target: &LifecycleWatchTarget) -> Option<usize> {
-        match target {
-            LifecycleWatchTarget::Entity(_) | LifecycleWatchTarget::Component(_, _) => {
-                Some(self.baseline_bytes)
-            }
-            LifecycleWatchTarget::Value(_, _, fields) => self
-                .baseline_field_bytes
-                .checked_mul(fields.len())?
-                .checked_add(self.baseline_bytes),
-        }
+        self.baseline_field_bytes
+            .checked_mul(target.fields.len())?
+            .checked_add(self.baseline_bytes)
     }
 
     /// Encoded capacity of one value record carrying `values`, or `None` on

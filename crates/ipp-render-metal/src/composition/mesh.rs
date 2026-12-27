@@ -1,10 +1,9 @@
 //! Resolve immutable mesh resources and batch draws with identical bindings.
 
-use ipp_core::{HostRuntime, RenderItem, WorldPublicationId};
+use ipp_core::{HostRuntime, WorldPublicationId, systems::render::PublishedRenderItem};
 
 use super::{DrawResources, IDENTITY, MetalFrameSummary};
 use crate::{
-    assets::{MetalMesh, MetalTexture, asset},
     custom_mesh::CustomDraw,
     device::{Blend, Frame, Material, MeshBuffers, MeshStreams, Object},
     lighting::Lighting,
@@ -14,12 +13,12 @@ pub(super) fn submit_generated(
     draw: &mut DrawResources<'_>,
     mesh: &crate::derived_meshes::DerivedMesh,
     model: [f32; 16],
-    view: [f32; 16],
+    clip_from_mesh: [f32; 16],
     color: [f32; 4],
     custom: Option<CustomDraw<'_>>,
 ) {
     let mut material = Material {
-        clip_from_mesh: ipp_core::math::multiply(view, model),
+        clip_from_mesh,
         world_from_mesh: model,
         color,
         options: [0.0, mesh.vertex_mode, 0.0, 0.0],
@@ -117,45 +116,26 @@ pub(super) fn mesh_draw<'a>(
     publication: WorldPublicationId,
     view: [f32; 16],
     placement: [f32; 16],
-    draw: &RenderItem,
-    palette: Option<&'a [[f32; 16]]>,
-) -> Option<(MeshBindings<'a>, Material)> {
-    let mesh = asset::<MetalMesh>(host, publication, draw.mesh.asset)?;
-    let buffers = mesh.buffers.as_ref()?;
-    let (target, weight) = if let Some((key, weight)) = draw.pose {
-        let target = asset::<MetalMesh>(host, publication, key.asset)?;
-        if target.metadata.vertex_count() != mesh.metadata.vertex_count() {
-            return None;
-        }
-        (Some(target.buffers.as_ref()?), weight)
-    } else {
-        (None, 0.0)
-    };
-    let palette = if draw.skinned {
-        let palette = palette?;
-        let maximum = usize::from(mesh.metadata.max_joint_index()?);
-        if maximum >= palette.len() {
-            return None;
-        }
-        palette
-    } else {
-        std::slice::from_ref(&IDENTITY)
-    };
-    let texture = match draw.texture {
-        Some(key) => Some(
-            asset::<MetalTexture>(host, publication, key.asset)?
-                .texture
-                .as_ref()?,
-        ),
-        None => None,
-    };
+    item: &'a PublishedRenderItem,
+) -> Option<(
+    MeshBindings<'a>,
+    Material,
+    &'a ipp_core::services::asset_management::formats::mesh_metadata::MeshMetadata,
+)> {
+    let draw = &item.item;
+    let input = ipp_render_scene::assets::MeshInputs::resolve(
+        host,
+        publication,
+        item,
+        CustomDraw::resolve,
+    )?;
     let model = ipp_core::math::multiply(placement, draw.model);
     let material = Material {
         clip_from_mesh: ipp_core::math::multiply(view, model),
         world_from_mesh: model,
         color: [draw.material.r, draw.material.g, draw.material.b, 1.0],
         options: [
-            weight,
+            input.weight,
             u8::from(draw.skinned) as f32,
             u8::from(draw.texture_weights) as f32,
             u8::from(draw.solid_fallback) as f32,
@@ -164,7 +144,7 @@ pub(super) fn mesh_draw<'a>(
             f32::from(draw.pbr.is_some_and(|pbr| pbr.receive_shadows)),
             0.0,
             0.0,
-            f32::from(texture.is_some()),
+            f32::from(input.texture.is_some()),
         ],
         surface: draw.pbr.map_or([0.0; 4], |material| {
             [
@@ -176,14 +156,18 @@ pub(super) fn mesh_draw<'a>(
         }),
     };
     let bindings = MeshBindings {
-        mesh: buffers,
-        pose: target,
-        texture,
-        palette,
-        triangles: (mesh.metadata.index_count() / 3) as u32,
-        blend: Blend::Opaque,
-        custom: None,
+        mesh: input.mesh,
+        pose: input.pose,
+        texture: input.texture,
+        palette: if draw.skinned {
+            input.palette
+        } else {
+            std::slice::from_ref(&IDENTITY)
+        },
+        triangles: (input.metadata.index_count() / 3) as u32,
+        blend: input.custom.as_ref().map_or(Blend::Opaque, |c| c.blend),
+        custom: input.custom,
         selected_lights: None,
     };
-    Some((bindings, material))
+    Some((bindings, material, input.metadata))
 }

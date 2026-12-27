@@ -1,14 +1,16 @@
 use crate::{EntityId, components::schema::ComponentLifecycle};
-use ipp_schema_derive::SchemaComponent;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 
 /// Terminal object constraint: local -Z aims at an entity or a World-space
 /// point, with World +Y up.
 #[repr(C)]
-#[derive(Debug, SchemaComponent)]
+#[derive(Debug, SchemaComponent, SchemaDefault)]
 pub struct LookAt {
     /// Target's generational identity; zero withdraws the entity aim.
+    #[default_value(EntityId::from_bits(0))]
     pub target: EntityId,
     /// Whether this declaration contributes an evaluated orientation.
+    #[default_value(true)]
     pub enabled: bool,
     /// Aim at the World-space point below instead of the target entity.
     pub has_point: bool,
@@ -28,20 +30,6 @@ pub struct LookAt {
 pub struct LookAtRuntimeState {
     pub(crate) rotation: Option<[f32; 4]>,
     pub(crate) invalid: bool,
-}
-
-impl Default for LookAt {
-    fn default() -> Self {
-        Self {
-            target: EntityId::from_bits(0),
-            enabled: true,
-            has_point: false,
-            point_x: 0.0,
-            point_y: 0.0,
-            point_z: 0.0,
-            runtime: Default::default(),
-        }
-    }
 }
 
 impl Clone for LookAt {

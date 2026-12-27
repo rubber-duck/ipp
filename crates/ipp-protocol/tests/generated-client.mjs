@@ -262,6 +262,11 @@ const TAG_SPACES = {
   32: "output-kind",
   33: "view-target",
   34: "operation-effect",
+  39: "lifecycle-watch-change",
+  41: "lifecycle-watch-record",
+  42: "lifecycle-membership-result",
+  43: "lifecycle-target-lifetime",
+  44: "lifecycle-membership-rejection",
   46: "gui-physical-request",
   47: "gui-physical-event",
   48: "gui-physical-response",
@@ -273,6 +278,7 @@ const TAG_SPACES = {
   54: "output-target",
   67: "gui-client-input",
   68: "animation-motion-mode",
+  69: "physics-callback-phase",
 };
 
 export function manifestVariant(client, name) {
@@ -417,7 +423,7 @@ export function replyToHostCreate(bytes, events, session = 7n) {
   if (String.fromCharCode(...bytes.subarray(0, 4)) !== "IPPH") return false;
   const requestTag = bytes[24];
   assert.ok([2, 3, 6].includes(requestTag), "Expected create, open or detach");
-  const descriptor = Buffer.alloc(8 + 4 + 4 + 16 + 4 + 4);
+  const descriptor = Buffer.alloc(8 + 4 + 4 + 16);
   let at = 0;
   descriptor.writeBigUInt64LE(1n, at);
   at += 8;
@@ -426,8 +432,6 @@ export function replyToHostCreate(bytes, events, session = 7n) {
   descriptor.write("test", at);
   at += 4;
   descriptor.writeBigUInt64LE(1n, at);
-  at += 16;
-  descriptor.writeUInt32LE(256, at);
   const reference = Buffer.alloc(16);
   reference.writeBigUInt64LE(1n, 0);
   reference.writeBigUInt64LE(1n, 8);

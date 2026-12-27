@@ -102,11 +102,24 @@ impl Run {
     }
 }
 
-struct Recording {
+pub(super) struct Recording {
     buffer: Object,
     bytes: usize,
     draw_calls: u32,
     triangles: u32,
+}
+
+impl Recording {
+    pub(super) fn replay(&self, frame: &mut Frame, summary: &mut MetalFrameSummary) {
+        #[cfg(feature = "instrumentation")]
+        let _trace = ipp_core::profiling::CpuTraceScope::new("MetalCanvasBatches.replay");
+        if frame.replay_canvas(&self.buffer) {
+            summary.draw_calls = summary.draw_calls.saturating_add(self.draw_calls);
+            summary.triangles = summary.triangles.saturating_add(self.triangles);
+        } else {
+            summary.fail();
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,14 +186,7 @@ impl CanvasBatches {
                 run.entries = canvas.entries.clone();
             }
             if let Some(recording) = &run.recording {
-                #[cfg(feature = "instrumentation")]
-                let _trace = ipp_core::profiling::CpuTraceScope::new("MetalCanvasBatches.replay");
-                if frame.replay_canvas(&recording.buffer) {
-                    summary.draw_calls = summary.draw_calls.saturating_add(recording.draw_calls);
-                    summary.triangles = summary.triangles.saturating_add(recording.triangles);
-                } else {
-                    summary.fail();
-                }
+                recording.replay(frame, summary);
                 return Lookup::Replayed;
             }
             if self.now >= run.record_after
@@ -211,6 +217,22 @@ impl CanvasBatches {
             );
         }
         Lookup::Direct
+    }
+
+    /// Root and chunk recordings share the same memory budget.
+    pub(super) fn finish_root(
+        &self,
+        frame: &mut Frame,
+        draw_calls: u32,
+        triangles: u32,
+    ) -> Option<Recording> {
+        let (buffer, bytes) = frame.end_canvas_record()?;
+        (bytes <= MAX_RETAINED_BYTES.saturating_sub(self.bytes)).then_some(Recording {
+            buffer,
+            bytes,
+            draw_calls,
+            triangles,
+        })
     }
 
     pub(super) fn finish(&mut self, id: RunId, frame: &mut Frame, counts: Option<(u32, u32)>) {

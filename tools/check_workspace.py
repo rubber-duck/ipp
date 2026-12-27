@@ -37,6 +37,7 @@ FEATURES = {
     "ipp-server": {"default", INSTRUMENTATION},
     # The WASM host links its one renderer only with `render`.
     "ipp-wasm": {"default", INSTRUMENTATION, "render", "webgpu"},
+    "ipp-resource-provider": {"default"},
     MACROS: {"default"},
     "ipp-schema-gen": {"default"},
 }
@@ -44,7 +45,7 @@ EDGES = {
     CORE: {MACROS},
     "ipp-protocol": {CORE},
     HOST_SESSION: {CORE, "ipp-protocol"},
-    RENDER: {CORE},
+    RENDER: {CORE, SCENE},
     SCENE: {CORE},
     METAL_RENDER: {CORE, SCENE},
     WEBGPU: {CORE, SCENE},
@@ -52,9 +53,11 @@ EDGES = {
     METAL_HOST: {CORE, HOST_SESSION, "ipp-protocol", "ipp-server", METAL_RENDER},
     "ipp-server": {CORE, "ipp-protocol", HOST_SESSION, RENDER},
     "ipp-wasm": {CORE, "ipp-protocol", HOST_SESSION, RENDER, WEBGPU},
+    "ipp-resource-provider": set(),
     MACROS: set(),
     "ipp-schema-gen": set(),
 }
+EDGES["ipp-server"].add("ipp-resource-provider")
 
 
 def run(*command):
@@ -200,8 +203,10 @@ def check_graph(package, target, features, core_features, renderer_features=None
             f"{label}: shared session features differ from the host: "
             f"{resolved[HOST_SESSION]}",
         )
+    if package == "ipp-server":
+        expected.add("ipp-resource-provider")
     if renderer_features is not None:
-        expected.add(RENDER)
+        expected.update({RENDER, SCENE})
     require(
         set(resolved) & EDGES.keys() == expected,
         f"{label}: unexpected internal dependency",
@@ -286,6 +291,7 @@ def main():
                     HOST_SESSION,
                     "ipp-protocol",
                     "ipp-server",
+                    "ipp-resource-provider",
                     METAL_RENDER,
                     SCENE,
                     METAL_HOST,
@@ -308,6 +314,7 @@ def main():
                 HOST_SESSION,
                 "ipp-protocol",
                 "ipp-server",
+                "ipp-resource-provider",
                 SCENE,
                 WEBGPU,
                 WEBGPU_HOST,

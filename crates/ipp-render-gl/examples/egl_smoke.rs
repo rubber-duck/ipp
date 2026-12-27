@@ -46,10 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     world::multiple_worlds(&mut renderer, &fixture, || context.capture(), &output)?;
     println!("PASS: shared resources, independent world frames and peer destruction");
-    smoke::deferred_removal::run(&mut renderer, &fixture, || context.capture(), &output)?;
-    println!(
-        "PASS: deferred System removals retain update visibility and clear prepared GLES frames"
-    );
+    smoke::removal::run(&mut renderer, &fixture, || context.capture(), &output)?;
+    println!("PASS: ordered removals clear prepared GLES frames and preserve peer Worlds");
     world::run(
         &mut renderer,
         fixture.clone(),

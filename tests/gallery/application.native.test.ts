@@ -21,10 +21,6 @@ async function runApplicationCase(
   const eglDirectory = process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64";
   const ioRead = [
     { prefix: "ipp-gallery://assets/", directory: resolve("target") },
-    {
-      prefix: "https://platformer.ipp.invalid/",
-      directory: resolve("target/gallery-platformer-native-assets"),
-    },
   ];
   await runNativeEnvironment(
     name,

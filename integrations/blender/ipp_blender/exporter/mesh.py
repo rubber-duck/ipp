@@ -5,7 +5,7 @@ import math
 import bpy
 
 from ..assets import (
-    MAX_JOINTS,
+    MAX_SKIN_JOINTS,
     mesh_asset,
     pose_asset,
     skeleton_asset,
@@ -15,20 +15,26 @@ from . import appearance, identity
 from .types import BASIS, Unsupported
 
 
-def rig(exporter, obj):
+def ordered_bones(obj):
     bones = []
-
-    def visit(bone):
+    pending = sorted(
+        (bone for bone in obj.data.bones if bone.parent is None),
+        key=lambda bone: bone.name,
+        reverse=True,
+    )
+    while pending:
+        bone = pending.pop()
         bones.append(bone)
-        for child in sorted(bone.children, key=lambda b: b.name):
-            visit(child)
+        pending.extend(
+            sorted(bone.children, key=lambda child: child.name, reverse=True)
+        )
+    if not bones:
+        raise Unsupported("Skeleton must contain at least one bone")
+    return bones
 
-    for root in sorted(
-        (b for b in obj.data.bones if b.parent is None), key=lambda b: b.name
-    ):
-        visit(root)
-    if not 1 <= len(bones) <= MAX_JOINTS:
-        raise Unsupported("Skeleton must contain 1..32 bones")
+
+def rig(exporter, obj):
+    bones = ordered_bones(obj)
     indices = {bone.name: i for i, bone in enumerate(bones)}
     rests = []
     for bone in bones:
@@ -162,19 +168,6 @@ def meshes(exporter, obj, depsgraph):
         slots = sorted({triangle.material_index for triangle in mesh.loop_triangles})
         results = [identity.base(exporter, obj)] if len(slots) > 1 else []
         pose_targets = []
-        skin_source = None
-        if rig:
-            bind = identity.converted(
-                exporter, rig.matrix_world
-            ).inverted() @ identity.converted(exporter, obj.matrix_world)
-            skin_source = exporter.source(
-                skin_asset(
-                    [
-                        identity.converted(exporter, b.matrix_local).inverted() @ bind
-                        for b in exporter.rigs[rig.name]["bones"]
-                    ]
-                )
-            )
         for slot in slots:
             positions, normals, uvs, joints, corner_weights = [], [], [], [], []
             target_positions, target_normals = [], []
@@ -238,6 +231,41 @@ def meshes(exporter, obj, depsgraph):
             result.update(
                 appearance.material(exporter, material, obj, uv_layer is not None)
             )
+            if rig:
+                used = sorted(
+                    {
+                        joint
+                        for indices, weights in zip(joints, corner_weights, strict=True)
+                        for joint, weight in zip(indices, weights, strict=True)
+                        if weight > 0
+                    }
+                )
+                if len(used) > MAX_SKIN_JOINTS:
+                    raise Unsupported(
+                        f"Mesh material part uses {len(used)} joints; split it into parts using at most 32 joints"
+                    )
+                palette = {joint: local for local, joint in enumerate(used)}
+                joints = [
+                    [
+                        palette[joint] if weight > 0 else 0
+                        for joint, weight in zip(indices, weights, strict=True)
+                    ]
+                    for indices, weights in zip(joints, corner_weights, strict=True)
+                ]
+                bind = identity.converted(
+                    exporter, rig.matrix_world
+                ).inverted() @ identity.converted(exporter, obj.matrix_world)
+                bones = exporter.rigs[rig.name]["bones"]
+                # Deferred recipes must be independent of Blender's live matrices.
+                inverse_binds = []
+                for joint in used:
+                    rest = identity.converted(exporter, bones[joint].matrix_local)
+                    inverse_binds.append(tuple(map(tuple, rest.inverted() @ bind)))
+                skin_source = exporter.asset(skin_asset, inverse_binds, used)
+                result["skin"] = {
+                    "source": skin_source,
+                    "skeleton": exporter.ids[rig.name],
+                }
             result["mesh"] = {
                 "source": exporter.asset(
                     mesh_asset, positions, normals, uvs, joints, corner_weights
@@ -251,11 +279,6 @@ def meshes(exporter, obj, depsgraph):
                     "weight": shape_weight(shape),
                 }
                 pose_targets.append(identifier)
-            if rig:
-                result["skin"] = {
-                    "source": skin_source,
-                    "skeleton": exporter.ids[rig.name],
-                }
             results.append(result)
         if pose_targets:
             exporter.mesh_poses[obj.name] = (shape, pose_targets)

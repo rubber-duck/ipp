@@ -1,8 +1,8 @@
 //! Reusable world, asset, and EGL support for the Linux smoke runner.
 
-pub(crate) mod deferred_removal;
 pub(crate) mod egl;
 pub(crate) mod frame_stats;
+pub(crate) mod removal;
 #[allow(dead_code)]
 pub(crate) mod selection;
 #[allow(dead_code)]

@@ -1,10 +1,10 @@
-//! IPPW v7: one bounded authored graph with graph-local typed references.
+//! IPPW v8: one bounded authored graph with graph-local typed references.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{binary::*, *};
 use crate::{
-    ComponentValue, EntityId, EntityPersistentId, WorldPersistentId, WorldSystemCapacityHints,
+    ComponentValue, EntityId, EntityPersistentId, WorldPersistentId,
     components::schema::{ContractHash, ContractSink, FieldValue},
 };
 
@@ -21,7 +21,7 @@ impl WorldGraphSnapshot {
         self.validate_references()?;
         let mut writer = WorldBinaryWriter::new(limits.max_bytes);
         writer.raw(b"IPPW")?;
-        writer.u32(7)?;
+        writer.u32(8)?;
         writer.u64(contract)?;
         writer.u64(0)?;
         writer.u64(0)?;
@@ -77,7 +77,7 @@ impl WorldGraphSnapshot {
             return Err("Unsupported World container".into());
         }
         let version = reader.u32()?;
-        if version != 7 {
+        if version != 8 {
             return Err("Unsupported World container".into());
         }
         if reader.u64()? != contract {
@@ -148,7 +148,6 @@ fn encode_snapshot(writer: &mut WorldBinaryWriter, snapshot: &WorldSnapshot) -> 
     writer.string(&snapshot.metadata.symbolic_id)?;
     writer.raw(&snapshot.metadata.persistent_id.0.to_le_bytes())?;
     writer.u64(snapshot.next_entity_id)?;
-    encode_hints(writer, &snapshot.capacity_hints)?;
     writer.count(snapshot.selected_systems.len())?;
     for system in &snapshot.selected_systems {
         if system.is_empty() {
@@ -204,7 +203,6 @@ fn decode_snapshot(
         return Err("Missing persistent World identity".into());
     }
     let next_entity_id = reader.u64()?;
-    let capacity_hints = decode_hints(reader)?;
     let selected_count = reader.count(4)?;
     reader.claim(selected_count.saturating_mul(128))?;
     let mut selected_systems = Vec::new();
@@ -337,58 +335,8 @@ fn decode_snapshot(
             symbolic_id,
             persistent_id,
         },
-        capacity_hints,
         selected_systems,
         next_entity_id,
-        entities,
-        systems,
-    })
-}
-
-pub(crate) fn encode_hints(
-    writer: &mut WorldBinaryWriter,
-    hints: &WorldCapacityHints,
-) -> Result<(), String> {
-    writer.count(hints.entities)?;
-    writer.count(hints.systems.len())?;
-    for (system, values) in &hints.systems {
-        writer.string(system)?;
-        writer.count(values.0.len())?;
-        for (key, &value) in &values.0 {
-            writer.string(key)?;
-            writer.count(value)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn decode_hints(
-    reader: &mut WorldBinaryReader<'_>,
-) -> Result<WorldCapacityHints, String> {
-    let entities = reader.u32()? as usize;
-    let count = reader.count(8)?;
-    reader.claim(count.saturating_mul(128))?;
-    let mut systems = BTreeMap::new();
-    for _ in 0..count {
-        let system = reader.string()?;
-        let count = reader.count(8)?;
-        reader.claim(count.saturating_mul(128))?;
-        let mut values = BTreeMap::new();
-        for _ in 0..count {
-            let key = reader.string()?;
-            let value = reader.u32()? as usize;
-            if values.insert(key, value).is_some() {
-                return Err("Duplicate system capacity hint".into());
-            }
-        }
-        if systems
-            .insert(system, WorldSystemCapacityHints(values))
-            .is_some()
-        {
-            return Err("Duplicate system capacity hints".into());
-        }
-    }
-    Ok(WorldCapacityHints {
         entities,
         systems,
     })

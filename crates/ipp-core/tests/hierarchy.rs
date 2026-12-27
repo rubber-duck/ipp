@@ -462,44 +462,9 @@ fn coincident_and_pole_targets_are_finite_and_runtime_fields_are_not_serialized(
 }
 
 #[test]
-fn deferred_parent_and_target_removal_refreshes_surviving_final_placement() {
-    use ipp_core::systems::*;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone, Default)]
-    struct Removal(Arc<Mutex<Vec<EntityId>>>);
-
-    impl SystemFactory for Removal {
-        fn id(&self) -> SystemId {
-            SystemId("test.hierarchy-removal")
-        }
-
-        fn create(
-            &self,
-            _: &mut SystemInitContext<'_>,
-        ) -> Result<Box<dyn System>, SystemInitError> {
-            Ok(Box::new(self.clone()))
-        }
-    }
-
-    impl System for Removal {
-        fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
-            for entity in self.0.lock().unwrap().drain(..) {
-                context.world.defer_remove_entity(entity).unwrap();
-            }
-        }
-    }
-
-    let removal = Removal::default();
-    let mut factories = compiled_system_factories();
-    factories.push(Arc::new(removal.clone()));
-    let mut host = crate::support::task_scheduler::with_factories(factories).unwrap();
-    let id = host
-        .create_world(
-            Default::default(),
-            &[SPATIAL, &[SystemId("test.hierarchy-removal")]].concat(),
-        )
-        .unwrap();
+fn ordered_parent_and_target_removal_refreshes_surviving_final_placement() {
+    let mut host = crate::support::task_scheduler::host();
+    let id = host.create_world(Default::default(), SPATIAL).unwrap();
     let mut world = host.world_mut(id).unwrap();
     let root = create(
         &mut world,
@@ -532,8 +497,15 @@ fn deferred_parent_and_target_removal_refreshes_surviving_final_placement() {
         ],
     );
     close(&world.world_matrix(tip).unwrap()[12..15], &[11.0, 0.0, 0.0]);
-    *removal.0.lock().unwrap() = vec![root, target];
-    world.update_for_test(0.0).unwrap();
+    ok(
+        &mut world,
+        [root, target]
+            .into_iter()
+            .map(|id| Command::Delete {
+                entity: EntityRef::Handle(id),
+            })
+            .collect(),
+    );
     assert!(world.inspect(root).is_none());
     assert!(world.inspect(target).is_none());
     close(&world.world_matrix(tip).unwrap()[12..15], &[0.0, 0.0, -1.0]);

@@ -7,9 +7,10 @@ export interface SkinJoint {
 export function encodeSkinAsset(
   joints: readonly SkinJoint[],
 ): Uint8Array<ArrayBuffer> {
+  if (joints.length > MAX_SKIN_JOINTS) fail("skin palette exceeds 32 joints");
   const w = rigHeader("IPPB", joints.length);
   for (const entry of joints) {
-    w.u32(uint(entry.joint, MAX_JOINTS - 1));
+    w.u32(uint(entry.joint, 0xffff_fffe));
     if (entry.inverseBind.length !== 16)
       fail("inverse bind requires 16 floats");
     for (const value of entry.inverseBind) w.f32(value);
@@ -74,7 +75,7 @@ export function encodeSkinnedMesh(mesh: SkinnedMesh): Uint8Array<ArrayBuffer> {
     }
   for (const joints of mesh.joints) {
     if (joints.length !== 4) fail("four joint slots required");
-    for (const joint of joints) w.u8(uint(joint, MAX_JOINTS - 1));
+    for (const joint of joints) w.u8(uint(joint, MAX_SKIN_JOINTS - 1));
   }
   for (const weights of mesh.weights) {
     if (

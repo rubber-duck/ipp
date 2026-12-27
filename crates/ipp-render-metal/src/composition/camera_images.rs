@@ -1,7 +1,7 @@
 //! Prepare nested Camera targets in dependency order. A fullscreen Camera can
 //! be drawn straight to the root behind the Canvas.
 
-use ipp_core::{HostRuntime, OutputKind, systems::canvas::CanvasPaintEntry};
+use ipp_core::{HostRuntime, OutputKind};
 use std::rc::Rc;
 
 use super::{
@@ -138,35 +138,13 @@ pub(super) fn fullscreen_camera(
     host: &HostRuntime,
     scene: CanvasScene<'_>,
 ) -> Option<(OutputSource, [f64; 2])> {
-    let CanvasPaintEntry::Attachment(slot) = scene.canvas.entries.first()?.as_ref() else {
-        return None;
-    };
-    let (output, publication) = scene.child(host, slot)?;
-    if output.kind() != OutputKind::Camera || slot.space.is_some() || slot.opacity != 1.0 {
-        return None;
-    }
-    let [w, h] = slot.physical_extent;
-    let extent = scene.canvas.logical_extent.map(f64::from);
-    let origin = slot.to_drawing([-w * 0.5, h * 0.5]);
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-5 * b.abs().max(1.0);
-    if slot.scale[0] <= 0.0
-        || !close(slot.scale[0], -slot.scale[1])
-        || !close(origin[0], 0.0)
-        || !close(origin[1], 0.0)
-        || !close(slot.scale[0] * w, extent[0])
-        || !close(-slot.scale[1] * h, extent[1])
-        || slot.clip[0] > 0.0
-        || slot.clip[1] > 0.0
-        || f64::from(slot.clip[2]) < extent[0]
-        || f64::from(slot.clip[3]) < extent[1]
-    {
-        return None;
-    }
+    let (output, publication, size) =
+        ipp_render_scene::canvas_images::fullscreen_camera(host, scene)?;
     Some((
         OutputSource {
             output,
             publication,
         },
-        slot.physical_extent,
+        size,
     ))
 }

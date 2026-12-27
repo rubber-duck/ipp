@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::systems::{
-    SystemFactories, SystemFactory, SystemId, SystemScheduleError, compiled_system_factories,
-};
+use crate::systems::{SystemFactories, SystemId, physics::PhysicsExtensions};
+#[cfg(any(test, feature = "checked-invariants", feature = "instrumentation"))]
+use crate::systems::{SystemFactory, SystemScheduleError};
 use crate::{ErrorReason, World, WorldConstructionError, WorldContext, WorldLimits};
+#[cfg(any(test, feature = "checked-invariants", feature = "instrumentation"))]
 use std::sync::Arc;
 
 pub(crate) mod attachments;

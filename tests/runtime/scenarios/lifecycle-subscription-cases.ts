@@ -32,7 +32,7 @@ export const lifecycleHostCases: ReadonlyArray<{
   ): Promise<unknown>;
 }> = [
   {
-    name: "lifecycle subscriptions preserve applied effects and filtered identities",
+    name: "combined watches preserve applied lifetimes and report one evaluated value per frame",
     run: (
       client: SpatialWorldClient,
       _contract: unknown,
@@ -40,7 +40,7 @@ export const lifecycleHostCases: ReadonlyArray<{
     ) => lifecycleSubscriptions(client, record),
   },
   {
-    name: "asset lifecycle subscriptions observe real provider availability",
+    name: "resource callbacks report provider availability and reacquisition",
     // Retirement at the last consumer's release needs a Host that evicts on release.
     assetCacheBytes: 0,
     run: (
@@ -50,7 +50,7 @@ export const lifecycleHostCases: ReadonlyArray<{
     ) => assetLifecycleSubscriptions(client, record),
   },
   {
-    name: "lifecycle subscriptions deliver every observation of a burst in order",
+    name: "lifetime watches deliver every retirement of a burst in order",
     run: (
       client: SpatialWorldClient,
       _contract: unknown,

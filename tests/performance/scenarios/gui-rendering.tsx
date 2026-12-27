@@ -104,7 +104,9 @@ export async function openGuiCase(
   }
   const selected = selectSlots(name);
   const wave = Uint8Array.from(
-    await readFile(join(context.assetRoot, "demos-drawings/waveform.ippd")),
+    await readFile(
+      join(context.assetRoot, "gui-benchmark-drawings/waveform.ippd"),
+    ),
   );
   const world = await host.createWorld({
     symbolicId: context.name + "/" + name,

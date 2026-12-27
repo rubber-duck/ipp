@@ -1,10 +1,8 @@
 use crate::ErrorReason;
 use crate::components::rows::{Rows, SchemaRow};
-use crate::components::schema::{ComponentAssetReference, ComponentLifecycle};
-use crate::services::asset_management::AssetDemandSelection;
+use crate::components::schema::ComponentLifecycle;
 use crate::services::asset_management::{formats::drawing::DRAWING_TYPE, formats::font::FONT_TYPE};
-use ipp_schema_derive::SchemaComponent;
-use std::collections::BTreeSet;
+use ipp_schema_derive::{SchemaComponent, SchemaDefault};
 use std::sync::Arc;
 
 /// Optional authored placement, tint, rectangular clipping and layer of one
@@ -20,15 +18,17 @@ use std::sync::Arc;
 /// published as consecutive u32 physical ranks. Surface layer spacing applies
 /// to those ranks rather than authored offsets.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasStyle {
     /// Parent-local logical horizontal translation.
     pub x: f32,
     /// Parent-local logical vertical translation, positive downwards.
     pub y: f32,
     /// Signed horizontal visual scale.
+    #[default_value(1.0)]
     pub scale_x: f32,
     /// Signed vertical visual scale.
+    #[default_value(1.0)]
     pub scale_y: f32,
     /// Clockwise rotation in radians in the parent coordinate system.
     pub rotation: f32,
@@ -37,14 +37,19 @@ pub struct CanvasStyle {
     /// Vertical rotation pivot as a fraction of the layout height.
     pub pivot_y: f32,
     /// Straight linear red tint, multiplied into descendants.
+    #[default_value(1.0)]
     pub red: f32,
     /// Straight linear green tint.
+    #[default_value(1.0)]
     pub green: f32,
     /// Straight linear blue tint.
+    #[default_value(1.0)]
     pub blue: f32,
     /// Straight alpha tint.
+    #[default_value(1.0)]
     pub alpha: f32,
     /// Opacity inherited by descendants.
+    #[default_value(1.0)]
     pub opacity: f32,
     /// Whether the local clipping rectangle participates in ancestor intersection.
     pub clipped: bool,
@@ -59,31 +64,6 @@ pub struct CanvasStyle {
     /// Nonnegative offset from the parent's resolved component layer.
     /// Structural: animation never writes it. Zero inherits.
     pub layer: u32,
-}
-
-impl Default for CanvasStyle {
-    fn default() -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            rotation: 0.0,
-            pivot_x: 0.0,
-            pivot_y: 0.0,
-            red: 1.0,
-            green: 1.0,
-            blue: 1.0,
-            alpha: 1.0,
-            opacity: 1.0,
-            clipped: false,
-            clip_min_x: 0.0,
-            clip_min_y: 0.0,
-            clip_max_x: 0.0,
-            clip_max_y: 0.0,
-            layer: 0,
-        }
-    }
 }
 
 impl CanvasStyle {
@@ -214,8 +194,10 @@ const LEAF_REQUIREMENTS: &[u16] = &[crate::ComponentValue::CANVAS_BOUNDS];
 
 /// Headlessly measured basic text on an ordinary Canvas entity.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasText {
+    /// Protect this leaf's clip in protected captures, for example mirrored OTP slots.
+    pub sensitive: bool,
     /// Preserved Unicode source text.
     pub text: Arc<str>,
     /// Immutable font source.
@@ -223,18 +205,8 @@ pub struct CanvasText {
     /// Font source variant.
     pub variant: u32,
     /// Logical units per em.
+    #[default_value(0.1)]
     pub font_size: f32,
-}
-
-impl Default for CanvasText {
-    fn default() -> Self {
-        Self {
-            text: Arc::default(),
-            source: Arc::default(),
-            variant: 0,
-            font_size: 0.1,
-        }
-    }
 }
 
 /// A compact client-positioned glyph, independent of entity and painter identities.
@@ -250,28 +222,18 @@ pub struct CanvasGlyphRow {
 
 /// Client-positioned glyphs retained as one compact ordinary component.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasGlyphRun {
     /// Immutable font source.
     pub source: Arc<str>,
     /// Font source variant.
     pub variant: u32,
     /// Logical units per em.
+    #[default_value(0.1)]
     pub font_size: f32,
     /// Glyph payload in ascending row-slot order.
     #[schema(rows)]
     pub glyphs: Rows<CanvasGlyphRow>,
-}
-
-impl Default for CanvasGlyphRun {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            font_size: 0.1,
-            glyphs: Rows::default(),
-        }
-    }
 }
 
 /// An immutable quadratic drawing in Canvas-local logical coordinates.
@@ -286,50 +248,33 @@ pub struct CanvasDrawing {
 
 /// An immutable RGBA bitmap with a logical display size.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasBitmap {
     /// Immutable bitmap source.
     pub source: Arc<str>,
     /// Bitmap source variant.
     pub variant: u32,
     /// Logical display width before visual scaling.
+    #[default_value(1.0)]
     pub width: f32,
     /// Logical display height before visual scaling.
+    #[default_value(1.0)]
     pub height: f32,
-}
-
-impl Default for CanvasBitmap {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            variant: 0,
-            width: 1.0,
-            height: 1.0,
-        }
-    }
 }
 
 /// Platform-produced web content named through the Host source registry.
 /// Source objects and image versions are never stored in this component.
 #[repr(C)]
-#[derive(Clone, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasHtml {
     /// Scoped source registration name, interpreted by the Host adapter.
     pub source: Arc<str>,
     /// Logical display width before visual scaling.
+    #[default_value(1.0)]
     pub width: f32,
     /// Logical display height before visual scaling.
+    #[default_value(1.0)]
     pub height: f32,
-}
-
-impl Default for CanvasHtml {
-    fn default() -> Self {
-        Self {
-            source: Arc::default(),
-            width: 1.0,
-            height: 1.0,
-        }
-    }
 }
 
 impl ComponentLifecycle for CanvasHtml {
@@ -353,27 +298,18 @@ impl ComponentLifecycle for CanvasHtml {
 /// instead, over its size or its layout bounds, so the skin's rows replace the
 /// plain fill and these radii.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent)]
+#[derive(Clone, Copy, Debug, PartialEq, SchemaComponent, SchemaDefault)]
 pub struct CanvasBox {
     /// Logical display width before visual scaling.
+    #[default_value(1.0)]
     pub width: f32,
     /// Logical display height before visual scaling.
+    #[default_value(1.0)]
     pub height: f32,
     /// Corner horizontal radius in final logical units.
     pub radius_x: f32,
     /// Corner vertical radius in final logical units.
     pub radius_y: f32,
-}
-
-impl Default for CanvasBox {
-    fn default() -> Self {
-        Self {
-            width: 1.0,
-            height: 1.0,
-            radius_x: 0.0,
-            radius_y: 0.0,
-        }
-    }
 }
 
 impl ComponentLifecycle for CanvasBox {
@@ -390,106 +326,103 @@ impl ComponentLifecycle for CanvasBox {
     }
 }
 
-/// A custom paint for the fill of this entity's own box: its `CanvasBox`, or the
-/// Background part of its skin or control.
-///
-/// The paint is an immutable shader-definition asset with a paint body, a small
-/// fragment function the renderer calls for the fill colour; `properties` are its
-/// named inputs, written, animated and saved like custom-material properties. The
-/// box's colour stays where it is authored, in the style tint or the skin row, and
-/// becomes the function's colour input; with a paint the fill is otherwise solid,
-/// so a gradient, colour field or checker of the same part is not drawn. Coverage,
-/// border, glow, clip and opacity stay the renderer's. Until the paint is usable,
-/// and whenever the renderer cannot admit it, the box draws its colour. The
-/// renderer's paint guide, `CANVAS_PAINTS.md`, owns the function interface.
-#[repr(C)]
-#[derive(Clone, Debug, Default, PartialEq, SchemaComponent)]
-pub struct CanvasPaint {
-    /// Immutable shader-definition source with a paint body.
-    pub source: Arc<str>,
-    /// Selected definition variant.
-    pub variant: u32,
-    /// Independently editable named paint inputs.
-    #[schema(ignore)]
-    pub properties: crate::DynamicProperties,
-}
+// Paint components share their schema and validation, but each keeps its
+// own component identity and lifetime, even without the Canvas System.
+macro_rules! paint_component {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[repr(C)]
+        #[derive(Clone, Debug, Default, PartialEq, ipp_schema_derive::SchemaComponent)]
+        pub struct $name {
+            /// Immutable shader-definition source with a paint body.
+            pub source: std::sync::Arc<str>,
+            /// Selected definition variant.
+            pub variant: u32,
+            /// Independently editable named paint inputs.
+            #[schema(ignore)]
+            pub properties: crate::DynamicProperties,
+        }
 
-impl ComponentLifecycle for CanvasPaint {
-    fn supports_numeric_property(offset: u32) -> bool {
-        crate::components::dynamic_properties::is_dynamic_field(offset)
-            && offset != crate::components::dynamic_properties::DYNAMIC_METADATA
-    }
-
-    fn validate_numeric_properties(
-        &self,
-        fields: &[(u32, crate::components::schema::FieldValue)],
-    ) -> Result<(), ErrorReason> {
-        // Only existing numeric properties change in place; the source and its
-        // variant are resource fields.
-        for (offset, field) in fields {
-            let crate::components::schema::FieldValue::Dynamic(value) = field else {
-                return Err(ErrorReason::InvalidField);
-            };
-            if !Self::supports_numeric_property(*offset)
-                || value.kind() == crate::DynamicPropertyKind::Asset
-                || self
-                    .properties
-                    .get_key(*offset)
-                    .is_none_or(|previous| previous.kind() != value.kind())
-            {
-                return Err(ErrorReason::InvalidField);
+        impl crate::components::schema::ComponentLifecycle for $name {
+            fn supports_numeric_property(offset: u32) -> bool {
+                crate::components::dynamic_properties::is_dynamic_field(offset)
+                    && offset != crate::components::dynamic_properties::DYNAMIC_METADATA
             }
-            value.validate().map_err(|_| ErrorReason::InvalidValue)?;
+
+            fn validate_numeric_properties(
+                &self,
+                fields: &[(u32, crate::components::schema::FieldValue)],
+            ) -> Result<(), crate::ErrorReason> {
+                // Only existing numeric properties change in place; the source and its
+                // variant are resource fields.
+                for (offset, field) in fields {
+                    let crate::components::schema::FieldValue::Dynamic(value) = field else {
+                        return Err(crate::ErrorReason::InvalidField);
+                    };
+                    if !Self::supports_numeric_property(*offset)
+                        || value.kind() == crate::DynamicPropertyKind::Asset
+                        || self
+                            .properties
+                            .get_key(*offset)
+                            .is_none_or(|previous| previous.kind() != value.kind())
+                    {
+                        return Err(crate::ErrorReason::InvalidField);
+                    }
+                    value.validate().map_err(|_| crate::ErrorReason::InvalidValue)?;
+                }
+                Ok(())
+            }
+
+            fn supports_dynamic_properties() -> bool {
+                true
+            }
+
+            fn dynamic_properties(&self) -> Option<&crate::DynamicProperties> {
+                Some(&self.properties)
+            }
+
+            fn dynamic_properties_mut(&mut self) -> Option<&mut crate::DynamicProperties> {
+                Some(&mut self.properties)
+            }
+
+            fn validate(&self) -> Result<(), crate::ErrorReason> {
+                crate::services::asset_management::validate_source(&self.source)
+            }
+
+            /// Dynamic properties are indexed state: each write is checked where it
+            /// happens, by its own value.
+            fn validates_after_operation() -> bool {
+                false
+            }
+
+            fn validate_field(&self, _offset: u32) -> Result<(), crate::ErrorReason> {
+                self.validate()
+            }
+
+            crate::components::lifecycle::asset_fields! {
+                crate::services::asset_management::formats::shader::SHADER_TYPE => source, variant;
+            }
         }
-        Ok(())
-    }
-
-    fn supports_dynamic_properties() -> bool {
-        true
-    }
-
-    fn dynamic_properties(&self) -> Option<&crate::DynamicProperties> {
-        Some(&self.properties)
-    }
-
-    fn dynamic_properties_mut(&mut self) -> Option<&mut crate::DynamicProperties> {
-        Some(&mut self.properties)
-    }
-
-    fn validate(&self) -> Result<(), ErrorReason> {
-        crate::services::asset_management::validate_source(&self.source)
-    }
-
-    /// Dynamic properties are indexed state: each write is checked where it
-    /// happens, by its own value.
-    fn validates_after_operation() -> bool {
-        false
-    }
-
-    fn validate_field(&self, _offset: u32) -> Result<(), ErrorReason> {
-        self.validate()
-    }
-
-    fn asset_references() -> &'static [ComponentAssetReference] {
-        &[ComponentAssetReference {
-            kind: crate::services::asset_management::formats::shader::SHADER_TYPE.0,
-            source_offset: std::mem::offset_of!(Self, source) as u32,
-            variant_offset: std::mem::offset_of!(Self, variant) as u32,
-        }]
-    }
-
-    fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-        if !self.source.is_empty() {
-            AssetDemandSelection::insert_into(
-                demand,
-                crate::services::asset_management::formats::shader::SHADER_TYPE,
-                &self.source,
-                self.variant,
-            );
-        }
-        self.properties.resource_demand(demand);
-    }
+    };
 }
+
+pub(in crate::world::systems) use paint_component;
+
+paint_component!(
+    /// A custom paint for the fill of this entity's own box: its `CanvasBox`, or the
+    /// Background part of its skin or control.
+    ///
+    /// The paint is an immutable shader-definition asset with a paint body, a small
+    /// fragment function the renderer calls for the fill colour; `properties` are its
+    /// named inputs, written, animated and saved like custom-material properties. The
+    /// box's colour stays where it is authored, in the style tint or the skin row, and
+    /// becomes the function's colour input; with a paint the fill is otherwise solid,
+    /// so a gradient, colour field or checker of the same part is not drawn. Coverage,
+    /// border, glow, clip and opacity stay the renderer's. Until the paint is usable,
+    /// and whenever the renderer cannot admit it, the box draws its colour. The
+    /// renderer's paint guide, `CANVAS_PAINTS.md`, owns the function interface.
+    CanvasPaint
+);
 
 macro_rules! canvas_resource {
     ($component:ty, $kind:path, $validate:expr) => {
@@ -506,19 +439,7 @@ macro_rules! canvas_resource {
                 LEAF_REQUIREMENTS
             }
 
-            fn asset_references() -> &'static [ComponentAssetReference] {
-                &[ComponentAssetReference {
-                    kind: $kind.0,
-                    source_offset: std::mem::offset_of!(Self, source) as u32,
-                    variant_offset: std::mem::offset_of!(Self, variant) as u32,
-                }]
-            }
-
-            fn resource_demand(&self, demand: &mut BTreeSet<AssetDemandSelection>) {
-                if !self.source.is_empty() {
-                    AssetDemandSelection::insert_into(demand, $kind, &self.source, self.variant);
-                }
-            }
+            crate::components::lifecycle::asset_fields!($kind => source, variant);
 
             fn validate_field(&self, offset: u32) -> Result<(), ErrorReason> {
                 ($validate_field)(self, offset)

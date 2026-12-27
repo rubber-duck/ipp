@@ -21,15 +21,8 @@ impl HostRuntime {
     ) -> Result<WorldGraphLoadResult, WorldPersistenceError> {
         let mut graph = WorldGraphSnapshot::decode(bytes, contract, limits)?;
         graph.rename(&options)?;
-        for node in &mut graph.nodes {
+        for node in &graph.nodes {
             self.validate_new_world_symbol(&node.world.metadata.symbolic_id, None)?;
-            if node.id == graph.root {
-                node.world.capacity_hints = options
-                    .capacity_hints
-                    .apply(&node.world.capacity_hints)
-                    .resolve(&node.world.capacity_hints)
-                    .map_err(|error| error.to_string())?;
-            }
         }
         self.restore_world_graph(graph, budgets, limits)
     }
@@ -109,7 +102,6 @@ impl HostRuntime {
                     host: self.identity(),
                 },
                 budgets,
-                node.world.capacity_hints.clone(),
                 &factories,
                 &mut self.assets,
                 &mut self.io,

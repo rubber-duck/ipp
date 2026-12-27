@@ -306,6 +306,7 @@ fn navigation_request_fixtures(covered: &mut BTreeSet<&'static str>) {
 #[derive(Debug)]
 enum ManifestValue {
     Bool(bool),
+    U8(u8),
     U16(u16),
     U32(u32),
     U64(u64),
@@ -356,73 +357,6 @@ fn manifest_layout(
     values: impl IntoIterator<Item = (&'static str, ManifestValue)>,
 ) -> ManifestValue {
     ManifestValue::Layout(Box::new(ManifestFixture::new(name, values)))
-}
-
-fn manifest_tag_space(space: TagSpace) -> &'static str {
-    match space {
-        TagSpace::Value => "value",
-        TagSpace::Request => "request",
-        TagSpace::Command => "command",
-        TagSpace::Reference => "reference",
-        TagSpace::Response => "response",
-        TagSpace::Outcome => "outcome",
-        TagSpace::BatchErrorScope => "batch-error-scope",
-        TagSpace::RuntimeFailureScope => "runtime-failure-scope",
-        TagSpace::InspectionCollection => "inspection-collection",
-        TagSpace::HostRequest => "host-request",
-        TagSpace::HostResponse => "host-response",
-        TagSpace::WorldSelector => "world-selector",
-        TagSpace::OutputKind => "output-kind",
-        TagSpace::AnimationTarget => "animation-target",
-        TagSpace::PlaybackControl => "playback-control",
-        TagSpace::PlaybackState => "playback-state",
-        TagSpace::PlaybackEvent => "playback-event-kind",
-        TagSpace::AnimationTransitionEasing => "animation-transition-easing",
-        TagSpace::AnimationTransitionStartTime => "animation-transition-start-time",
-
-        TagSpace::Option => "option",
-        TagSpace::AssetResourceStatus => "resource-status",
-        TagSpace::SnapshotValue => "snapshot-value",
-        TagSpace::SnapshotReference => "snapshot-reference",
-        TagSpace::ViewTarget => "view-target",
-        TagSpace::OperationEffect => "operation-effect",
-        TagSpace::AttachmentReceiptState => "attachment-receipt-state",
-        TagSpace::PresentationRequest => "presentation-request",
-        TagSpace::PresentationResponse => "presentation-response",
-        TagSpace::PresentationError => "presentation-error",
-        TagSpace::GeometryPickOutcome => "geometry-pick-outcome",
-        TagSpace::LifecycleObservation => "lifecycle-observation",
-        TagSpace::LifecycleWatchChange => "lifecycle-watch-change",
-        TagSpace::LifecycleWatchTarget => "lifecycle-watch-target",
-        TagSpace::LifecycleWatchRecord => "lifecycle-watch-record",
-        TagSpace::LifecycleMembershipResult => "lifecycle-membership-result",
-        TagSpace::LifecycleTargetLifetime => "lifecycle-target-lifetime",
-        TagSpace::LifecycleMembershipRejection => "lifecycle-membership-rejection",
-        TagSpace::LifecycleWatchKinds => "lifecycle-watch-kinds",
-        TagSpace::GuiClientInput => "gui-client-input",
-        TagSpace::AnimationMotionMode => "animation-motion-mode",
-        TagSpace::GuiPhysicalRequest => "gui-physical-request",
-        TagSpace::GuiPhysicalEvent => "gui-physical-event",
-        TagSpace::GuiPhysicalResponse => "gui-physical-response",
-        TagSpace::GuiPhysicalButton => "gui-physical-button",
-        TagSpace::GuiPhysicalKey => "gui-physical-key",
-        TagSpace::GuiNativeEdit => "gui-native-edit",
-        TagSpace::GuiPhysicalDisposition => "gui-physical-disposition",
-        TagSpace::GuiAction => "gui-action",
-        TagSpace::OutputTarget => "output-target",
-        TagSpace::DatasetRequest => "dataset-request",
-        TagSpace::DatasetResponse => "dataset-response",
-        TagSpace::DatasetDelta => "dataset-delta",
-        TagSpace::DatasetKind => "dataset-kind",
-        TagSpace::DatasetValue => "dataset-value",
-        TagSpace::ProfileRequest => "profile-request",
-        TagSpace::ProfileStatus => "profile-status",
-        TagSpace::ProfileGpuSampling => "profile-gpu-sampling",
-        TagSpace::AssetExportRequest => "asset-export-request",
-        TagSpace::AssetExportResponse => "asset-export-response",
-        TagSpace::AssetRepresentation => "asset-representation",
-        TagSpace::AssetExportFormat => "asset-export-format",
-    }
 }
 
 fn encode_manifest_fixture(
@@ -477,6 +411,7 @@ fn encode_manifest_value(
 ) {
     match (encoding, value) {
         (FieldEncoding::Bool, ManifestValue::Bool(value)) => bytes.push(u8::from(*value)),
+        (FieldEncoding::U8, ManifestValue::U8(value)) => bytes.push(*value),
         (FieldEncoding::Masked, ManifestValue::None) => {}
         (FieldEncoding::Masked, ManifestValue::Some(value)) => {
             encode_manifest_nested(bytes, value, target, covered)
@@ -539,7 +474,7 @@ fn encode_manifest_value(
         (FieldEncoding::Union, ManifestValue::Layout(nested)) => {
             let valid = TAGS
                 .iter()
-                .any(|tag| tag.layout == nested.layout && manifest_tag_space(tag.space) == target);
+                .any(|tag| tag.layout == nested.layout && tag_space_name(tag.space) == target);
             assert!(valid, "{} is not a member of {target}", nested.layout);
             bytes.extend_from_slice(&encode_manifest_fixture(nested, covered));
         }
@@ -565,9 +500,9 @@ fn encode_manifest_nested(
         }
         (_, ManifestValue::Layout(nested)) => {
             let valid = nested.layout == target
-                || TAGS.iter().any(|tag| {
-                    tag.layout == nested.layout && manifest_tag_space(tag.space) == target
-                });
+                || TAGS
+                    .iter()
+                    .any(|tag| tag.layout == nested.layout && tag_space_name(tag.space) == target);
             assert!(valid, "{} is not a member of {target}", nested.layout);
             bytes.extend_from_slice(&encode_manifest_fixture(nested, covered));
         }
@@ -584,7 +519,7 @@ fn manifest_tag(
         .iter()
         .find(|tag| tag.name == name)
         .unwrap_or_else(|| panic!("unknown manifest tag {name}"));
-    assert_eq!(manifest_tag_space(tag.space), expected_space);
+    assert_eq!(tag_space_name(tag.space), expected_space);
     covered.insert(tag.name);
     tag.value
 }
@@ -1465,6 +1400,55 @@ fn rust_request_decoder_conforms_to_every_enabled_manifest_branch() {
             }
         );
     }
+    let fixture = ManifestFixture::new(
+        "request-physics-read",
+        [
+            ("session", ManifestValue::U64(7)),
+            ("request_id", ManifestValue::U64(21)),
+            ("tag", ManifestValue::Tag("REQUEST_PHYSICS_READ")),
+            ("description", ManifestValue::String("[]".into())),
+        ],
+    );
+    assert_eq!(
+        decode_request(&encode_manifest_fixture(&fixture, &mut covered), 7)
+            .unwrap()
+            .body,
+        RequestBody::PhysicsRead("[]".into())
+    );
+    let fixture = ManifestFixture::new(
+        "request-physics-query",
+        [
+            ("session", ManifestValue::U64(7)),
+            ("request_id", ManifestValue::U64(21)),
+            ("tag", ManifestValue::Tag("REQUEST_PHYSICS_QUERY")),
+            ("description", ManifestValue::String("[]".into())),
+        ],
+    );
+    assert_eq!(
+        decode_request(&encode_manifest_fixture(&fixture, &mut covered), 7)
+            .unwrap()
+            .body,
+        RequestBody::PhysicsQuery("[]".into())
+    );
+    let fixture = ManifestFixture::new(
+        "request-physics-action",
+        [
+            ("session", ManifestValue::U64(7)),
+            ("request_id", ManifestValue::U64(21)),
+            ("tag", ManifestValue::Tag("REQUEST_PHYSICS_ACTION")),
+            ("body", ManifestValue::U64(67)),
+            ("description", ManifestValue::String("[]".into())),
+        ],
+    );
+    assert_eq!(
+        decode_request(&encode_manifest_fixture(&fixture, &mut covered), 7)
+            .unwrap()
+            .body,
+        RequestBody::PhysicsAction {
+            body: ipp_core::EntityId::from_bits(67),
+            description: "[]".into()
+        }
+    );
     view_tests::requests(&mut covered);
     navigation_request_fixtures(&mut covered);
 
@@ -1569,7 +1553,6 @@ fn rust_request_decoder_conforms_to_every_enabled_manifest_branch() {
         );
     }
 
-    lifecycle_request_fixtures(&mut covered);
     lifecycle_watch_tests::requests(&mut covered);
     attachment_tests::requests(&mut covered);
 
@@ -1642,8 +1625,6 @@ fn rust_request_decoder_conforms_to_every_enabled_manifest_branch() {
                     | TagSpace::OutputTarget
                     | TagSpace::InspectionCollection
                     | TagSpace::LifecycleWatchChange
-                    | TagSpace::LifecycleWatchTarget
-                    | TagSpace::LifecycleWatchKinds
                     | TagSpace::GuiAction
             )
         })
@@ -2677,7 +2658,146 @@ fn rust_response_encoder_conforms_to_every_enabled_manifest_branch() {
         &mut covered,
     );
 
+    use ipp_core::systems::physics::{PhysicsCallbackKind as Kind, PhysicsCallbackSample};
+
+    for (kind, phase) in [
+        (Kind::BeforeStep, "PHYSICS_CALLBACK_BEFORE_STEP"),
+        (Kind::Contact, "PHYSICS_CALLBACK_CONTACT"),
+        (Kind::Intersection, "PHYSICS_CALLBACK_INTERSECTION"),
+        (Kind::Modify, "PHYSICS_CALLBACK_MODIFY"),
+        (Kind::AfterStep, "PHYSICS_CALLBACK_AFTER_STEP"),
+    ] {
+        let event = manifest_layout(
+            "physics-callback",
+            [
+                ("substep", ManifestValue::U8(1)),
+                ("owner", ManifestValue::U64(entity.to_bits())),
+                ("other", ManifestValue::U64(0)),
+                ("phase", ManifestValue::Tag(phase)),
+                ("value", ManifestValue::F32(1.0)),
+            ],
+        );
+        assert_manifest_response(
+            Response {
+                session: 7,
+                request_id: 0,
+                tick: 1,
+                body: ResponseBody::PhysicsCallbacks(vec![PhysicsCallbackSample {
+                    substep: 1,
+                    owner: entity,
+                    other: None,
+                    kind,
+                    value: 1.0,
+                }]),
+            },
+            ManifestFixture::new(
+                "response-physics-callbacks",
+                [
+                    ("session", ManifestValue::U64(7)),
+                    ("request_id", ManifestValue::U64(0)),
+                    ("tick", ManifestValue::U64(1)),
+                    ("tag", ManifestValue::Tag("RESPONSE_PHYSICS_CALLBACKS")),
+                    ("events", ManifestValue::List(vec![event])),
+                ],
+            ),
+            &mut covered,
+        );
+    }
+
+    for (layout, tag, id, key, body) in [
+        (
+            "response-physics-contact-forces",
+            "RESPONSE_PHYSICS_CONTACT_FORCES",
+            0,
+            "events",
+            ResponseBody::PhysicsContactForces(vec![]),
+        ),
+        (
+            "response-physics-topology",
+            "RESPONSE_PHYSICS_TOPOLOGY",
+            0,
+            "events",
+            ResponseBody::PhysicsTopology(vec![]),
+        ),
+        (
+            "response-physics-query",
+            "RESPONSE_PHYSICS_QUERY",
+            21,
+            "results",
+            ResponseBody::PhysicsQuery(vec![]),
+        ),
+        (
+            "response-physics-collisions",
+            "RESPONSE_PHYSICS_COLLISIONS",
+            0,
+            "events",
+            ResponseBody::PhysicsCollisions(vec![]),
+        ),
+    ] {
+        assert_manifest_response(
+            Response {
+                session: 7,
+                request_id: id,
+                tick: 1,
+                body,
+            },
+            ManifestFixture::new(
+                layout,
+                [
+                    ("session", ManifestValue::U64(7)),
+                    ("request_id", ManifestValue::U64(id)),
+                    ("tick", ManifestValue::U64(1)),
+                    ("tag", ManifestValue::Tag(tag)),
+                    (key, ManifestValue::List(vec![])),
+                ],
+            ),
+            &mut covered,
+        );
+    }
     view_tests::responses(&mut covered);
+    assert_manifest_response(
+        Response {
+            session: 7,
+            request_id: 21,
+            tick: 19,
+            body: ResponseBody::PhysicsRead("[]".into()),
+        },
+        ManifestFixture::new(
+            "response-physics-read",
+            [
+                ("session", ManifestValue::U64(7)),
+                ("request_id", ManifestValue::U64(21)),
+                ("tick", ManifestValue::U64(19)),
+                ("tag", ManifestValue::Tag("RESPONSE_PHYSICS_READ")),
+                ("result", ManifestValue::String("[]".into())),
+            ],
+        ),
+        &mut covered,
+    );
+    assert_manifest_response(
+        Response {
+            session: 7,
+            request_id: 37,
+            tick: 19,
+            body: ResponseBody::PhysicsAction {
+                revision: 3,
+                pieces: 2,
+            },
+        },
+        ManifestFixture::new(
+            "response-physics-action",
+            [
+                ("session", ManifestValue::U64(7)),
+                ("request_id", ManifestValue::U64(37)),
+                ("tick", ManifestValue::U64(19)),
+                ("tag", ManifestValue::Tag("RESPONSE_PHYSICS_ACTION")),
+                ("revision", ManifestValue::U32(3)),
+                ("pieces", ManifestValue::U32(2)),
+            ],
+        ),
+        &mut covered,
+    );
+
     assert_manifest_response(
         Response {
             session: 7,
@@ -2725,7 +2845,6 @@ fn rust_response_encoder_conforms_to_every_enabled_manifest_branch() {
         );
     }
 
-    lifecycle_response_fixtures(&mut covered);
     lifecycle_watch_tests::responses(&mut covered);
     lifecycle_diagnostics_tests::responses(&mut covered);
     attachment_tests::responses(&mut covered);
@@ -2741,6 +2860,7 @@ fn rust_response_encoder_conforms_to_every_enabled_manifest_branch() {
                 | TagSpace::SnapshotValue
                 | TagSpace::SnapshotReference
                 | TagSpace::GeometryPickOutcome
+                | TagSpace::PhysicsCallbackPhase
                 | TagSpace::LifecycleObservation
                 | TagSpace::OperationEffect
                 | TagSpace::AttachmentReceiptState
@@ -2839,245 +2959,6 @@ fn manifest_plane(plane: ipp_core::WorldPlane) -> ManifestValue {
             ("normal_z", ManifestValue::F32(plane.normal[2])),
         ],
     )
-}
-
-fn lifecycle_request_fixtures(covered: &mut BTreeSet<&'static str>) {
-    use ipp_core::systems::lifecycle_publisher::{LifecycleFilter, LifecyclePublisherCommand};
-    let mut values = vec![
-        ("session", ManifestValue::U64(7)),
-        ("request_id", ManifestValue::U64(1)),
-        ("tag", ManifestValue::Tag("REQUEST_LIFECYCLE_SUBSCRIBE")),
-        ("subscription", ManifestValue::U64(2)),
-        ("domains", ManifestValue::U16(3)),
-        ("entity", ManifestValue::U64(42)),
-        ("component", ManifestValue::U16(1)),
-    ];
-    values.push(("asset", ManifestValue::U64(0)));
-    let bytes = encode_manifest_fixture(
-        &ManifestFixture::new("request-lifecycle-subscribe", values),
-        covered,
-    );
-    assert_eq!(
-        decode_request(&bytes, 7).unwrap().body,
-        RequestBody::LifecycleSubscription(LifecyclePublisherCommand::Subscribe {
-            subscription: 2,
-            filter: LifecycleFilter {
-                entities: true,
-                components: true,
-                entity: Some(EntityId::from_bits(42)),
-                component: Some(1),
-                assets: false,
-                asset: None,
-            },
-        })
-    );
-    let bytes = encode_manifest_fixture(
-        &ManifestFixture::new(
-            "request-lifecycle-unsubscribe",
-            [
-                ("session", ManifestValue::U64(7)),
-                ("request_id", ManifestValue::U64(2)),
-                ("tag", ManifestValue::Tag("REQUEST_LIFECYCLE_UNSUBSCRIBE")),
-                ("subscription", ManifestValue::U64(2)),
-            ],
-        ),
-        covered,
-    );
-    assert_eq!(
-        decode_request(&bytes, 7).unwrap().body,
-        RequestBody::LifecycleSubscription(LifecyclePublisherCommand::Unsubscribe {
-            subscription: 2
-        })
-    );
-}
-
-fn lifecycle_response_fixtures(covered: &mut BTreeSet<&'static str>) {
-    use ipp_core::systems::lifecycle_publisher::*;
-    let envelope = |tag| {
-        vec![
-            ("session", ManifestValue::U64(7)),
-            ("request_id", ManifestValue::U64(0)),
-            ("tick", ManifestValue::U64(3)),
-            ("tag", ManifestValue::Tag(tag)),
-        ]
-    };
-    assert_manifest_response(
-        Response {
-            session: 7,
-            request_id: 1,
-            tick: 3,
-            body: ResponseBody::LifecycleSubscription,
-        },
-        ManifestFixture::new(
-            "response-lifecycle-subscription",
-            [
-                ("session", ManifestValue::U64(7)),
-                ("request_id", ManifestValue::U64(1)),
-                ("tick", ManifestValue::U64(3)),
-                ("tag", ManifestValue::Tag("RESPONSE_LIFECYCLE_SUBSCRIPTION")),
-            ],
-        ),
-        covered,
-    );
-    let entity = EntityId::from_bits(42);
-    let mut observations = Vec::new();
-    let mut encoded = Vec::new();
-    for (kind, tag) in [
-        (EntityLifecycleKind::Created, "LIFECYCLE_ENTITY_CREATED"),
-        (
-            EntityLifecycleKind::MetadataChanged,
-            "LIFECYCLE_ENTITY_METADATA_CHANGED",
-        ),
-        (EntityLifecycleKind::Deleted, "LIFECYCLE_ENTITY_DELETED"),
-    ] {
-        observations.push(LifecycleObservation::Entity {
-            entity,
-            kind,
-        });
-        encoded.push(manifest_layout(
-            "lifecycle-entity",
-            [
-                ("tag", ManifestValue::Tag(tag)),
-                ("entity", ManifestValue::U64(42)),
-            ],
-        ));
-    }
-    for (kind, tag, previous_incarnation, incarnation) in [
-        (
-            ComponentLifecycleKind::Inserted,
-            "LIFECYCLE_COMPONENT_INSERTED",
-            None,
-            Some(1),
-        ),
-        (
-            ComponentLifecycleKind::Updated,
-            "LIFECYCLE_COMPONENT_UPDATED",
-            Some(1),
-            Some(1),
-        ),
-        (
-            ComponentLifecycleKind::Replaced,
-            "LIFECYCLE_COMPONENT_REPLACED",
-            Some(1),
-            Some(2),
-        ),
-        (
-            ComponentLifecycleKind::Removed,
-            "LIFECYCLE_COMPONENT_REMOVED",
-            Some(2),
-            None,
-        ),
-    ] {
-        observations.push(LifecycleObservation::Component {
-            entity,
-            component: 1,
-            kind,
-            previous_incarnation,
-            incarnation,
-        });
-        encoded.push(manifest_layout(
-            "lifecycle-component",
-            [
-                ("tag", ManifestValue::Tag(tag)),
-                ("entity", ManifestValue::U64(42)),
-                ("component", ManifestValue::U16(1)),
-                (
-                    "previous_incarnation",
-                    ManifestValue::U64(previous_incarnation.unwrap_or(0)),
-                ),
-                ("incarnation", ManifestValue::U64(incarnation.unwrap_or(0))),
-            ],
-        ));
-    }
-    for (kind, tag) in [
-        (
-            ipp_core::services::asset_management::AssetLifecycleKind::GraphicsInvalidated,
-            "LIFECYCLE_ASSET_GRAPHICS_INVALIDATED",
-        ),
-        (
-            ipp_core::services::asset_management::AssetLifecycleKind::StatusChanged,
-            "LIFECYCLE_ASSET_STATUS_CHANGED",
-        ),
-        (
-            ipp_core::services::asset_management::AssetLifecycleKind::Removed,
-            "LIFECYCLE_ASSET_REMOVED",
-        ),
-    ] {
-        observations.push(LifecycleObservation::Asset {
-            kind,
-            resource: ipp_core::AssetResourceSnapshot {
-                representation: Default::default(),
-                id: 9,
-                kind: ipp_core::services::asset_management::AssetTypeId(1),
-                source: "memory://asset".into(),
-                variant: 0,
-                status: ipp_core::AssetResourceStatus::Unloaded,
-            },
-        });
-        encoded.push(manifest_layout(
-            "lifecycle-asset",
-            [
-                ("tag", ManifestValue::Tag(tag)),
-                (
-                    "resource",
-                    manifest_layout(
-                        "resource",
-                        [
-                            ("representation", empty_representation()),
-                            ("id", ManifestValue::U64(9)),
-                            ("kind", ManifestValue::U16(1)),
-                            ("source", ManifestValue::String("memory://asset".into())),
-                            ("variant", ManifestValue::U32(0)),
-                            (
-                                "status",
-                                manifest_layout(
-                                    "resource-status-unloaded",
-                                    [("tag", ManifestValue::Tag("RESOURCE_UNLOADED"))],
-                                ),
-                            ),
-                        ],
-                    ),
-                ),
-            ],
-        ));
-    }
-    let events = observations
-        .into_iter()
-        .enumerate()
-        .map(|(index, observation)| LifecyclePublication {
-            subscription: 2,
-            sequence: index as u64 + 1,
-            tick: 2,
-            observation,
-        })
-        .collect();
-    let events_encoded = encoded
-        .into_iter()
-        .enumerate()
-        .map(|(index, observation)| {
-            manifest_layout(
-                "lifecycle-publication",
-                [
-                    ("subscription", ManifestValue::U64(2)),
-                    ("sequence", ManifestValue::U64(index as u64 + 1)),
-                    ("tick", ManifestValue::U64(2)),
-                    ("observation", observation),
-                ],
-            )
-        })
-        .collect();
-    let mut fields = envelope("RESPONSE_LIFECYCLE_EVENTS");
-    fields.push(("events", ManifestValue::List(events_encoded)));
-    assert_manifest_response(
-        Response {
-            session: 7,
-            request_id: 0,
-            tick: 3,
-            body: ResponseBody::LifecycleEvents(LifecyclePublisherOutput(events)),
-        },
-        ManifestFixture::new("response-lifecycle-events", fields),
-        covered,
-    );
 }
 
 /// Registration results and applied effects of the GUI observation stream.

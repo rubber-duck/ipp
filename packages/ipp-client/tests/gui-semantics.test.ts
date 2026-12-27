@@ -120,7 +120,6 @@ class HarnessClient extends ClientBase {
         id: world.id,
         symbolicId: "gui",
         persistentId: 1n,
-        capacityHints: { entities: 0, systems: {} },
       },
       {
         systems: ["ipp.canvas", "ipp.gui"],

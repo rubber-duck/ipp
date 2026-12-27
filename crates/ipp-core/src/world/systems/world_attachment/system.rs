@@ -2,10 +2,7 @@
 
 use crate::components::{registry, schema::ComponentLifecycle};
 use crate::host::attachments::topology::AttachmentAnchor;
-use crate::systems::{
-    System, SystemCapabilities, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemOperationContext,
-};
+use crate::systems::{System, SystemId, SystemOperationContext};
 use crate::{
     Command, ComponentValue, ErrorReason, OperationEffect, WorldAttachment, WorldAttachmentEffect,
 };
@@ -22,21 +19,13 @@ impl WorldAttachmentSystem {
 /// Stateless reusable factory with no per-World graph ownership.
 pub struct WorldAttachmentSystemFactory;
 
-impl SystemFactory for WorldAttachmentSystemFactory {
-    fn id(&self) -> SystemId {
-        WorldAttachmentSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    WorldAttachmentSystemFactory for WorldAttachmentSystem {
+        capabilities {
+            components [WORLD_ATTACHMENT];
+        }
 
-    fn capabilities(&self) -> SystemCapabilities {
-        SystemCapabilities::new([ComponentValue::WORLD_ATTACHMENT], [])
-    }
-
-    fn dependencies(&self) -> &[crate::systems::SystemDependency] {
-        &[]
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(WorldAttachmentSystem))
+        create(self, _context) => WorldAttachmentSystem
     }
 }
 
@@ -51,10 +40,11 @@ impl System for WorldAttachmentSystem {
 
     fn update(&mut self, _: &mut crate::systems::SystemUpdateContext<'_, '_>) {}
 
+    operation_hooks!(Effects, Before, Apply, After);
+
     fn operation_effect_demand(
         &self,
         context: &crate::systems::SystemOperationPreparationContext<'_>,
-        impact: &crate::systems::OperationImpact,
         demand: &mut crate::OperationEffectDemand,
     ) -> Result<(), ErrorReason> {
         let writes = matches!(
@@ -71,26 +61,45 @@ impl System for WorldAttachmentSystem {
             }
         ) || matches!(context.command(), Command::InsertComponentValue { value, .. } if value.type_id() == ComponentValue::WORLD_ATTACHMENT);
         let mut existing = std::collections::BTreeMap::new();
-        if let Command::DetachWorldAttachmentIf {
-            expected,
-        } = context.command()
-        {
-            existing.insert(expected.identity(), expected.clone());
-        }
-        for entity in impact.deleted_entities.iter().copied().chain(
-            impact
-                .removed_components
-                .iter()
-                .filter_map(|&(entity, component)| {
-                    (component == ComponentValue::WORLD_ATTACHMENT).then_some(entity)
-                }),
-        ) {
+        let mut include = |entity| {
             if let Some(token) = context.topology.tokens.get(&AttachmentAnchor {
                 world: context.world_data.id,
                 entity,
             }) {
                 existing.insert(token.identity(), token.clone());
             }
+        };
+        match context.command() {
+            Command::Delete {
+                entity,
+            } => include(context.resolve_entity(entity)?),
+            Command::DeleteSubtree {
+                root,
+            } => {
+                for entity in context
+                    .world_data
+                    .state
+                    .links
+                    .subtree(context.resolve_entity(root)?)
+                {
+                    include(entity);
+                }
+            }
+            Command::RemoveComponent {
+                entity,
+                component,
+            } => {
+                let entity = context.resolve_entity(entity)?;
+                if *component == ComponentValue::WORLD_ATTACHMENT {
+                    include(entity);
+                }
+            }
+            Command::DetachWorldAttachmentIf {
+                expected,
+            } => {
+                existing.insert(expected.identity(), expected.clone());
+            }
+            _ => {}
         }
         demand.fresh_attachment_tokens = demand
             .fresh_attachment_tokens
@@ -231,7 +240,6 @@ impl System for WorldAttachmentSystem {
                 },
                 context.aliases,
                 &mut Vec::new(),
-                context.world_data.limits,
             );
             if result.is_ok() {
                 context.topology.detach_token(anchor);
@@ -270,7 +278,6 @@ impl System for WorldAttachmentSystem {
                 context.command,
                 context.aliases,
                 &mut Vec::new(),
-                context.world_data.limits,
             )?;
             let Some(ComponentValue::WorldAttachment(value)) = context.staged.input_value(
                 &context.world_data.components,
@@ -303,7 +310,7 @@ impl System for WorldAttachmentSystem {
         context: &mut SystemOperationContext<'_>,
     ) -> Result<(), ErrorReason> {
         let mut effects = Vec::new();
-        for &(entity, component) in &context.staged.operation_components {
+        for &(entity, component) in context.staged.operation_components.keys() {
             if component == ComponentValue::WORLD_ATTACHMENT {
                 let value =
                     context

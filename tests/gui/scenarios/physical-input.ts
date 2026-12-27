@@ -272,13 +272,10 @@ export async function preparePhysicalInput(
     valueWatch = await childClient.watchLifecycle(
       [
         {
-          target: {
-            kind: "value",
-            entity: entity.id,
-            component: descriptor.id,
-            fields: [descriptor.fields[VALUE_FIELD[name]!]!.offset],
-          },
-          kinds: 128,
+          kind: "value",
+          entity: entity.id,
+          component: descriptor.id,
+          fields: [descriptor.fields[VALUE_FIELD[name]!]!.offset],
         },
       ],
       (event) => {

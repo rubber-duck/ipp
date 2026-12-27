@@ -104,7 +104,7 @@ impl Scene {
     }
 
     /// Render one frame: its retained GUI draws in order, `X` for shapes and `T`
-    /// for glyphs, and its statistics.
+    /// for glyph batches and `G` for direct analytic glyphs, and its statistics.
     fn frame(&mut self) -> (String, FrameStats) {
         self.state.surface_events.borrow_mut().clear();
         let stats = render_frame(&mut self.renderer, &mut self.host, self.world, 100, 100).unwrap();
@@ -113,7 +113,7 @@ impl Scene {
             .surface_events
             .borrow()
             .chars()
-            .filter(|event| matches!(event, 'X' | 'T'))
+            .filter(|event| matches!(event, 'X' | 'T' | 'G'))
             .collect();
         (draws, stats)
     }
@@ -155,6 +155,9 @@ fn panel() -> Vec<Vec<ComponentValue>> {
 fn an_ordinary_panel_draws_its_shapes_then_its_glyphs() {
     let mut scene = Scene::new(panel());
 
+    let (first, stats) = scene.frame();
+    assert_eq!(first, "XGXGX");
+    assert_eq!((stats.glyph_populates, stats.glyph_pages), (0, 0));
     let (cold, stats) = scene.frame();
     assert_eq!(cold, "XT", "{stats:?}");
     assert_eq!(stats.gui_batches, 5);
@@ -173,6 +176,7 @@ fn a_shape_painted_over_earlier_text_cuts_the_run() {
     content.push(label(&[1, 1], [0.15, 0.2]));
     let mut scene = Scene::new(content);
 
+    assert_eq!(scene.frame().0, "XGXGXG");
     let (covered, stats) = scene.frame();
     assert_eq!(covered, "XTXT", "{stats:?}");
     assert_eq!(stats.draw_calls, 4);
@@ -222,6 +226,7 @@ fn context_recovery_rebuilds_both_storages_in_the_same_order() {
     content.push(filled([0.05, 0.05, 0.5, 0.3], 0.7));
     content.push(label(&[1, 1], [0.15, 0.2]));
     let mut scene = Scene::new(content);
+    assert_eq!(scene.frame().0, "XGXGXG");
     let (before, _) = scene.frame();
     assert_eq!(before, "XTXT");
     let programs = scene.state.program_creates.get();

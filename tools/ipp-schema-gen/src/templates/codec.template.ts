@@ -57,8 +57,6 @@ export type {
   WorldManifest,
   WorldSelector,
   WorldCreateOptions,
-  WorldCapacityHints,
-  WorldCapacityHintsPatch,
 } from "./host-client.js";
 import { WorldSelectionRequiredError } from "./host-client.js";
 export { WorldSelectionRequiredError };
@@ -103,7 +101,6 @@ import type {
   RenderStateUpdatedEvent,
   RenderStateUpdatedPayload,
   LifecycleObservation,
-  LifecyclePublication,
   LifecycleWatchRecord,
   LifecycleFieldValue,
   LifecycleTarget,
@@ -870,6 +867,12 @@ function writeCommand(w: Writer, c: Command): void {
       fail("unsupported command");
   }
 }
+function physicsValue(_key: string, value: unknown) {
+  if (typeof value === "number" && !Number.isFinite(value))
+    fail("Physics values must be finite");
+  return typeof value === "bigint" ? value.toString() : value;
+}
+
 export function encodeRequest(request: Request): Uint8Array<ArrayBuffer> {
   const w = new Writer(
     request.body.kind === "submitBatch"
@@ -913,45 +916,26 @@ export function encodeRequest(request: Request): Uint8Array<ArrayBuffer> {
         w.u8(WIRE.LIFECYCLE_WATCH_ADD);
         if (control.targets.length === 0) fail("empty membership page");
         w.count(control.targets.length, LIFECYCLE_MEMBERS);
-        for (const { target, kinds } of control.targets) {
+        for (const target of control.targets) {
           if (
             target.entity <= 0n ||
-            !Number.isInteger(kinds) ||
-            kinds <= 0 ||
-            kinds > 255
+            target.component <= 0 ||
+            (target.kind !== "component" && target.kind !== "value")
           )
-            fail("lifecycle target selection");
-          const mask =
-            target.kind === "entity"
-              ? 7
-              : target.kind === "component"
-                ? 120
-                : 128;
-          if (kinds & ~mask) fail("lifecycle target kinds");
-          w.u8(
-            target.kind === "entity"
-              ? WIRE.LIFECYCLE_WATCH_ENTITY
-              : target.kind === "component"
-                ? WIRE.LIFECYCLE_WATCH_COMPONENT
-                : WIRE.LIFECYCLE_WATCH_VALUE,
-          );
+            fail("lifecycle target");
           w.u64(target.entity);
-          if (target.kind !== "entity") {
-            if (target.component <= 0) fail("lifecycle component");
-            w.u16(target.component);
+          w.u16(target.component);
+          w.u8(target.kind === "component" ? 1 : 0);
+          const fields = target.fields ?? [];
+          if (fields.length === 0 && (target.kind === "value" || target.fields))
+            fail("empty lifecycle value fields");
+          w.count(fields.length, LIFECYCLE_VALUE_FIELDS);
+          let previous = -1;
+          for (const offset of fields) {
+            if (offset <= previous) fail("unsorted lifecycle value fields");
+            w.u32(offset);
+            previous = offset;
           }
-          if (target.kind === "value") {
-            if (target.fields.length === 0)
-              fail("empty lifecycle value fields");
-            w.count(target.fields.length, LIFECYCLE_VALUE_FIELDS);
-            let previous = -1;
-            for (const offset of target.fields) {
-              if (offset <= previous) fail("unsorted lifecycle value fields");
-              w.u32(offset);
-              previous = offset;
-            }
-          }
-          w.u8(kinds);
         }
       } else {
         w.u8(WIRE.LIFECYCLE_WATCH_REMOVE);
@@ -980,46 +964,6 @@ export function encodeRequest(request: Request): Uint8Array<ArrayBuffer> {
       w.u64(body.query.output);
       break;
     }
-    case "subscribeLifecycle": {
-      if (body.subscription === 0n) fail("zero lifecycle subscription");
-      exactFields(body.filter, [
-        "entities",
-        "components",
-        "assets",
-        "entity",
-        "component",
-        "asset",
-      ]);
-      const filter = body.filter;
-      let domains = 0;
-      for (const [name, bit] of [
-        ["entities", 1],
-        ["components", 2],
-      ] as const) {
-        const selected = filter[name] ?? true;
-        if (typeof selected !== "boolean") fail("lifecycle domain flag");
-        if (selected) domains |= bit;
-      }
-      const assets = filter.assets;
-      if (assets !== undefined && typeof assets !== "boolean")
-        fail("lifecycle asset flag");
-      if (assets ?? true) domains |= 4;
-      if (domains === 0) fail("empty lifecycle domains");
-      if (filter.entity === 0n || filter.component === 0 || filter.asset === 0n)
-        fail("zero lifecycle filter identity");
-      w.u8(WIRE.REQUEST_LIFECYCLE_SUBSCRIBE);
-      w.u64(body.subscription);
-      w.u16(domains);
-      w.u64(filter.entity ?? 0n);
-      w.u16(filter.component ?? 0);
-      w.u64(filter.asset ?? 0n);
-      break;
-    }
-    case "unsubscribeLifecycle":
-      if (body.subscription === 0n) fail("zero lifecycle subscription");
-      w.u8(WIRE.REQUEST_LIFECYCLE_UNSUBSCRIBE);
-      w.u64(body.subscription);
-      break;
     case "attachmentReceipt":
       w.u8(WIRE.REQUEST_ATTACHMENT_RECEIPT);
       w.u64(body.receipt);
@@ -1178,6 +1122,22 @@ export function encodeRequest(request: Request): Uint8Array<ArrayBuffer> {
         break;
       }
       fail("unsupported command");
+    }
+    case "physicsRead":
+      w.u8(WIRE.REQUEST_PHYSICS_READ);
+      w.string(JSON.stringify(body.requests, physicsValue));
+      break;
+    case "physicsAction":
+      w.u8(WIRE.REQUEST_PHYSICS_ACTION);
+      w.u64(body.body);
+      w.string(JSON.stringify(body.edit, physicsValue));
+      break;
+    case "physicsQuery": {
+      if (!body.queries.length || body.queries.length > PHYSICS_QUERIES)
+        fail("Expected one to 32 physics queries");
+      w.u8(WIRE.REQUEST_PHYSICS_QUERY);
+      w.string(JSON.stringify(body.queries, physicsValue));
+      break;
     }
     case "query": {
       const query = body.query;
@@ -1736,101 +1696,13 @@ function readRenderStateChange(r: Reader): RenderStateUpdatedPayload {
   return { type: "RenderStateUpdatedEvent", changes };
 }
 
-function readLifecycleEvents(
-  r: Reader,
-  deliveryTick: bigint,
-): LifecyclePublication[] {
-  const count = r.count(LIFECYCLE_PUBLICATIONS);
-  if (count === 0) fail("empty lifecycle events");
-  const events: LifecyclePublication[] = [];
-  for (let index = 0; index < count; index++) {
-    const subscription = r.u64();
-    const sequence = r.u64();
-    const tick = r.u64();
-    if (subscription === 0n || sequence === 0n || tick > deliveryTick)
-      fail("invalid lifecycle identity or tick");
-    const tag = r.u8();
-    let observation: LifecycleObservation;
-    if (
-      tag === WIRE.LIFECYCLE_ENTITY_CREATED ||
-      tag === WIRE.LIFECYCLE_ENTITY_METADATA_CHANGED ||
-      tag === WIRE.LIFECYCLE_ENTITY_DELETED
-    ) {
-      const entity = r.u64();
-      if (entity === 0n) fail("zero lifecycle entity");
-      observation = {
-        kind: "entity",
-        entity,
-        change:
-          tag === WIRE.LIFECYCLE_ENTITY_CREATED
-            ? "created"
-            : tag === WIRE.LIFECYCLE_ENTITY_METADATA_CHANGED
-              ? "metadataChanged"
-              : "deleted",
-      };
-    } else if (
-      tag === WIRE.LIFECYCLE_COMPONENT_INSERTED ||
-      tag === WIRE.LIFECYCLE_COMPONENT_UPDATED ||
-      tag === WIRE.LIFECYCLE_COMPONENT_REPLACED ||
-      tag === WIRE.LIFECYCLE_COMPONENT_REMOVED
-    ) {
-      const entity = r.u64();
-      const component = r.u16();
-      const previous = r.u64();
-      const current = r.u64();
-      if (entity === 0n || component === 0) fail("invalid lifecycle component");
-      observation = {
-        kind: "component",
-        entity,
-        component,
-        change:
-          tag === WIRE.LIFECYCLE_COMPONENT_INSERTED
-            ? "inserted"
-            : tag === WIRE.LIFECYCLE_COMPONENT_UPDATED
-              ? "updated"
-              : tag === WIRE.LIFECYCLE_COMPONENT_REPLACED
-                ? "replaced"
-                : "removed",
-        previousIncarnation: previous || null,
-        incarnation: current || null,
-      };
-    } else if (
-      tag === WIRE.LIFECYCLE_ASSET_GRAPHICS_INVALIDATED ||
-      tag === WIRE.LIFECYCLE_ASSET_STATUS_CHANGED ||
-      tag === WIRE.LIFECYCLE_ASSET_REMOVED
-    )
-      observation = {
-        kind: "asset",
-        change:
-          tag === WIRE.LIFECYCLE_ASSET_GRAPHICS_INVALIDATED
-            ? "graphicsInvalidated"
-            : tag === WIRE.LIFECYCLE_ASSET_STATUS_CHANGED
-              ? "statusChanged"
-              : "removed",
-        resource: readResources(r, 1, true)[0]!,
-      };
-    else fail("unknown lifecycle observation");
-    events.push({ subscription, sequence, tick, observation });
-  }
-  return events;
-}
-
 function readLifecycleTarget(r: Reader): LifecycleTarget {
-  const tag = r.u8();
   const entity = r.u64();
-  if (entity === 0n) fail("zero lifecycle target");
-  if (tag === WIRE.LIFECYCLE_WATCH_ENTITY) return { kind: "entity", entity };
-  if (
-    tag !== WIRE.LIFECYCLE_WATCH_COMPONENT &&
-    tag !== WIRE.LIFECYCLE_WATCH_VALUE
-  )
-    fail("lifecycle target tag");
   const component = r.u16();
-  if (component === 0) fail("zero lifecycle component");
-  if (tag === WIRE.LIFECYCLE_WATCH_COMPONENT)
-    return { kind: "component", entity, component };
+  const lifetime = r.boolean();
   const count = r.count(LIFECYCLE_VALUE_FIELDS);
-  if (count === 0) fail("empty lifecycle value fields");
+  if (!entity || !component || (!lifetime && !count)) fail("lifecycle target");
+  if (!count) return { kind: "component", entity, component };
   const fields: number[] = [];
   for (let index = 0; index < count; index++) {
     const offset = r.u32();
@@ -1838,7 +1710,7 @@ function readLifecycleTarget(r: Reader): LifecycleTarget {
       fail("unsorted lifecycle value fields");
     fields.push(offset);
   }
-  return { kind: "value", entity, component, fields };
+  return { kind: lifetime ? "component" : "value", entity, component, fields };
 }
 
 /** Decode one snapshot-encoded value of a value record by its kind tag. */
@@ -1927,9 +1799,7 @@ function readLifecycleWatch(r: Reader): LifecycleWatchRecord {
       const target = readLifecycleTarget(r);
       const lifetimeTag = r.u8();
       let lifetime: LifecycleTargetLifetime;
-      if (lifetimeTag === WIRE.LIFECYCLE_LIFETIME_ENTITY)
-        lifetime = { kind: "entity", live: r.boolean() };
-      else if (lifetimeTag === WIRE.LIFECYCLE_LIFETIME_COMPONENT) {
+      if (lifetimeTag === WIRE.LIFECYCLE_LIFETIME_COMPONENT) {
         const entityLive = r.boolean();
         const incarnation = r.u64() || null;
         if (!entityLive && incarnation !== null)
@@ -1938,12 +1808,7 @@ function readLifecycleWatch(r: Reader): LifecycleWatchRecord {
       } else if (lifetimeTag === WIRE.LIFECYCLE_LIFETIME_REMOVED)
         lifetime = { kind: "removed" };
       else fail("membership lifetime");
-      // A value target reports its component's lifetime.
-      const lifetimeKind = target.kind === "value" ? "component" : target.kind;
-      if (
-        (action === "remove") !== (lifetime.kind === "removed") ||
-        (lifetime.kind !== "removed" && lifetime.kind !== lifetimeKind)
-      )
+      if ((action === "remove") !== (lifetime.kind === "removed"))
         fail("membership baseline kind");
       baselines.push({ member: { output, generation }, target, lifetime });
     }
@@ -1987,22 +1852,9 @@ function readLifecycleWatch(r: Reader): LifecycleWatchRecord {
   const change = r.u8();
   const entity = r.u64();
   if (entity === 0n) fail("zero lifecycle entity");
-  let observation: Exclude<LifecycleObservation, { kind: "asset" }>;
-  if (
-    change === WIRE.LIFECYCLE_ENTITY_CREATED ||
-    change === WIRE.LIFECYCLE_ENTITY_METADATA_CHANGED ||
-    change === WIRE.LIFECYCLE_ENTITY_DELETED
-  ) {
-    observation = {
-      kind: "entity",
-      entity,
-      change:
-        change === WIRE.LIFECYCLE_ENTITY_CREATED
-          ? "created"
-          : change === WIRE.LIFECYCLE_ENTITY_METADATA_CHANGED
-            ? "metadataChanged"
-            : "deleted",
-    };
+  let observation: LifecycleObservation;
+  if (change === WIRE.LIFECYCLE_ENTITY_DELETED) {
+    observation = { kind: "entity", entity, change: "deleted" };
   } else {
     const component = r.u16();
     const previousIncarnation = r.u64() || null;
@@ -2011,13 +1863,11 @@ function readLifecycleWatch(r: Reader): LifecycleWatchRecord {
     const kind =
       change === WIRE.LIFECYCLE_COMPONENT_INSERTED
         ? "inserted"
-        : change === WIRE.LIFECYCLE_COMPONENT_UPDATED
-          ? "updated"
-          : change === WIRE.LIFECYCLE_COMPONENT_REPLACED
-            ? "replaced"
-            : change === WIRE.LIFECYCLE_COMPONENT_REMOVED
-              ? "removed"
-              : fail("lifecycle observation tag");
+        : change === WIRE.LIFECYCLE_COMPONENT_REPLACED
+          ? "replaced"
+          : change === WIRE.LIFECYCLE_COMPONENT_REMOVED
+            ? "removed"
+            : fail("lifecycle observation tag");
     if (
       (kind === "inserted") !== (previousIncarnation === null) ||
       (kind === "removed") !== (incarnation === null)
@@ -2054,12 +1904,17 @@ export function decodeResponse(
   const tick = r.u64();
   const tag = r.u8();
   let unsolicited =
-    tag === WIRE.RESPONSE_RUNTIME_FAILURE ||
-    tag === WIRE.RESPONSE_FRAME ||
-    tag === WIRE.RESPONSE_LIFECYCLE_EVENTS;
+    tag === WIRE.RESPONSE_RUNTIME_FAILURE || tag === WIRE.RESPONSE_FRAME;
   if (tag === WIRE.RESPONSE_RESOURCES) unsolicited = true;
   if (tag === WIRE.RESPONSE_RENDER_STATE_UPDATED) unsolicited = true;
-  if (tag === WIRE.RESPONSE_PLAYBACK) unsolicited = true;
+  if (
+    tag === WIRE.RESPONSE_PLAYBACK ||
+    tag === WIRE.RESPONSE_PHYSICS_COLLISIONS ||
+    tag === WIRE.RESPONSE_PHYSICS_CALLBACKS ||
+    tag === WIRE.RESPONSE_PHYSICS_CONTACT_FORCES ||
+    tag === WIRE.RESPONSE_PHYSICS_TOPOLOGY
+  )
+    unsolicited = true;
   if (tag === WIRE.RESPONSE_BATCH_ABORTED) unsolicited = true;
   if (tag === WIRE.RESPONSE_LIFECYCLE_WATCH) unsolicited = requestId === 0n;
   if (tag === WIRE.RESPONSE_GUI_OBSERVATION) unsolicited = requestId === 0n;
@@ -2070,9 +1925,7 @@ export function decodeResponse(
     if (tick !== 0n || (record.kind !== "ack") !== (requestId === 0n))
       fail("lifecycle watch envelope");
     body = { kind: "lifecycleWatch", record };
-  } else if (tag === WIRE.RESPONSE_LIFECYCLE_SUBSCRIPTION)
-    body = { kind: "lifecycleSubscription" };
-  else if (tag === WIRE.RESPONSE_LIFECYCLE_DIAGNOSTICS) {
+  } else if (tag === WIRE.RESPONSE_LIFECYCLE_DIAGNOSTICS) {
     if (tick !== 0n) fail("lifecycle diagnostic tick");
     const world = readWorldReference(r);
     const output = r.u64();
@@ -2099,9 +1952,7 @@ export function decodeResponse(
     if (tick !== 0n || (record.kind === "effect") !== (requestId === 0n))
       fail("GUI observation envelope");
     body = { kind: "guiObservation", record };
-  } else if (tag === WIRE.RESPONSE_LIFECYCLE_EVENTS)
-    body = { kind: "lifecycleEvents", events: readLifecycleEvents(r, tick) };
-  else if (tag === WIRE.RESPONSE_BATCH)
+  } else if (tag === WIRE.RESPONSE_BATCH)
     body = { kind: "batch", outcome: readOutcome(r) };
   else if (tag === WIRE.RESPONSE_ATTACHMENT_RECEIPT) {
     const receipt = r.u64();
@@ -2132,6 +1983,161 @@ export function decodeResponse(
   else if (tag === WIRE.RESPONSE_CONTROLLER) {
     const id = r.u64();
     body = { kind: "animationController", id: id === 0n ? null : id };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_READ) {
+    body = {
+      kind: "physicsRead",
+      results: JSON.parse(r.string(), (key, value: unknown) =>
+        (key === "collider" || key === "body" || key === "groundObject") &&
+        typeof value === "string"
+          ? BigInt(value)
+          : value,
+      ),
+    };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_ACTION) {
+    body = {
+      kind: "physicsAction",
+      revision: r.u32(),
+      pieceCount: r.u32(),
+    };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_CALLBACKS) {
+    const events = Array.from(
+      { length: r.count(PHYSICS_COLLISIONS) },
+      (): import("./types.js").PhysicsCallbackSample => {
+        const substep = r.u8(),
+          owner = r.u64(),
+          other = r.u64() || null,
+          phase = r.u8(),
+          value = r.f32();
+        if (substep < 1 || substep > PHYSICS_SUBSTEPS || !owner)
+          fail("Invalid physics callback identity");
+        if (
+          phase === WIRE.PHYSICS_CALLBACK_BEFORE_STEP ||
+          phase === WIRE.PHYSICS_CALLBACK_AFTER_STEP
+        ) {
+          if (other !== null) fail("Unexpected fixed-step peer");
+          return {
+            substep,
+            owner,
+            other: null,
+            phase:
+              phase === WIRE.PHYSICS_CALLBACK_BEFORE_STEP
+                ? "beforeStep"
+                : "afterStep",
+            value,
+          };
+        }
+        if (
+          phase === WIRE.PHYSICS_CALLBACK_CONTACT &&
+          (value === -1 || value === 0 || value === 1)
+        )
+          return {
+            substep,
+            owner,
+            other,
+            phase: "contact",
+            decision:
+              value === -1 ? "ignore" : value === 0 ? "detect" : "solve",
+          };
+        if (
+          phase === WIRE.PHYSICS_CALLBACK_INTERSECTION &&
+          (value === 0 || value === 1)
+        )
+          return {
+            substep,
+            owner,
+            other,
+            phase: "intersection",
+            allowed: value === 1,
+          };
+        if (phase === WIRE.PHYSICS_CALLBACK_MODIFY)
+          return { substep, owner, other, phase: "modify", value };
+        return fail("Invalid physics callback result");
+      },
+    );
+    body = { kind: "physicsCallbacks", events };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_CONTACT_FORCES) {
+    const vector = (): import("./types.js").PhysicsVector => [
+      r.f32(),
+      r.f32(),
+      r.f32(),
+    ];
+    const events = Array.from(
+      { length: r.count(PHYSICS_COLLISIONS) },
+      (): import("./types.js").PhysicsContactForce => {
+        const substep = r.u8();
+        if (substep < 1 || substep > PHYSICS_SUBSTEPS)
+          fail("Invalid contact force substep");
+        return {
+          substep,
+          colliders: [r.u64(), r.u64()],
+          totalForce: vector(),
+          totalMagnitude: r.f32(),
+          strongestDirection: vector(),
+          strongestMagnitude: r.f32(),
+        };
+      },
+    );
+    body = { kind: "physicsContactForces", events };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_TOPOLOGY) {
+    const events = Array.from({ length: r.count(PHYSICS_COLLISIONS) }, () => {
+      const substep = r.u8();
+      if (substep > PHYSICS_SUBSTEPS) fail("Invalid topology substep");
+      return {
+        substep,
+        kind: r.boolean() ? ("remeshed" as const) : ("torn" as const),
+        body: r.u64(),
+        piece: r.u32(),
+        revision: r.u32(),
+        pieceCount: r.u32(),
+        particles: r.u32(),
+        faces: r.u32(),
+        tornEdges: r.u32(),
+        tornCells: r.u32(),
+      };
+    });
+    body = { kind: "physicsTopology", events };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_COLLISIONS) {
+    const events = Array.from(
+      { length: r.count(PHYSICS_COLLISIONS) },
+      (): import("./types.js").PhysicsCollision => {
+        const substep = r.u8(),
+          a = r.u64(),
+          b = r.u64(),
+          flags = r.u8();
+        if (substep < 1 || substep > PHYSICS_SUBSTEPS || flags > 7)
+          fail("Invalid physics collision");
+        return {
+          substep,
+          colliders: [a, b],
+          kind: flags & 1 ? "started" : "stopped",
+          sensor: !!(flags & 2),
+          removed: !!(flags & 4),
+        };
+      },
+    );
+    body = { kind: "physicsCollisions", events };
+  } else if (tag === WIRE.RESPONSE_PHYSICS_QUERY) {
+    const vector = (): import("./types.js").PhysicsVector | null =>
+      r.boolean() ? [r.f32(), r.f32(), r.f32()] : null;
+    const feature = (): import("./types.js").PhysicsQueryHit["feature"] => {
+      const tag = r.u8(),
+        index = r.u32();
+      if (tag > 3) fail("Invalid physics feature");
+      return tag
+        ? { kind: (["vertex", "edge", "face"] as const)[tag - 1]!, index }
+        : null;
+    };
+    const results = Array.from({ length: r.count(PHYSICS_QUERIES) }, () =>
+      Array.from({ length: r.count(PHYSICS_QUERY_HITS) }, () => ({
+        collider: r.u64(),
+        feature: feature(),
+        distance: r.f32(),
+        timeOfImpact: r.boolean() ? r.f32() : null,
+        point: vector(),
+        normal: vector(),
+      })),
+    );
+    body = { kind: "physicsQuery", results };
   } else if (tag === WIRE.RESPONSE_PLAYBACK) {
     const count = r.count(PLAYBACK_EVENTS);
     const events: AnimationPlaybackEventPayload[] = [];

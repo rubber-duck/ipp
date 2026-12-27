@@ -93,10 +93,7 @@ impl LifecycleMembershipCommand {
             // Baselines echo their targets, including every field offset of a value target.
             let value_fields = members
                 .iter()
-                .map(|member| match &member.0.target {
-                    LifecycleWatchTarget::Value(_, _, fields) => fields.len(),
-                    LifecycleWatchTarget::Entity(_) | LifecycleWatchTarget::Component(_, _) => 0,
-                })
+                .map(|member| member.0.target.fields.len())
                 .try_fold(0usize, usize::checked_add)
                 .ok_or(LifecycleMembershipPrepareFailure::InvalidPayload)?;
 

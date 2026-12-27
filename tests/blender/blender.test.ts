@@ -344,6 +344,24 @@ test("Blender exports synchronize real resources, animation and React bindings t
         );
         await call("stopPlayers");
 
+        const largeRevision = await blender.command({ action: "large_rig" });
+        const large = await capture("large-rig-imported", largeRevision);
+        const skeletonSource = String(
+          field(entity(large.inspection, "fixture-rig"), "source", "Skeleton"),
+        );
+        assert.equal(
+          await environment.page.evaluate(async (source) => {
+            const response = await fetch(source);
+            if (!response.ok)
+              throw new Error(`skeleton fetch failed: ${response.status}`);
+            return new DataView(await response.arrayBuffer()).getUint32(
+              8,
+              true,
+            );
+          }, skeletonSource),
+          300,
+          "real Blender payload imports a complete large rig",
+        );
         await call("seek", ["fixture-rig", 0]);
         await capture("rig-keyframe-rest");
         await call("seek", ["fixture-rig", 0.5]);
@@ -944,11 +962,13 @@ function field(entity: EntitySnapshot, name: string, component: string) {
   const selected = fields.find((value) =>
     component === "Transform"
       ? "qx" in value
-      : "source" in value &&
-        !("target" in value) &&
-        !("skeleton" in value) &&
-        !("pose_source" in value) &&
-        !("weight" in value),
+      : component === "Skeleton"
+        ? "pose_source" in value
+        : "source" in value &&
+          !("target" in value) &&
+          !("skeleton" in value) &&
+          !("pose_source" in value) &&
+          !("weight" in value),
   );
   assert.ok(selected && name in selected, `${component}.${name} must exist`);
   return selected[name];

@@ -1,4 +1,4 @@
-use super::payload::{kind, schema, text, write_kind, write_schema};
+use super::payload::{schema, text, write_schema};
 use super::*;
 use crate::codec::{ProtocolError, Reader, Writer};
 use crate::contract::wire_manifest::*;
@@ -91,6 +91,56 @@ pub struct DatasetRequest<'a> {
     pub operation: DatasetOperation<'a>,
 }
 
+wire_enum! {
+    dataset_operation: DatasetOperation<'wire> {
+        DATASET_REQUEST_CREATE => Create {
+            name: dataset_name, kind: dataset_kind, schema: [schema, write_schema],
+        };
+        DATASET_REQUEST_BEGIN => Begin { producer: u64, length: u64 };
+        DATASET_REQUEST_CHUNK => Chunk { transfer: u64, offset: u64, bytes: dataset_chunk };
+        DATASET_REQUEST_FINISH => Finish { transfer: u64 };
+        DATASET_REQUEST_CANCEL => Cancel { transfer: u64 };
+        DATASET_REQUEST_RELEASE => Release { producer: u64 };
+        DATASET_REQUEST_DESTROY => Destroy { producer: u64 };
+        DATASET_REQUEST_READ => Read {
+            name: dataset_name, incarnation: dataset_incarnation, offset: u64, limit: u32,
+        };
+        DATASET_REQUEST_BINDING_VIEW => BindingView { session: u64, entity: u64, offset: u64, limit: u32 };
+        DATASET_REQUEST_DRIVER_STATUS => DriverStatus { session: u64, entity: u64 };
+    }
+}
+
+impl<'a> Reader<'a> {
+    fn dataset_name(&mut self) -> Result<String, ProtocolError> {
+        text(self, NAME_BYTES)
+    }
+
+    fn dataset_incarnation(&mut self) -> Result<Option<u64>, ProtocolError> {
+        let value = self.u64()?;
+        Ok((value != 0).then_some(value))
+    }
+
+    fn dataset_chunk(&mut self) -> Result<&'a [u8], ProtocolError> {
+        let length = self.count(CHUNK_BYTES)?;
+        self.take(length)
+    }
+}
+
+impl Writer {
+    fn dataset_name(&mut self, name: &str) -> Result<(), ProtocolError> {
+        self.string(name)
+    }
+
+    fn dataset_incarnation(&mut self, incarnation: &Option<u64>) -> Result<(), ProtocolError> {
+        self.u64(incarnation.unwrap_or(0))
+    }
+
+    fn dataset_chunk(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        self.count(bytes.len(), CHUNK_BYTES)?;
+        self.raw(bytes)
+    }
+}
+
 /// Decode bounded dataset framing independently of World sessions.
 pub fn decode(bytes: &[u8], connection: u64) -> Result<DatasetRequest<'_>, ProtocolError> {
     if bytes.len() > FRAME_BYTES {
@@ -107,59 +157,8 @@ pub fn decode(bytes: &[u8], connection: u64) -> Result<DatasetRequest<'_>, Proto
     if id == 0 {
         return Err(ProtocolError::Malformed("dataset request identity"));
     }
-    let operation = match reader.u8()? {
-        DATASET_REQUEST_CREATE => DatasetOperation::Create {
-            name: text(&mut reader, NAME_BYTES)?,
-            kind: kind(&mut reader)?,
-            schema: schema(&mut reader)?,
-        },
-        DATASET_REQUEST_BEGIN => DatasetOperation::Begin {
-            producer: reader.u64()?,
-            length: reader.u64()?,
-        },
-        DATASET_REQUEST_CHUNK => {
-            let transfer = reader.u64()?;
-            let offset = reader.u64()?;
-            let length = reader.count(CHUNK_BYTES)?;
-            DatasetOperation::Chunk {
-                transfer,
-                offset,
-                bytes: reader.take(length)?,
-            }
-        }
-        DATASET_REQUEST_FINISH => DatasetOperation::Finish {
-            transfer: reader.u64()?,
-        },
-        DATASET_REQUEST_CANCEL => DatasetOperation::Cancel {
-            transfer: reader.u64()?,
-        },
-        DATASET_REQUEST_RELEASE => DatasetOperation::Release {
-            producer: reader.u64()?,
-        },
-        DATASET_REQUEST_DESTROY => DatasetOperation::Destroy {
-            producer: reader.u64()?,
-        },
-        DATASET_REQUEST_READ => DatasetOperation::Read {
-            name: text(&mut reader, NAME_BYTES)?,
-            incarnation: match reader.u64()? {
-                0 => None,
-                value => Some(value),
-            },
-            offset: reader.u64()?,
-            limit: reader.u32()?,
-        },
-        DATASET_REQUEST_BINDING_VIEW => DatasetOperation::BindingView {
-            session: reader.u64()?,
-            entity: reader.u64()?,
-            offset: reader.u64()?,
-            limit: reader.u32()?,
-        },
-        DATASET_REQUEST_DRIVER_STATUS => DatasetOperation::DriverStatus {
-            session: reader.u64()?,
-            entity: reader.u64()?,
-        },
-        tag => return Err(ProtocolError::Unsupported(tag)),
-    };
+    let operation = reader.dataset_operation()?;
+
     if reader.at != bytes.len() {
         return Err(ProtocolError::Malformed("dataset request trailing bytes"));
     }
@@ -179,93 +178,8 @@ pub fn encode_request(
     writer.raw(REQUEST_MAGIC)?;
     writer.u64(connection)?;
     writer.u64(id)?;
-    match operation {
-        DatasetOperation::Create {
-            name,
-            kind,
-            schema,
-        } => {
-            writer.u8(DATASET_REQUEST_CREATE)?;
-            writer.string(name)?;
-            write_kind(&mut writer, *kind)?;
-            write_schema(&mut writer, schema)?;
-        }
-        DatasetOperation::Begin {
-            producer,
-            length,
-        } => {
-            writer.u8(DATASET_REQUEST_BEGIN)?;
-            writer.u64(*producer)?;
-            writer.u64(*length)?;
-        }
-        DatasetOperation::Chunk {
-            transfer,
-            offset,
-            bytes,
-        } => {
-            writer.u8(DATASET_REQUEST_CHUNK)?;
-            writer.u64(*transfer)?;
-            writer.u64(*offset)?;
-            writer.count(bytes.len(), CHUNK_BYTES)?;
-            writer.raw(bytes)?;
-        }
-        DatasetOperation::Finish {
-            transfer,
-        } => {
-            writer.u8(DATASET_REQUEST_FINISH)?;
-            writer.u64(*transfer)?;
-        }
-        DatasetOperation::Cancel {
-            transfer,
-        } => {
-            writer.u8(DATASET_REQUEST_CANCEL)?;
-            writer.u64(*transfer)?;
-        }
-        DatasetOperation::Release {
-            producer,
-        } => {
-            writer.u8(DATASET_REQUEST_RELEASE)?;
-            writer.u64(*producer)?;
-        }
-        DatasetOperation::Destroy {
-            producer,
-        } => {
-            writer.u8(DATASET_REQUEST_DESTROY)?;
-            writer.u64(*producer)?;
-        }
-        DatasetOperation::Read {
-            name,
-            incarnation,
-            offset,
-            limit,
-        } => {
-            writer.u8(DATASET_REQUEST_READ)?;
-            writer.string(name)?;
-            writer.u64(incarnation.unwrap_or(0))?;
-            writer.u64(*offset)?;
-            writer.u32(*limit)?;
-        }
-        DatasetOperation::BindingView {
-            session,
-            entity,
-            offset,
-            limit,
-        } => {
-            writer.u8(DATASET_REQUEST_BINDING_VIEW)?;
-            writer.u64(*session)?;
-            writer.u64(*entity)?;
-            writer.u64(*offset)?;
-            writer.u32(*limit)?;
-        }
-        DatasetOperation::DriverStatus {
-            session,
-            entity,
-        } => {
-            writer.u8(DATASET_REQUEST_DRIVER_STATUS)?;
-            writer.u64(*session)?;
-            writer.u64(*entity)?;
-        }
-    }
+    writer.dataset_operation(operation)?;
+
     if writer.0.len() > FRAME_BYTES {
         return Err(ProtocolError::Limit("dataset frame"));
     }

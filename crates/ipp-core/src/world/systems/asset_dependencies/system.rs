@@ -2,15 +2,15 @@
 
 use super::AssetDependencySystemState;
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemDependencyBinding, SystemId, SystemTeardownContext,
+    SystemUpdateContext, animation::AnimationSystem,
 };
 
 /// Fresh runtime state owned by one World.
 #[derive(Default)]
 pub struct AssetDependencySystem {
     pub(in crate::world) state: AssetDependencySystemState,
-    pub(super) bindings: crate::systems::SystemBindings<Self>,
+    animation: Option<SystemDependencyBinding<AnimationSystem>>,
 }
 
 impl AssetDependencySystem {
@@ -22,23 +22,17 @@ impl AssetDependencySystem {
 #[derive(Default)]
 pub struct AssetDependencySystemFactory;
 
-impl SystemFactory for AssetDependencySystemFactory {
-    fn id(&self) -> SystemId {
-        AssetDependencySystem::ID
-    }
+crate::systems::composition::system_factory! {
+    AssetDependencySystemFactory for AssetDependencySystem {
+        dependencies: &[
+            SystemDependency::After(AnimationSystem::ID),
+            SystemDependency::After(crate::systems::constraints::ConstraintSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        <AssetDependencySystem as crate::systems::SystemBoundUpdate>::dependencies()
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(AssetDependencySystem {
+        create(self, context) => AssetDependencySystem {
             state: Default::default(),
-            bindings: crate::systems::SystemBindings::resolve(context)?,
-        }))
+            animation: context.optional_dependency(AnimationSystem::ID)?,
+        }
     }
 }
 
@@ -71,6 +65,8 @@ impl System for AssetDependencySystem {
         self.access(&mut context.world).accept_asset_uploads(0);
     }
 
+    operation_hooks!(After);
+
     fn after_operation(
         &mut self,
         context: &mut crate::systems::SystemOperationContext<'_>,
@@ -93,8 +89,6 @@ impl System for AssetDependencySystem {
         self.state = Default::default();
     }
 
-    crate::system_update!(bindings);
-
     fn finish_update(
         &mut self,
         context: &mut SystemUpdateContext<'_, '_>,
@@ -107,17 +101,11 @@ impl System for AssetDependencySystem {
             .assets
             .extend(self.access(&mut context.world).take_asset_outcomes());
     }
-}
 
-#[crate::systems::system_update(SystemDependency::After(SystemId("ipp.constraints")))]
-impl AssetDependencySystem {
-    fn update(
-        &mut self,
-        ecs: crate::systems::SystemEcsAccess<'_>,
-        assets: &mut crate::services::asset_management::AssetManagementService,
-        animation: Option<&crate::systems::animation::AnimationSystem>,
-        _dt: f64,
-    ) {
+    fn update(&mut self, context: &mut SystemUpdateContext<'_, '_>) {
+        let animation = self
+            .animation
+            .and_then(|binding| context.dependency(binding));
         if let Some(animation) = animation
             && self.state.animation_demand_revision != Some(animation.state.demand_revision)
         {
@@ -132,6 +120,8 @@ impl AssetDependencySystem {
             );
             self.state.animation_sources = animation_sources;
         }
+        let world = &*context.world.world;
+        let assets = &mut *context.world.asset_acquisition;
         let changes = std::mem::take(&mut self.state.changed_sources)
             .into_iter()
             .map(|source| {
@@ -140,16 +130,16 @@ impl AssetDependencySystem {
                 (source, retained)
             })
             .collect();
-        assets.update_user_deltas(ecs.world.id, changes);
+        assets.update_user_deltas(world.id, changes);
         if !self.state.evaluation_meshes_initialized {
             let changed = crate::systems::geometry::update_evaluation_mesh_demand(
-                ecs.world,
-                &ecs.world.state,
+                world,
+                &world.state,
                 &mut self.state.evaluation_meshes,
             );
             if changed || !self.state.evaluation_meshes_initialized {
                 assets.set_evaluation_meshes(
-                    ecs.world.id,
+                    world.id,
                     self.state.evaluation_meshes.keys().cloned().collect(),
                 );
                 self.state.evaluation_meshes_initialized = true;
@@ -157,6 +147,6 @@ impl AssetDependencySystem {
         }
         self.state
             .prepared_changes
-            .extend(assets.finish_reconcile(ecs.world.id));
+            .extend(assets.finish_reconcile(world.id));
     }
 }

@@ -70,17 +70,10 @@ async function runGallery(
       GalleryChartsDriver["setSampleInterpolation"]
     >;
   }) => Promise<void>,
-  mapped = true,
 ) {
-  const ioRead = mapped
-    ? [
-        { prefix: "ipp-gallery://assets/", directory: resolve("target") },
-        {
-          prefix: "https://platformer.ipp.invalid/",
-          directory: resolve("target/gallery-platformer-native-assets"),
-        },
-      ]
-    : [];
+  const ioRead = [
+    { prefix: "ipp-gallery://assets/", directory: resolve("target") },
+  ];
   return runNativeEnvironment(
     name,
     {
@@ -271,20 +264,14 @@ test("native gallery preserves options and current scene across failed reload, t
   );
 });
 
-test("native gallery captures all shared scenes, including moving particles and the saved native Platformer", {
+test("native gallery captures shared scenes including moving particles", {
   timeout: 300_000,
 }, async (context) => {
   await runGallery(
     context.signal,
     "scenes",
     async ({ driver, directory, signal, worlds, record, writeJson }) => {
-      for (const scene of [
-        "shapes",
-        "lighting",
-        "particles",
-        "platformer",
-        "charts",
-      ]) {
+      for (const scene of ["shapes", "lighting", "particles", "charts"]) {
         await driver.start(
           scene,
           [
@@ -467,27 +454,6 @@ for (const [slug, name, exercise] of [
     );
   });
 }
-
-test("native gallery explains missing saved asset mappings before creating a World", {
-  timeout: 30_000,
-}, async (context) => {
-  await runGallery(
-    context.signal,
-    "unmapped",
-    async ({ driver, signal, worlds, record }) => {
-      await assert.rejects(
-        driver.start("platformer", [], signal),
-        /saved asset namespace.*host start --gallery/s,
-      );
-      assert.equal((await worlds()).length, 0);
-      await record("gallery_missing_asset_namespace", {
-        scene: "platformer",
-        worlds: await worlds(),
-      });
-    },
-    false,
-  );
-});
 
 function streamingChartsDriver(
   driver: NativeGalleryDriver,

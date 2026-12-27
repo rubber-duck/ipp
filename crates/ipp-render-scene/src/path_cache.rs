@@ -10,13 +10,18 @@ use ipp_core::{
         AssetKey,
         formats::{
             drawing::{DrawingLayer, FillRule},
+            font::FontGlyph,
             quadratic::QuadraticContour,
         },
     },
     systems::plot::PlotPath,
 };
 
-use crate::paths::{PathError, PathRecords};
+use crate::{
+    glyph_atlas::{GlyphAtlasEntry, GlyphDevice, GlyphKey},
+    glyph_images::{GlyphImages, GlyphPass, GlyphStatistics},
+    paths::{PathError, PathRecords},
+};
 
 /// Backend-owned, append-only storage. Previously returned ranges must remain
 /// valid while referenced by a path or a submitted draw.
@@ -24,7 +29,16 @@ pub trait PathPages: Default {
     /// Device that owns the pages.
     type Device;
     /// Retained binding for a page or dedicated allocation.
-    type Buffer;
+    type Buffer: Clone;
+    /// R8 render targets for frequently drawn text.
+    type GlyphPages: GlyphDevice<Context = Self::Device, Texture = Self::Buffer> + Default;
+
+    /// Adjacent glyphs sharing a path buffer can be instanced together.
+    fn same_buffer(a: &Self::Buffer, b: &Self::Buffer) -> bool;
+
+    /// Submit all coverage producers before the frame that samples their pages.
+    fn rasterize(device: &Self::Device, passes: &[GlyphPass<'_, Self>])
+    -> Result<(), &'static str>;
 
     /// Return the binding and first record, or fail without publishing a range.
     fn upload(
@@ -101,6 +115,7 @@ pub struct PathCache<P: PathPages> {
     assets: HashMap<(AssetKey, u32), CachedPath<P::Buffer>>,
     plots: HashMap<usize, CachedPlot<P::Buffer>>,
     frame: u64,
+    glyphs: GlyphImages<P>,
     asset_pages: P,
     plot_pages: P,
 }
@@ -111,6 +126,7 @@ impl<P: PathPages> Default for PathCache<P> {
             assets: HashMap::new(),
             plots: HashMap::new(),
             frame: 0,
+            glyphs: GlyphImages::default(),
             asset_pages: P::default(),
             plot_pages: P::default(),
         }
@@ -118,8 +134,20 @@ impl<P: PathPages> Default for PathCache<P> {
 }
 
 impl<P: PathPages> PathCache<P> {
+    /// Compare before and after a draw to avoid retaining a first-use analytic
+    /// image across the next presentation, when it can switch to coverage.
+    pub fn first_glyph_draws(&self) -> usize {
+        self.glyphs.first_draws
+    }
+
+    /// Consume retirement counts after preparing all draws in the frame.
+    pub fn glyph_statistics(&mut self) -> GlyphStatistics {
+        self.glyphs.statistics()
+    }
+
     /// Advance the retention window once before composing the frame.
     pub fn next_frame(&mut self) {
+        self.glyphs.next_frame();
         self.frame = self.frame.saturating_add(1);
         if self.frame.is_multiple_of(60) {
             self.assets
@@ -128,6 +156,33 @@ impl<P: PathPages> PathCache<P> {
                 plot.owner.strong_count() > 0 && self.frame - plot.item.last_frame <= 120
             });
         }
+    }
+
+    /// Keep the previous frame's glyphs in demand when replaying its entire
+    /// prepared Canvas. No new paths or atlas work are needed.
+    pub fn replay_glyphs(&mut self) {
+        self.glyphs.replay();
+    }
+
+    /// Populate reused glyphs once after preparation and before queueing Canvas commands.
+    pub fn rasterize_glyphs(&mut self, device: &P::Device) -> Result<(), &'static str> {
+        self.glyphs.rasterize(device)
+    }
+
+    pub(crate) fn glyph_image(
+        &mut self,
+        device: &P::Device,
+        key: GlyphKey,
+        glyph: &FontGlyph,
+        units: u32,
+    ) -> Option<(GlyphAtlasEntry, &P::Buffer)> {
+        self.glyphs.resolve(device, key, glyph, units, || {
+            let path = self
+                .assets
+                .get_mut(&(key.font_key, key.glyph_id))?
+                .touch(self.frame)?;
+            Some((path.buffer.clone(), path.start))
+        })
     }
 
     /// Resolve a glyph outline, including empty spacing glyphs.

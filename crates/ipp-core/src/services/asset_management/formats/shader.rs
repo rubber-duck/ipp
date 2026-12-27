@@ -271,66 +271,8 @@ impl ShaderDefinition {
     }
 
     /// Decode a complete owned data-plane payload with checked lengths and unique names.
-    pub fn decode(mut bytes: &[u8]) -> Result<Self, String> {
-        fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
-            let value = bytes.get(..n).ok_or("Truncated shader definition")?;
-            *bytes = &bytes[n..];
-            Ok(value)
-        }
-        fn u32(bytes: &mut &[u8]) -> Result<u32, String> {
-            Ok(u32::from_le_bytes(take(bytes, 4)?.try_into().unwrap()))
-        }
-        fn string(bytes: &mut &[u8]) -> Result<String, String> {
-            let length = u32(bytes)? as usize;
-            Ok(std::str::from_utf8(take(bytes, length)?)
-                .map_err(|_| "Invalid shader UTF-8")?
-                .into())
-        }
-        let header = take(&mut bytes, 8)?;
-        let recipe = if header == b"IPPH\x03\0\0\0" {
-            ShaderRecipe {
-                features: u32(&mut bytes)?,
-                backend: string(&mut bytes)?,
-            }
-        } else {
-            return Err("Unsupported shader definition".into());
-        };
-        let mut definition = Self {
-            recipe,
-            required_attributes: u32(&mut bytes)?,
-            ..Self::default()
-        };
-        let count = u32(&mut bytes)?;
-        if count as usize > bytes.len() / 6 {
-            return Err("Truncated shader parameters".into());
-        }
-        for _ in 0..count {
-            let name = string(&mut bytes)?;
-            let kind = ShaderParameterKind::from_tag(take(&mut bytes, 1)?[0])?;
-            if definition.parameters.insert(name, kind).is_some() {
-                return Err("Duplicate shader parameter".into());
-            }
-        }
-        let count = u32(&mut bytes)?;
-        if count as usize > bytes.len() / 17 {
-            return Err("Truncated shader backends".into());
-        }
-        for _ in 0..count {
-            let backend = string(&mut bytes)?;
-            let source = ShaderBackendSource {
-                vertex: string(&mut bytes)?,
-                fragment: string(&mut bytes)?,
-                paint: string(&mut bytes)?,
-            };
-            if definition.backends.insert(backend, source).is_some() {
-                return Err("Duplicate shader backend".into());
-            }
-        }
-        if !bytes.is_empty() {
-            return Err("Trailing shader definition bytes".into());
-        }
-        definition.validate()?;
-        Ok(definition)
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        crate::services::asset_management::decode::from_slice(bytes, Self::decode_reader)
     }
 }
 

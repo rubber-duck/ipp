@@ -115,12 +115,12 @@ export async function openApplication(
     ).position;
     const camera = cockpitFields(
       snapshot.scene,
-      "cockpit-camera",
+      "gallery-camera",
       snapshot.componentIds.Transform!,
     );
     const projection = cockpitFields(
       snapshot.scene,
-      "cockpit-camera",
+      "gallery-camera",
       snapshot.componentIds.Camera!,
     );
     const local = cameraCoordinates(point, camera);

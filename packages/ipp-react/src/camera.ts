@@ -37,6 +37,10 @@ export interface CameraRigProps {
   readonly far?: number | undefined;
   /** Focus distance in metres; the Camera default applies when omitted. */
   readonly focusDistance?: number | undefined;
+  /** Highlight bloom strength from 0 to 4, off by default. */
+  readonly bloom?: number | undefined;
+  /** Reflection strength from 0 to 1, off by default. */
+  readonly reflections?: number | undefined;
 }
 
 /** Declare one posed Camera entity. See this module's header for aim modes. */
@@ -51,6 +55,8 @@ export function CameraRig(props: CameraRigProps): ReactElement {
     near,
     far,
     focusDistance,
+    bloom,
+    reflections,
   } = props;
   finiteVec3("position", position);
   if (lookAt !== undefined) finiteVec3("lookAt", lookAt);
@@ -69,6 +75,11 @@ export function CameraRig(props: CameraRigProps): ReactElement {
   if (focusDistance !== undefined && !(focusDistance > 0))
     throw new RangeError("CameraRig focusDistance must be positive");
 
+  if (bloom !== undefined && !(bloom >= 0 && bloom <= 4))
+    throw new RangeError("CameraRig bloom must be between 0 and 4");
+  if (reflections !== undefined && !(reflections >= 0 && reflections <= 1))
+    throw new RangeError("CameraRig reflections must be between 0 and 1");
+
   return createElement(
     Entity,
     { id },
@@ -83,6 +94,8 @@ export function CameraRig(props: CameraRigProps): ReactElement {
       ...(orthoHeight !== undefined ? { ortho_height: orthoHeight } : {}),
       ...(near !== undefined ? { near } : {}),
       ...(far !== undefined ? { far } : {}),
+      ...(bloom !== undefined ? { bloom } : {}),
+      ...(reflections !== undefined ? { reflections } : {}),
       ...(focusDistance !== undefined ? { focus_distance: focusDistance } : {}),
     }),
     ...(lookAt !== undefined

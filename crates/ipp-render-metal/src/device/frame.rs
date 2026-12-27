@@ -39,7 +39,10 @@ impl Frame {
             .ok_or("Metal viewport not configured")?;
         let cmd = dev.queue.commandBuffer().ok_or("No Metal command buffer")?;
         #[cfg(feature = "instrumentation")]
-        cmd.setLabel(Some(objc2_foundation::ns_string!("IPP root output")));
+        {
+            cmd.setLabel(Some(objc2_foundation::ns_string!("IPP root output")));
+            dev.glyph_producer.take();
+        }
         let mut path_masks = std::mem::take(&mut *dev.path_masks.borrow_mut());
         path_masks.begin(root.size);
         Ok(Self {
@@ -561,10 +564,22 @@ impl Frame {
                     }
                 }
             } else if let Some(seconds) = gpu_seconds {
-                let start = self.cmd.GPUStartTime();
-                let end = self.cmd.GPUEndTime();
-                if start > 0. && end > start {
-                    *seconds = end - start;
+                fn duration(cmd: &Gpu<dyn MTLCommandBuffer>) -> f64 {
+                    let start = cmd.GPUStartTime();
+                    let end = cmd.GPUEndTime();
+                    if start > 0. && end > start {
+                        end - start
+                    } else {
+                        0.
+                    }
+                }
+
+                *seconds = duration(&self.cmd);
+                // The atlas producer completed earlier on this queue. Include
+                // its GPU work without charging any idle gap between buffers.
+                #[cfg(feature = "instrumentation")]
+                if let Some(producer) = self.dev.glyph_producer.take() {
+                    *seconds += duration(&producer);
                 }
             }
             self.dev.recycle(self.uploads.used);

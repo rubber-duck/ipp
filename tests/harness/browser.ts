@@ -38,6 +38,7 @@ export interface BrowserBuildConfiguration {
   readonly name:
     | "headless"
     | "render"
+    | "webgpu"
     | "render-instrumentation"
     | "world-host"
     | "gles";
@@ -355,7 +356,9 @@ class BrowserEnvironment {
   ) {
     this.#configuration = configuration;
     this.#rendering =
-      configuration.rendering ?? configuration.build.name.startsWith("render");
+      configuration.rendering ??
+      (configuration.build.name.startsWith("render") ||
+        configuration.build.name === "webgpu");
     this.#evidence = evidence;
     this.#onBrowserLost = onBrowserLost;
     this.#server = new LoopbackArtifactServer(
@@ -384,6 +387,7 @@ class BrowserEnvironment {
     checkActive();
     this.#launching = chromium.launch({
       ...browserLaunchOptions(this.#rendering, {
+        webgpu: this.#configuration.build.name === "webgpu",
         htmlInCanvas: this.#configuration.htmlInCanvas ?? true,
         experimentalWebPlatformFeatures:
           this.#configuration.experimentalWebPlatformFeatures ?? true,
@@ -442,6 +446,7 @@ class BrowserEnvironment {
     await this.#evidence.record("browser_ready", {
       chromium: browser.version(),
       launchOptions: browserLaunchOptions(this.#rendering, {
+        webgpu: this.#configuration.build.name === "webgpu",
         htmlInCanvas: this.#configuration.htmlInCanvas ?? true,
         experimentalWebPlatformFeatures:
           this.#configuration.experimentalWebPlatformFeatures ?? true,

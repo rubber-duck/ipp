@@ -9,12 +9,12 @@ export function cockpitCamera(
   return {
     pose: cockpitFields(
       state.scene,
-      "cockpit-camera",
+      "gallery-camera",
       state.componentIds.Transform!,
     ),
     projection: cockpitFields(
       state.scene,
-      "cockpit-camera",
+      "gallery-camera",
       state.componentIds.Camera!,
     ),
   };
@@ -42,11 +42,6 @@ export function assertSeatedYaw(
 }
 
 export async function exerciseCockpitCamera(driver: CockpitDriver) {
-  await driver.options({
-    lightsPlaying: false,
-    atmospherePlaying: false,
-    scanning: false,
-  });
   const initial = await driver.state();
   assert.equal(initial.navigation, "yaw");
   const before = cockpitCamera(initial);
@@ -57,10 +52,16 @@ export async function exerciseCockpitCamera(driver: CockpitDriver) {
   const turned = await driver.capture("cockpit-camera-left");
   let changed = 0;
   for (let i = 0; i < forward.pixels.length; i += 4)
-    if (Math.abs(forward.pixels[i]! - turned.pixels[i]!) > 24) changed++;
+    if (
+      Math.abs(forward.pixels[i]! - turned.pixels[i]!) +
+        Math.abs(forward.pixels[i + 1]! - turned.pixels[i + 1]!) +
+        Math.abs(forward.pixels[i + 2]! - turned.pixels[i + 2]!) >
+      24
+    )
+      changed++;
   assert.ok(
     changed > forward.width * forward.height * 0.1,
-    "turning reveals another part of the bridge",
+    "turning moves the panel row out of view",
   );
   for (const motion of [
     { kind: "rotate", yaw: 0, pitch: 1 },

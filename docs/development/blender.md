@@ -55,18 +55,18 @@ The probe writes a native image and structured results. Software rendering estab
 
 ## Installed Blender Lab MCP
 
-The VM has an isolated Blender Lab MCP installation under `/home/dev/.local/opt/ipp-blender-mcp`, pinned to revision `5181fa06d5c601e910eb680a0012d20d1203b8d5`. `/home/dev/.local/bin/ipp-blender-mcp` launches its stdio bridge and a persistent background Blender with the profile under `/home/dev/.local/share/ipp-blender-mcp/blender-profile`. Logs live under `/home/dev/.local/state/ipp-blender-mcp/session-*`.
+The VM has an isolated Blender Lab MCP installation under `/home/dev/.local/opt/ipp-blender-mcp-next`, pinned to official revision `dbbf836ad4b1025f14a2b3b504c43903f39e0b04`. `/home/dev/.local/bin/ipp-blender-mcp` launches its stdio bridge and a persistent background Blender with the profile under `/home/dev/.local/share/ipp-blender-mcp-next/blender-profile`. Logs live under `/home/dev/.local/state/ipp-blender-mcp-next/session-*`.
 
-This is optional interactive tooling, outside production and CI. Preserve its isolated environment; similarly named third-party packages are not interchangeable. The launcher supplies required online mode and stops its children when the connection closes. Save `.blend` files explicitly to retain edits across sessions.
+This is optional interactive tooling, outside production and CI. Preserve its isolated environment; similarly named third-party packages are not interchangeable. The launcher supplies required online mode and stops its children when the connection closes. Save `.blend` files explicitly to retain edits across sessions. The [upstream update](https://projects.blender.org/lab/blender_mcp/commits/branch/main) fixes truncated large socket responses and refreshes the bundled 5.2 API/manual references. The original installation/profile remain available for rollback. Updating the launcher affects new connections; already attached sessions keep their original Blender and bridge until reconnected.
 
 Use persistent `execute_blender_code` with a JSON-serializable `result`; `*_for_cli` operations start separate processes. Background mode has no normal editor navigation and rejects deferred `check_is_finished`. Inspect both `isError` and structured `status`, since transport success alone does not prove Python success.
 
 ```sh
-/home/dev/.local/opt/ipp-blender-mcp/venv/bin/python /home/dev/.local/opt/ipp-blender-mcp/validate.py
+/home/dev/.local/opt/ipp-blender-mcp-next/venv/bin/python /home/dev/.local/opt/ipp-blender-mcp-next/validate.py
 python3 /home/dev/.local/opt/ipp-blender-support/probes/gui_mcp_smoke.py
 ```
 
-These local probes check persistence, save/reopen, expected failures, image content and child cleanup. The GUI probe copies the isolated profile. Convert useful investigations into maintained repository scenarios; Blender-rendered thumbnails do not prove IPP output.
+These local probes check persistence, save/reopen, expected failures, image content and child cleanup. The 5.2.3 background bridge also passed direct mesh/shape-key editing, subdivision and shrinkwrap evaluation, save/reopen of those modifiers, a Cycles CPU render and a complete 5 MB response. Background sculpt mode still cannot satisfy `bpy.ops.sculpt.brush_stroke.poll()` because it lacks the required editor context; use a real GUI/3D viewport for brush-stroke workflows. Direct `bpy`/BMesh topology editing, modifiers, rigging, shape keys and offline rendering remain available without that editor context. These capabilities do not establish character art quality; inspect the actual model topology and rendered proportions separately. The GUI probe copies the isolated profile. Convert useful investigations into maintained repository scenarios; Blender-rendered thumbnails do not prove IPP output.
 
 ## Local certificates and viewer onboarding
 

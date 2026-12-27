@@ -3,58 +3,12 @@
 use ipp_render_scene::screen_damage::CanvasSurfaceView;
 use std::{rc::Rc, sync::Arc};
 
+use crate::{canvas::CanvasScene, canvas_damage::CanvasDamage, device::Target};
 use ipp_core::{
-    HostRuntime, WorldPublicationId,
+    WorldPublicationId,
     systems::canvas::{CanvasPaintEntry, CanvasPrimitive},
 };
-
-use crate::{
-    assets::asset, canvas::CanvasScene, canvas_damage::CanvasDamage, device::Target,
-    shaders::MetalShader,
-};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct CanvasContent {
-    revisions: [u64; 4],
-    extent: [u32; 2],
-}
-
-impl CanvasContent {
-    pub(super) fn leaf(host: &HostRuntime, scene: CanvasScene<'_>) -> Option<Self> {
-        let canvas = scene.canvas;
-        if canvas.interaction.requires_direct()
-            || canvas
-                .entries
-                .iter()
-                .any(|entry| matches!(entry.as_ref(), CanvasPaintEntry::Attachment(_)))
-        {
-            return None;
-        }
-        if canvas.paints.iter().any(|paint| {
-            let shader = paint
-                .shader
-                .and_then(|key| asset::<MetalShader>(host, scene.world.id, key.to_u64()));
-            shader.is_some_and(|value| value.definition().recipe.features & 64 != 0)
-        }) {
-            return None;
-        }
-        Some(Self::from_scene(scene))
-    }
-
-    fn from_scene(scene: CanvasScene<'_>) -> Self {
-        let canvas = scene.canvas;
-        let revisions = [
-            canvas.layout_revision,
-            canvas.paint_revision,
-            canvas.resource_revision,
-            canvas.paints_revision,
-        ];
-        Self {
-            revisions,
-            extent: canvas.logical_extent.map(f32::to_bits),
-        }
-    }
-}
+use ipp_render_scene::canvas_images::CanvasContent;
 
 /// Screen-space paint is reusable only for the same view, Canvas and target extent.
 pub(super) struct ProjectedPaint {
@@ -105,5 +59,3 @@ pub(super) struct CachedCanvas {
     pub(super) time: f64,
     pub(super) band: u8,
 }
-
-pub(super) use ipp_render_scene::canvas::projected_size;

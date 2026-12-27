@@ -2,7 +2,7 @@
 
 use crate::{
     camera::CameraBuffers,
-    canvas::{CanvasAssets, CanvasBinding, CanvasPass, Draws},
+    canvas::{CanvasAssets, CanvasBinding, CanvasPass, Draws, Run},
     canvas_buffers::{CanvasBuffers, CanvasLoad},
     canvas_device::RecordBuffer,
     device::{Graphics, Target},
@@ -10,21 +10,16 @@ use crate::{
     scene::Scene,
     service::{FrameSummary, RenderError},
 };
+use ipp_core::WorldViewport;
 use ipp_core::{
     HostRuntime, OutputKind, OutputRef, WorldPublicationId, systems::canvas::CanvasPaintEntry,
 };
-use ipp_core::{
-    WorldViewport,
-    systems::{
-        plot::{PlotPlaneLayout, PlotPlanePlacement},
-        render::plot_presentation::{RenderEntity, ScenePlotPlane, plane_facing, view_placement},
-    },
-};
 use ipp_render_scene::{
     canvas::{
-        CanvasPlacement, CanvasProjection, CanvasScene, PaintSources, image_layer_order,
-        surface_projection,
+        CanvasPlacement, CanvasProjection, CanvasScene, PaintSources, PlacedChild,
+        image_layer_order, surface_projection,
     },
+    canvas_images::{CanvasContent, ImagePlan, SurfaceImage, fullscreen_camera},
     lighting::Lighting,
     screen_damage::{CanvasSurfaceView, Repaint, ScreenDamage},
 };
@@ -47,7 +42,7 @@ pub(super) struct Composition {
     canvas_white: wgpu::BindGroup,
     empty_path: RecordBuffer,
     frame: u64,
-    pub(super) damage: Option<ScreenDamage>,
+    pub(super) damage: Option<ScreenDamage<Vec<Run>>>,
     overlay: Option<Overlay>,
     surface_paints: BTreeMap<(OutputRef, OutputRef), SurfacePaint>,
 }
@@ -96,6 +91,7 @@ impl Composition {
         time: f64,
     ) -> Result<FrameSummary, RenderError> {
         self.frame += 1;
+        self.scene.begin_frame(host, self.frame);
         self.paths.next_frame();
         self.surface_paints.retain(|_, p| self.frame - p.frame <= 1);
         self.plot_layouts.retain(|&output, _| {
@@ -150,7 +146,10 @@ impl Composition {
                 {
                     return frame.finish();
                 }
-                let mut draws = Draws::default();
+                let mut draws = Draws {
+                    target_size: Some([target.color.width(), target.color.height()]),
+                    ..Default::default()
+                };
                 frame.canvas(
                     scene,
                     &CanvasPlacement::root(logical),
@@ -162,7 +161,7 @@ impl Composition {
                     0,
                     direct.is_some(),
                 )?;
-                frame.encode(target, &draws, direct.is_none() && frame.repaint.is_none())?;
+                frame.encode(target, draws, direct.is_none() && frame.repaint.is_none())?;
             }
         }
         frame.finish()
@@ -184,7 +183,7 @@ struct Overlay {
     size: [u32; 2],
     camera_images: Vec<wgpu::BindGroup>,
     skip_first: bool,
-    sources: Vec<(OutputRef, [u64; 4], [u32; 2])>,
+    sources: Vec<(OutputRef, CanvasContent)>,
     draws: Draws,
     buffers: CanvasBuffers,
 }
@@ -202,14 +201,14 @@ struct Frame<'a> {
     canvas: usize,
     pixels: u64,
     time: f64,
-    old_damage: Option<ScreenDamage>,
-    next_damage: Option<ScreenDamage>,
+    old_damage: Option<ScreenDamage<Vec<Run>>>,
+    next_damage: Option<ScreenDamage<Vec<Run>>>,
     repaint: Option<Repaint>,
-    forward: Vec<(Target, wgpu::RenderBundle)>,
+    forward: Vec<(Target, crate::camera_commands::CameraBundles)>,
 }
 
 impl Frame<'_> {
-    fn take_forward(&mut self, target: &Target) -> Option<wgpu::RenderBundle> {
+    fn take_forward(&mut self, target: &Target) -> Option<crate::camera_commands::CameraBundles> {
         let index = self
             .forward
             .iter()
@@ -228,11 +227,20 @@ impl Frame<'_> {
         while let Some((target, _)) = self.forward.last() {
             self.flush_forward(&target.clone())?;
         }
+        self.state
+            .paths
+            .rasterize_glyphs(self.gpu)
+            .map_err(RenderError::Draw)?;
         self.state.cameras.truncate(self.camera);
         self.state.canvas_buffers.truncate(self.canvas);
-        if self.summary.failed == 0 {
-            self.state.damage = self.next_damage;
+        let glyphs = self.state.paths.glyph_statistics();
+        if self.summary.failed == 0
+            && self.state.paths.first_glyph_draws() == 0
+            && let Some(direct) = self.next_damage
+        {
+            self.state.damage = Some(direct.finish(&glyphs));
         }
+        self.summary.glyphs = glyphs;
         Ok(self.summary)
     }
 
@@ -242,7 +250,7 @@ impl Frame<'_> {
         scene: CanvasScene<'_>,
         placement: &CanvasPlacement,
         skip: usize,
-        sources: &mut Vec<(OutputRef, [u64; 4], [u32; 2])>,
+        sources: &mut Vec<(OutputRef, CanvasContent)>,
         images: &mut Vec<wgpu::BindGroup>,
         included: &mut BTreeMap<OutputRef, WorldPublicationId>,
         depth: u32,
@@ -251,42 +259,26 @@ impl Frame<'_> {
             return Err(RenderError::Draw("Canvas attachment depth exceeded"));
         }
         let c = scene.canvas;
-        sources.push((
-            c.selection,
-            [
-                c.layout_revision,
-                c.paint_revision,
-                c.resource_revision,
-                c.paints_revision,
-            ],
-            c.logical_extent.map(f32::to_bits),
-        ));
+        sources.push((c.selection, CanvasContent::from_scene(scene)));
         included.insert(c.selection, scene.world.id);
         for entry in c.entries.iter().skip(skip) {
             if let CanvasPaintEntry::Attachment(slot) = entry.as_ref()
-                && let Some((output, id)) = scene.child(self.host, slot)
+                && let Ok(Some(child)) = scene.placed_child(self.host, placement, slot)
             {
-                if let Some(child) = CanvasScene::new(self.host, output, id) {
-                    if let Some(placed) = placement.slot(slot, child.canvas.logical_extent) {
-                        self.overlay_sources(
-                            child,
-                            &placed,
-                            0,
-                            sources,
-                            images,
-                            included,
-                            depth + 1,
-                        )?;
-                    }
-                } else if output.kind() == OutputKind::Camera
-                    && placement
-                        .slot(slot, slot.physical_extent.map(|v| v as f32))
-                        .is_some()
-                {
-                    images.push(
+                match child {
+                    PlacedChild::Canvas(child, placed) => self.overlay_sources(
+                        child,
+                        &placed,
+                        0,
+                        sources,
+                        images,
+                        included,
+                        depth + 1,
+                    )?,
+                    PlacedChild::Camera(output, id, _) => images.push(
                         self.image(output, id, slot.physical_extent, depth + 1)?
                             .image,
-                    );
+                    ),
                 }
             }
         }
@@ -311,9 +303,13 @@ impl Frame<'_> {
             &mut included,
             0,
         )?;
+        let size = [target.color.width(), target.color.height()];
         let previous = self.state.overlay.take();
         let reuse = previous.as_ref().is_some_and(|p| {
-            p.sources == sources && p.camera_images == images && p.skip_first == skip_first
+            p.size == size
+                && p.sources == sources
+                && p.camera_images == images
+                && p.skip_first == skip_first
         });
         let mut overlay = previous.unwrap_or_else(|| Overlay {
             flattened: None,
@@ -326,10 +322,14 @@ impl Frame<'_> {
         });
         if !reuse {
             overlay.flattened = None;
+            let first = self.state.paths.first_glyph_draws();
             overlay.sources = sources;
             overlay.camera_images = images;
             overlay.skip_first = skip_first;
-            overlay.draws = Draws::default();
+            overlay.draws = Draws {
+                target_size: Some([target.color.width(), target.color.height()]),
+                ..Default::default()
+            };
             let extent = scene.canvas.logical_extent;
             self.canvas(
                 scene,
@@ -342,11 +342,10 @@ impl Frame<'_> {
                 0,
                 skip_first,
             )?;
-        }
-        let size = [target.color.width(), target.color.height()];
-        if size != overlay.size {
             overlay.size = size;
-            overlay.flattened = None;
+            if first != self.state.paths.first_glyph_draws() {
+                overlay.sources.clear();
+            }
         }
         let new_flattened = reuse
             && overlay.flattened.is_none()
@@ -465,28 +464,33 @@ impl Frame<'_> {
     }
 
     fn damage(&mut self, scene: CanvasScene<'_>, target: &Target, view: Option<CanvasSurfaceView>) {
-        if let Some((damage, repaint)) = ScreenDamage::prepare(
-            self.old_damage.take(),
-            self.host,
-            scene,
-            [target.color.width(), target.color.height()],
-            view,
-        ) {
+        let size = [target.color.width(), target.color.height()];
+        if let Some((damage, repaint)) =
+            ScreenDamage::prepare(self.old_damage.take(), self.host, scene, size, view)
+        {
             self.next_damage = Some(damage);
             self.repaint = repaint;
         }
     }
 
-    fn encode(&mut self, target: &Target, draws: &Draws, clear: bool) -> Result<(), RenderError> {
+    fn encode(&mut self, target: &Target, draws: Draws, clear: bool) -> Result<(), RenderError> {
         self.encode_canvas(
             target,
-            draws,
+            &draws,
             if clear {
                 CanvasLoad::Root
             } else {
                 CanvasLoad::Load
             },
-        )
+        )?;
+
+        if self.canvas == 1
+            && !draws.runs.is_empty()
+            && let Some(direct) = &mut self.next_damage
+        {
+            direct.prepared = Some(draws.runs);
+        }
+        Ok(())
     }
 
     fn encode_canvas(
@@ -509,7 +513,7 @@ impl Frame<'_> {
             &self.state.canvas_white,
             &self.state.empty_path,
             &mut self.summary,
-            true,
+            !draws.vertices.is_empty(),
             forward,
         )?;
         self.canvas += 1;
@@ -594,27 +598,14 @@ impl Frame<'_> {
         viewport: [u32; 2],
         depth: u32,
     ) -> Result<Option<Target>, RenderError> {
-        use crate::canvas_images::{CachedCanvas, Content, image_projection};
-        use ipp_core::systems::surface::SurfaceCachePolicy;
-        let Some(geometry) = &visit.edge.surface_geometry else {
+        use crate::canvas_images::CachedCanvas;
+        let Some(image) = SurfaceImage::new(scene, visit.edge, visit.model) else {
             return Ok(None);
         };
-        let layered = visit.edge.layer_spacing != 0. && scene.canvas.layers.len() > 1;
-        let affine = geometry.exact_affine(0.).is_some();
-        let authored = visit.edge.surface_cache_policy;
-        if authored.is_none() && (affine || !layered) {
-            return Ok(None);
-        }
-        let policy = authored.unwrap_or(SurfaceCachePolicy {
-            direct_distance: 100_000.,
-            resolution_scale: 1.,
-            allocation_priority: 1.,
-            max_refresh_hz: 240.,
-            max_texture_size: 0,
-            force_cache: false,
-        });
-        let physical = geometry.physical_extent();
-        let key = (visit.output, physical.map(f64::to_bits));
+        let key = (
+            visit.output,
+            image.geometry.physical_extent().map(f64::to_bits),
+        );
         let previous = self.state.cached.get(&key);
         if let Some(image) = previous
             && image.frame == self.state.frame
@@ -622,49 +613,33 @@ impl Frame<'_> {
             self.summary.included.extend(&image.included);
             return Ok(Some(image.target.clone()));
         }
-        let distance = (visit.model[12] - camera[12])
-            .hypot(visit.model[13] - camera[13])
-            .hypot(visit.model[14] - camera[14]);
-        let band = previous.map_or_else(
-            || policy.initial_band(distance),
-            |c| policy.band(distance, c.band),
-        );
-        let content = Content::leaf(self.host, scene);
-        if affine && (band == 0 || content.is_none() && !layered) {
-            return Ok(None);
-        }
-        let Some(size) = ipp_render_scene::canvas::projected_size(
-            geometry,
-            ipp_core::math::multiply(view, visit.model),
+        let Some(plan) = image.plan::<crate::shaders::Program>(
+            self.host,
+            view,
+            camera,
             viewport,
-            policy,
+            previous.map(|c| c.band),
+            self.pixels,
         ) else {
             return Ok(None);
         };
-        let pixels = u64::from(size[0])
-            * u64::from(size[1])
-            * if layered {
-                2
-            } else {
-                1
-            };
-        if self.pixels + pixels > 16 * 1024 * 1024 {
-            return Ok(None);
-        }
-        self.pixels += pixels;
+        let ImagePlan {
+            size,
+            layered,
+            content,
+            band,
+            ..
+        } = plan;
+        self.pixels += plan.pixels;
 
         let previous = self.state.cached.remove(&key).filter(|old| {
             old.target.color.width() == size[0]
                 && old.target.color.height() == size[1]
                 && old.target.owner.is_some() == layered
         });
-        let reusable = previous.as_ref().is_some_and(|c| {
-            content.is_some()
-                && (c.content == content
-                    || !layered
-                        && self.time >= c.time
-                        && self.time - c.time < policy.refresh_interval_at(band))
-        });
+        let reusable = previous
+            .as_ref()
+            .is_some_and(|c| plan.reusable(c.content, c.time, self.time));
         if reusable {
             let mut image = previous.unwrap();
             if image.content == content {
@@ -682,14 +657,14 @@ impl Frame<'_> {
             |c| c.target,
         );
         let extent = scene.canvas.logical_extent;
-        let scale = std::array::from_fn(|i| physical[i] / f64::from(extent[i]));
-        let projection = image_projection(
-            surface_projection(view, visit.model, geometry, scale, 0.),
-            extent,
-        );
+        let projection = image.projection(view);
         let parent = std::mem::take(&mut self.summary.included);
         let failures = self.summary.failed;
-        let mut draws = Draws::default();
+        let first = self.state.paths.first_glyph_draws();
+        let mut draws = Draws {
+            target_size: Some([target.color.width(), target.color.height()]),
+            ..Default::default()
+        };
         add_lighting(&mut draws, lighting);
         self.canvas(
             scene,
@@ -715,7 +690,11 @@ impl Frame<'_> {
             key,
             CachedCanvas {
                 target: target.clone(),
-                content,
+                content: if first == self.state.paths.first_glyph_draws() {
+                    content
+                } else {
+                    None
+                },
                 included,
                 time: self.time,
                 frame: self.state.frame,
@@ -910,7 +889,7 @@ impl Frame<'_> {
             }
             shadow_bind = &atlas.bind;
         }
-        let forward = if self.repaint.is_none() {
+        let mut forward = if self.repaint.is_none() {
             if self.camera == self.state.cameras.len() {
                 self.state.cameras.push(Default::default());
             }
@@ -930,54 +909,16 @@ impl Frame<'_> {
             None
         };
         self.summary.failed += scene.failed;
-        let mut draws = Draws::default();
+        let mut draws = Draws {
+            target_size: Some([target.color.width(), target.color.height()]),
+            ..Default::default()
+        };
         if !scene.surfaces.is_empty() || !scene.plots.is_empty() {
             add_lighting(&mut draws, &scene.lighting);
         }
         if !scene.plots.is_empty() {
-            let mut planes = Vec::new();
-            for (publication, placement, plots) in scene.plots {
-                for chart in &plots.charts {
-                    let chart_model = ipp_core::math::multiply(placement, chart.model);
-                    for plane in chart.planes.iter() {
-                        let model = ipp_core::math::multiply(chart_model, plane.model);
-                        let model = view_placement::model(
-                            model,
-                            chart_model,
-                            scene.camera_pose,
-                            plane.placement,
-                        )
-                        .and_then(|model| {
-                            plane_facing::model(model, plane.facing, scene.camera_pose)
-                        })
-                        .map_err(|_| RenderError::Draw("Invalid plot projection"))?;
-                        let paint = match (plane.layout, plane.placement) {
-                            (PlotPlaneLayout::Callout, _) => chart.callout_paint.as_ref(),
-                            (
-                                PlotPlaneLayout::None,
-                                PlotPlanePlacement::Axis {
-                                    ..
-                                },
-                            ) => chart.axis_paint.as_ref(),
-                            _ => None,
-                        };
-                        planes.push(ScenePlotPlane {
-                            entity: RenderEntity {
-                                world: publication.world,
-                                entity: chart.target.entity,
-                                incarnation: chart.target.incarnation,
-                            },
-                            target: chart.target,
-                            publication: publication.id,
-                            model,
-                            chart_model,
-                            paint,
-                            geometry: &chart.geometry,
-                            plane,
-                        });
-                    }
-                }
-            }
+            let planes = ipp_render_scene::camera::plot_planes(&scene.plots, scene.camera_pose)
+                .map_err(|_| RenderError::Draw("Invalid plot projection"))?;
             let frame = self
                 .state
                 .plot_layouts
@@ -1029,7 +970,17 @@ impl Frame<'_> {
             }
         }
 
-        for visit in scene.surfaces {
+        // The first mesh group belongs before all Canvas work. Later groups
+        // split the Canvas runs at the corresponding ordered Surface boundary.
+        let mut pending = forward.iter_mut().flatten().peekable();
+        for (i, &index) in scene.surface_order.iter().enumerate() {
+            if let Some((offset, _)) = pending.next_if(|(offset, _)| *offset == i)
+                && i > 0
+            {
+                *offset = draws.runs.len();
+                draws.bundle_boundary = *offset;
+            }
+            let visit = &scene.surfaces[index];
             let Some(geometry) = &visit.edge.surface_geometry else {
                 continue;
             };
@@ -1043,7 +994,7 @@ impl Frame<'_> {
                     let placement = CanvasPlacement::root(logical);
                     let spacing = visit.edge.layer_spacing;
                     if let Some(image) = self.cached_canvas(
-                        &visit,
+                        visit,
                         child,
                         scene.projection,
                         scene.camera_pose,
@@ -1219,11 +1170,16 @@ impl Frame<'_> {
                 }
             }
         }
+        if let Some((offset, _)) = pending.next()
+            && *offset > 0
+        {
+            *offset = draws.runs.len();
+        }
         if let Some(bundle) = forward {
             self.forward.push((target.clone(), bundle));
         }
         if !draws.runs.is_empty() || draws.failed > 0 || self.repaint.is_some() {
-            self.encode(target, &draws, false)?;
+            self.encode(target, draws, false)?;
         }
         self.summary.included.insert(output, id);
         Ok(())
@@ -1244,6 +1200,16 @@ impl Frame<'_> {
     ) -> Result<(), RenderError> {
         if depth >= 64 {
             return Err(RenderError::Draw("Canvas attachment depth exceeded"));
+        }
+        if let Some(runs) = self.next_damage.as_mut().and_then(|d| d.prepared.take()) {
+            // The buffers still contain the full draw. Submit it again and
+            // acknowledge this publication even though no upload is needed.
+            draws.runs = runs;
+            self.state.paths.replay_glyphs();
+            self.summary
+                .included
+                .insert(scene.canvas.selection, scene.world.id);
+            return Ok(());
         }
         let repaint_indices = self.repaint.as_ref().map(|r| r.indices.clone());
         let indices = repaint_indices.as_deref();
@@ -1281,48 +1247,37 @@ impl Frame<'_> {
                     );
                 }
                 CanvasPaintEntry::Attachment(slot) => {
-                    let Some((output, id)) = scene.child(self.host, slot) else {
-                        draws.owner = inherited_owner;
-                        continue;
-                    };
-                    match output.kind() {
-                        OutputKind::Canvas => {
-                            let child = CanvasScene::new(self.host, output, id)
-                                .ok_or(RenderError::Draw("Invalid attached Canvas"))?;
-                            if let Some(placed) = placement.slot(slot, child.canvas.logical_extent)
-                            {
-                                self.canvas(
-                                    child,
-                                    &placed,
-                                    projection,
-                                    None,
-                                    light_offset,
-                                    mapping,
-                                    draws,
-                                    depth + 1,
-                                    false,
-                                )?;
+                    match scene
+                        .placed_child(self.host, placement, slot)
+                        .map_err(|_| RenderError::Draw("Invalid attached Canvas"))?
+                    {
+                        Some(PlacedChild::Canvas(child, placed)) => self.canvas(
+                            child,
+                            &placed,
+                            projection,
+                            None,
+                            light_offset,
+                            mapping,
+                            draws,
+                            depth + 1,
+                            false,
+                        )?,
+                        Some(PlacedChild::Camera(output, id, placed)) => {
+                            let target = self.image(output, id, slot.physical_extent, depth + 1)?;
+                            CanvasPass {
+                                plot_target: None,
+                                draws,
+                                projection,
+                                light_offset,
+                                mapping,
                             }
+                            .draw_image(
+                                &placed,
+                                CanvasBinding::Bitmap(&target.image),
+                                slot.physical_extent.map(|v| v as f32),
+                            );
                         }
-                        OutputKind::Camera => {
-                            let logical = slot.physical_extent.map(|v| v as f32);
-                            if let Some(placed) = placement.slot(slot, logical) {
-                                let target =
-                                    self.image(output, id, slot.physical_extent, depth + 1)?;
-                                CanvasPass {
-                                    plot_target: None,
-                                    draws,
-                                    projection,
-                                    light_offset,
-                                    mapping,
-                                }
-                                .draw_image(
-                                    &placed,
-                                    CanvasBinding::Bitmap(&target.image),
-                                    logical,
-                                );
-                            }
-                        }
+                        None => {}
                     }
                 }
             }
@@ -1340,35 +1295,4 @@ fn add_lighting(draws: &mut Draws, lighting: &Lighting) {
         .records
         .extend([lighting.camera, lighting.ambient_count]);
     draws.records.extend(lighting.lights.iter().flatten());
-}
-
-fn fullscreen_camera(
-    host: &HostRuntime,
-    scene: CanvasScene<'_>,
-) -> Option<(OutputRef, WorldPublicationId, [f64; 2])> {
-    let CanvasPaintEntry::Attachment(slot) = scene.canvas.entries.first()?.as_ref() else {
-        return None;
-    };
-    let (output, publication) = scene.child(host, slot)?;
-    if output.kind() != OutputKind::Camera || slot.space.is_some() || slot.opacity != 1.0 {
-        return None;
-    }
-    let [w, h] = slot.physical_extent;
-    let extent = scene.canvas.logical_extent.map(f64::from);
-    let origin = slot.to_drawing([-w * 0.5, h * 0.5]);
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-5 * b.abs().max(1.0);
-    if slot.scale[0] <= 0.0
-        || !close(slot.scale[0], -slot.scale[1])
-        || !close(origin[0], 0.0)
-        || !close(origin[1], 0.0)
-        || !close(slot.scale[0] * w, extent[0])
-        || !close(-slot.scale[1] * h, extent[1])
-        || slot.clip[0] > 0.0
-        || slot.clip[1] > 0.0
-        || f64::from(slot.clip[2]) < extent[0]
-        || f64::from(slot.clip[3]) < extent[1]
-    {
-        return None;
-    }
-    Some((output, publication, slot.physical_extent))
 }

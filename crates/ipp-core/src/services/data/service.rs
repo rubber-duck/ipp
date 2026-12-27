@@ -333,10 +333,14 @@ impl DataService {
     }
 
     fn consumer_index(&self, handle: DataConsumerHandle) -> Result<usize, DataError> {
+        if handle.service != self.identity {
+            return Err(DataError::StaleConsumer);
+        }
+
+        // Registration appends increasing serials. Both release paths preserve order.
         self.consumers
-            .iter()
-            .position(|consumer| consumer.handle == handle)
-            .ok_or(DataError::StaleConsumer)
+            .binary_search_by_key(&handle.serial, |consumer| consumer.handle.serial)
+            .map_err(|_| DataError::StaleConsumer)
     }
 
     fn resolve_consumers(&mut self) {
@@ -490,7 +494,7 @@ impl DataService {
         self.evaluating = true;
     }
 
-    /// Deferred component removals may release demand during commit. Compact only after readers.
+    /// Commit can release component demand. Compact only after readers finish.
     /// Also used by WorldContext cleanup when a phase fails or unwinds.
     pub(crate) fn end_evaluation(&mut self) {
         self.evaluating = false;

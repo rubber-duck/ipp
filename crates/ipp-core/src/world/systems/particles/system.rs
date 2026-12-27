@@ -2,10 +2,7 @@ use super::{
     PARTICLE_CACHE_TYPE, ParticleCache, ParticleRuntimeState,
     simulation::{ParticleEmissionSurface, simulate},
 };
-use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemUpdateContext,
-};
+use crate::systems::{System, SystemDependency, SystemId, SystemUpdateContext};
 use crate::world::systems::asset_dependencies::source_key_from_fields;
 
 /// World evaluator for component-owned particle state.
@@ -25,32 +22,19 @@ impl ParticleSystem {
 /// Construct one particle evaluator per World.
 pub struct ParticleSystemFactory;
 
-impl SystemFactory for ParticleSystemFactory {
-    fn id(&self) -> SystemId {
-        ParticleSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    ParticleSystemFactory for ParticleSystem {
+        capabilities {
+            components [PARTICLE_EMITTER, PARTICLE_PLAYBACK, PARTICLE_SPRITE, PARTICLE_MESH];
+            operations [Particles];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [
-                crate::ComponentValue::PARTICLE_EMITTER,
-                crate::ComponentValue::PARTICLE_PLAYBACK,
-                crate::ComponentValue::PARTICLE_SPRITE,
-                crate::ComponentValue::PARTICLE_MESH,
-            ],
-            [crate::systems::WorldOperation::Particles],
-        )
-    }
+        dependencies: &[
+            SystemDependency::Required(crate::systems::asset_dependencies::AssetDependencySystem::ID),
+            SystemDependency::Required(crate::systems::hierarchy::FinalPropagationSystem::ID),
+        ];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
-            SystemDependency::Required(SystemId("ipp.asset-dependencies")),
-            SystemDependency::Required(SystemId("ipp.final-propagation")),
-        ]
-    }
-
-    fn create(&self, _: &mut SystemInitContext<'_>) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(ParticleSystem::default()))
+        create(self, _context) => ParticleSystem::default()
     }
 }
 

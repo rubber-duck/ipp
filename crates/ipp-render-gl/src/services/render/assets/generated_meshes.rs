@@ -1,11 +1,12 @@
 //! Retained runtime geometry through the ordinary MeshAsset/device draw path.
 
 use super::loaders::{GlMeshData, SharedRenderDevice};
-use super::triangle_order::TriangleOrder;
 use crate::{RenderDevice, RenderError};
 use ipp_core::systems::canvas::CanvasTarget;
 use ipp_core::systems::plot::{PlotMesh, PlotMeshVariant, PlotPreparedGeometry};
 use ipp_core::{HostRuntime, WorldRef};
+use ipp_render_scene::mesh::plot_indices;
+use ipp_render_scene::triangle_order::{TriangleOrder, TriangleSorter};
 use std::{
     collections::BTreeMap,
     rc::Rc,
@@ -24,6 +25,7 @@ struct Entry<D: RenderDevice> {
 
 pub(in crate::services::render) struct GeneratedMeshCache<D: RenderDevice> {
     entries: BTreeMap<GeneratedMeshKey, Entry<D>>,
+    sorter: TriangleSorter,
     device: SharedRenderDevice<D>,
 }
 
@@ -31,18 +33,26 @@ impl<D: RenderDevice> GeneratedMeshCache<D> {
     pub fn new(device: SharedRenderDevice<D>) -> Self {
         Self {
             entries: BTreeMap::new(),
+            sorter: TriangleSorter::default(),
             device,
         }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.sorter = TriangleSorter::default();
     }
 
     pub fn retain_live_worlds(&mut self, host: &HostRuntime) {
+        if self.entries.is_empty() {
+            return;
+        }
         self.entries.retain(|(world, _, _, _, _), entry| {
             host.world_fault(*world).is_ok() && entry.source.strong_count() != 0
         });
+        if self.entries.is_empty() {
+            self.sorter = TriangleSorter::default();
+        }
     }
 
     pub fn get(
@@ -94,18 +104,21 @@ impl<D: RenderDevice> GeneratedMeshCache<D> {
         let entry = self.entries.get_mut(&key).ok_or(RenderError::MissingMesh)?;
         let source = entry.source.upgrade().ok_or(RenderError::MissingMesh)?;
         let mesh = &source.meshes[entry.mesh_index];
-        let indices =
-            variant_indices(mesh, key.3).map_err(|e| RenderError::RenderDevice(e.to_string()))?;
-        let changed = entry.order.update(&mesh.positions, indices, projection);
+        let indices = plot_indices(mesh, key.3).ok_or(RenderError::MissingMesh)?;
+
+        let changed = self
+            .sorter
+            .update(&mut entry.order, &mesh.positions, indices, projection);
         if !changed {
             return Ok(0);
         }
+
         let gpu = entry.data.gpu()?.ok_or(RenderError::MissingMesh)?;
-        let uploaded = std::mem::size_of_val(entry.order.indices.as_slice());
+        let uploaded = std::mem::size_of_val(entry.order.indices());
         let result = self
             .device
             .borrow_mut()
-            .reorder_mesh_indices(&gpu, &entry.order.indices);
+            .reorder_mesh_indices(&gpu, entry.order.indices());
         drop(gpu);
         if let Err(error) = result {
             // A failed upload must not leave the cached order claiming success.
@@ -133,7 +146,7 @@ fn encode_variant(
     } else {
         (&mesh.colors, &mesh.normals, &[][..])
     };
-    let indices = variant_indices(mesh, variant)?;
+    let indices = plot_indices(mesh, variant).ok_or(ipp_core::ErrorReason::InvalidValue)?;
     if mesh.positions.is_empty()
         || mesh.positions.len() > 65535
         || indices.is_empty()
@@ -193,29 +206,6 @@ fn encode_variant(
         bytes.extend_from_slice(&index.to_le_bytes());
     }
     Ok(bytes)
-}
-
-fn variant_indices(
-    mesh: &PlotMesh,
-    variant: PlotMeshVariant,
-) -> Result<&[u16], ipp_core::ErrorReason> {
-    Ok(match variant {
-        PlotMeshVariant::Default => &mesh.indices,
-        PlotMeshVariant::Data => {
-            &mesh
-                .material
-                .as_ref()
-                .ok_or(ipp_core::ErrorReason::InvalidValue)?
-                .data_indices
-        }
-        PlotMeshVariant::Decoration => {
-            &mesh
-                .material
-                .as_ref()
-                .ok_or(ipp_core::ErrorReason::InvalidValue)?
-                .decoration_indices
-        }
-    })
 }
 
 #[cfg(test)]

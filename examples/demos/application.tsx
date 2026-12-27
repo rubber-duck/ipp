@@ -56,10 +56,6 @@ import {
   type GuiPhysicalInput,
   type GuiInputRoutingOutcome,
 } from "@ipp/client";
-import {
-  gallerySceneDefinition,
-  GALLERY_SCENE_DEFINITIONS,
-} from "./scene-registry.js";
 import type {
   GalleryAssets,
   GalleryOptions,
@@ -75,7 +71,6 @@ import {
   type GallerySkin,
 } from "./shared/skin-preference.js";
 import {
-  DEFAULT_DEMO_FONT,
   DEMO_FONTS,
   DEMO_ICON_FONT,
   demoFont,
@@ -108,7 +103,8 @@ export interface DemoApplicationContext extends GallerySceneContext {
   /** Graphics API of the successfully opened presentation Host. */
   readonly renderer?: string;
   readonly sceneDefinition?: (id: string) => GallerySceneDefinition;
-  readonly sceneDefinitions?: readonly GallerySceneDefinition[];
+  readonly sceneDefinitions: readonly GallerySceneDefinition[];
+  readonly link?: { label: string; open: () => void };
   readonly assetsFor?: (client: Client) => OwnedAssets;
   /** Change physical density while keeping logical GUI coordinates unchanged. */
   readonly renderScaleChanged?: (scale: number) => void | Promise<void>;
@@ -242,8 +238,8 @@ export class DemoApplication implements GallerySceneMount {
     (() => Promise<unknown> | unknown)[]
   >();
   private readonly listeners = new Set<() => void>();
-  private skin: GallerySkin = "glass";
-  private font: GalleryFont = DEFAULT_DEMO_FONT;
+  private skin: GallerySkin;
+  private font: GalleryFont;
   private readonly skins;
   private scale = 1;
   private controlsOpen = false;
@@ -298,7 +294,8 @@ export class DemoApplication implements GallerySceneMount {
     this.font = demoFont(initial.font).key;
     this.scale = initial.renderScale ?? 1;
     this.diagnostics = new DemoDiagnostics(context.canvas, this.report);
-    const id = initial.scene ?? "shapes";
+    const id = initial.scene ?? context.sceneDefinitions[0]?.id;
+    if (!id) throw new Error("Missing application scene");
     if (initial.options) this.retained.set(id, initial.options);
     this.ready = this.navigate(id);
     void this.ready.catch(() => {});
@@ -333,14 +330,10 @@ export class DemoApplication implements GallerySceneMount {
     const handle = this.active?.canvas.handle;
     return handle ? [cameraAttachment(handle.attachment)] : [];
   }
-  get navigationMode(): "orbit" | "charts" | "following" | "fixed" | "yaw" {
+  get navigationMode(): "orbit" | "charts" | "fixed" | "yaw" {
     if (this.active?.definition.cameraNavigation === false) return "fixed";
     if (this.active?.definition.cameraNavigation === "yaw") return "yaw";
-    return this.active?.definition.id === "charts"
-      ? "charts"
-      : this.active?.definition.id === "platformer"
-        ? "following"
-        : "orbit";
+    return this.active?.definition.id === "charts" ? "charts" : "orbit";
   }
   get pickingEnabled() {
     return this.active?.definition.id === "lighting";
@@ -420,23 +413,38 @@ export class DemoApplication implements GallerySceneMount {
     const width = this.viewport.width / this.viewport.devicePixelRatio,
       height = this.viewport.height / this.viewport.devicePixelRatio;
     const panelWidth = Math.min(340, width - 32);
-    const narrow = width < 400;
-    const toolbarWidth = Math.min(width - 32, 450);
+    const { sceneDefinitions: scenes, link } = this.context;
+    const standalone = scenes.length === 1;
+    const narrow = width < (standalone ? 360 : 400);
+    const toolbarWidth = Math.min(width - 32, standalone ? 332 : 450);
     const run = (work: Promise<unknown>) => {
       return work.then(() => {}, this.report);
     };
-    const scenePicker = (
+    const sceneHeading = standalone ? (
+      <TextLine
+        id="app-title"
+        text={scenes[0]!.label}
+        tone="accent"
+        size="display"
+        width={-1}
+        flex={1}
+      />
+    ) : (
       <Dropdown
         id="demo-scene-picker"
         label="Scene"
-        options={(
-          this.context.sceneDefinitions ?? GALLERY_SCENE_DEFINITIONS
-        ).map((scene) => ({
-          key: scene.id,
-          label: scene.shortLabel,
-        }))}
-        value={this.active?.definition.id ?? this.pending ?? "shapes"}
-        onChange={(id) => run(this.navigate(id))}
+        maxRows={scenes.length + (link ? 1 : 0)}
+        options={[
+          ...scenes.map((scene) => ({
+            key: scene.id,
+            label: scene.shortLabel,
+          })),
+          ...(link ? [{ key: "external", label: link.label }] : []),
+        ]}
+        value={this.active?.definition.id ?? this.pending ?? scenes[0]!.id}
+        onChange={(id) =>
+          id === "external" && link ? link.open() : run(this.navigate(id))
+        }
         width={-1}
         flex={1}
       />
@@ -579,12 +587,12 @@ export class DemoApplication implements GallerySceneMount {
                 <Panel
                   id="demo-toolbar-panel"
                   width={toolbarWidth}
-                  padding="inset"
+                  padding={standalone ? 6 : "inset"}
                   fitHeight
                 >
                   <Column id="demo-toolbar-lines" gap="label">
                     <Toolbar id="demo-toolbar-row">
-                      {scenePicker}
+                      {sceneHeading}
                       {!narrow && toolbarActions}
                     </Toolbar>
                     {narrow && (
@@ -818,9 +826,10 @@ export class DemoApplication implements GallerySceneMount {
   navigate(id: string): Promise<void> {
     return this.ordered(async () => {
       if (this.closing) throw new Error("The demo application is closed");
-      const definition = (
-        this.context.sceneDefinition ?? gallerySceneDefinition
-      )(id);
+      const definition = this.context.sceneDefinition
+        ? this.context.sceneDefinition(id)
+        : this.context.sceneDefinitions.find((scene) => scene.id === id);
+      if (!definition) throw new Error(`Unknown application scene: ${id}`);
       if (this.active?.definition === definition) {
         await this.active.mount.action("resetCamera");
         return;
@@ -1148,12 +1157,7 @@ export class DemoApplication implements GallerySceneMount {
     if (!entity || !type || !target)
       throw new Error(`No live ${component} control at ${id}`);
     const watch = await client.watchLifecycle(
-      [
-        {
-          target: { kind: "component", entity: entity.id, component: type.id },
-          kinds: 8,
-        },
-      ],
+      [{ kind: "component", entity: entity.id, component: type.id }],
       () => {},
     );
     try {

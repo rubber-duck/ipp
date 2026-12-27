@@ -7,10 +7,7 @@
 //! positions that reveal a control focus moved to in this frame; it never
 //! issues client commands and never advances simulation time.
 
-use crate::ComponentValue;
-use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-};
+use crate::systems::{System, SystemDependency, SystemId};
 
 /// Retained GUI layout pass. See the module documentation for the pass
 /// contract.
@@ -35,40 +32,22 @@ impl GuiLayoutSystem {
 #[derive(Default)]
 pub struct GuiLayoutSystemFactory;
 
-impl SystemFactory for GuiLayoutSystemFactory {
-    fn id(&self) -> SystemId {
-        GuiLayoutSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    GuiLayoutSystemFactory for GuiLayoutSystem {
+        capabilities {
+            components [GUI_LAYOUT, GUI_OVERLAY] requires crate::systems::canvas::CanvasSystem::ID;
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        let mut capabilities = crate::systems::SystemCapabilities::default();
-        capabilities.components.extend(
-            [ComponentValue::GUI_LAYOUT, ComponentValue::GUI_OVERLAY].map(|component| {
-                crate::systems::SystemCapability::requiring(
-                    component,
-                    [crate::systems::canvas::CanvasSystem::ID],
-                )
-            }),
-        );
-        capabilities
-    }
-
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
+        dependencies: &[
             SystemDependency::Required(super::super::GuiSystem::ID),
             SystemDependency::After(crate::systems::animation::AnimationSystem::ID),
             SystemDependency::After(crate::systems::surface::SurfaceSystem::ID),
-        ]
-    }
+        ];
 
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(GuiLayoutSystem {
+        create(self, context) => GuiLayoutSystem {
             gui: Some(context.dependency::<super::super::GuiSystem>(super::super::GuiSystem::ID)?),
             entity_layout: Default::default(),
-        }))
+        }
     }
 }
 
@@ -110,5 +89,3 @@ impl System for GuiLayoutSystem {
             .write_scroll_fields(&mut world.components, &world.state);
     }
 }
-
-crate::system_parameter!(GuiLayoutSystem);

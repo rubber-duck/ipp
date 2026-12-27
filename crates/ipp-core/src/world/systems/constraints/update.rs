@@ -5,11 +5,7 @@ fn declaration(
     state: &WorldEntityState,
     target: EntityId,
 ) -> Option<ConstraintDriverIdentity> {
-    let incarnation = state
-        .entities
-        .get(&target)?
-        .input(ComponentValue::LINEAR_DRIVER)?
-        .incarnation;
+    let incarnation = state.component_incarnation(target, ComponentValue::LINEAR_DRIVER)?;
     let ComponentValue::LinearDriver(value) =
         state.input_value(components, target, ComponentValue::LINEAR_DRIVER)?
     else {
@@ -34,11 +30,8 @@ fn binding(
         return Err(ErrorReason::UnsupportedDependency);
     }
     let target_incarnation = state
-        .entities
-        .get(&target)
-        .and_then(|record| record.input(ComponentValue::SCALAR))
-        .ok_or(ErrorReason::MissingComponent)?
-        .incarnation;
+        .component_incarnation(target, ComponentValue::SCALAR)
+        .ok_or(ErrorReason::MissingComponent)?;
     let source_incarnation = state
         .entities
         .get(&source)
@@ -54,20 +47,13 @@ fn binding(
 }
 
 fn valid(state: &WorldEntityState, target: EntityId, binding: ScalarConstraintBinding) -> bool {
-    state
-        .entities
-        .get(&binding.source)
-        .and_then(|record| record.input(ComponentValue::SCALAR))
-        .is_some_and(|value| value.incarnation == binding.source_incarnation)
+    state.component_incarnation(binding.source, ComponentValue::SCALAR)
+        == Some(binding.source_incarnation)
+        && state.component_incarnation(target, ComponentValue::SCALAR)
+            == Some(binding.target_incarnation)
         && state
-            .entities
-            .get(&target)
-            .and_then(|record| record.input(ComponentValue::SCALAR))
-            .is_some_and(|value| value.incarnation == binding.target_incarnation)
-        && state
-            .entities
-            .get(&target)
-            .is_some_and(|record| record.input(ComponentValue::LINEAR_DRIVER).is_some())
+            .component_incarnation(target, ComponentValue::LINEAR_DRIVER)
+            .is_some()
 }
 
 impl ConstraintSystem {
@@ -85,25 +71,11 @@ impl ConstraintSystem {
             keep
         });
         let source_offset = std::mem::offset_of!(LinearDriver, source) as u32;
-        let targets: BTreeSet<_> = staged
-            .dirty
-            .iter()
-            .chain(staged.operation_components.iter())
-            .filter_map(|&(entity, component)| {
-                (component == ComponentValue::LINEAR_DRIVER).then_some(entity)
-            })
-            .chain(
-                staged
-                    .explicit_fields
-                    .iter()
-                    .filter_map(|&(entity, component, offset)| {
-                        (component == ComponentValue::LINEAR_DRIVER && offset == source_offset)
-                            .then_some(entity)
-                    }),
-            )
-            .collect();
         let mut result = Ok(());
-        for target in targets {
+        for &(target, component) in staged.operation_components.keys() {
+            if component != ComponentValue::LINEAR_DRIVER {
+                continue;
+            }
             let current = declaration(&world.components, staged, target);
             let previous = self.state.declarations.get(&target).copied();
             if current == previous

@@ -52,6 +52,7 @@ export const guiComponentContract = {
   CanvasText: {
     host: "ipp-canvas-text",
     fields: {
+      sensitive: "boolean",
       text: "string",
       source: "string",
       variant: "number",
@@ -245,6 +246,7 @@ export const guiComponentContract = {
       code_length: "number",
       code_characters: "string",
       masked: "boolean",
+      sensitive: "boolean",
       numeric: "boolean",
       value: "number",
       min: "number",

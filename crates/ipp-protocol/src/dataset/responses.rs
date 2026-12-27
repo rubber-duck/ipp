@@ -1,4 +1,4 @@
-use super::payload::{write_kind, write_schema, write_values};
+use super::payload::{write_schema, write_values};
 use super::*;
 use crate::codec::{ProtocolError, Writer};
 use crate::contract::wire_manifest::*;
@@ -100,7 +100,7 @@ pub fn response(
             writer.u8(DATASET_RESPONSE_PAGE)?;
             writer.string(&page.name)?;
             writer.u64(page.incarnation)?;
-            write_kind(&mut writer, page.kind)?;
+            writer.dataset_kind(&page.kind)?;
             write_schema(&mut writer, &page.schema)?;
             writer.u64(page.memory.retained_rows as u64)?;
             writer.u64(page.memory.retained_bytes as u64)?;

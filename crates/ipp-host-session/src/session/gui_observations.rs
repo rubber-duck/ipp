@@ -296,7 +296,7 @@ impl<P: HostServices> Host<P> {
         }
         failures
             .into_iter()
-            .map(|(session, error)| (self.connection_for_session(session), error))
+            .map(|(session, error)| (self.connections.connection_for_session(session), error))
             .collect()
     }
 }

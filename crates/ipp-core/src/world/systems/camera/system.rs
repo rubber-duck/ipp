@@ -2,8 +2,7 @@
 
 use super::CameraSystemState;
 use crate::systems::{
-    System, SystemDependency, SystemFactory, SystemId, SystemInitContext, SystemInitError,
-    SystemTeardownContext, SystemUpdateContext,
+    System, SystemDependency, SystemId, SystemTeardownContext, SystemUpdateContext,
 };
 
 /// Fresh runtime state owned by one World.
@@ -24,36 +23,25 @@ impl CameraSystem {
     pub const ID: SystemId = SystemId("ipp.camera");
 }
 
-crate::system_parameter!(CameraSystem);
-
 /// Reusable factory; it retains no mutable world state.
 #[derive(Default)]
 pub struct CameraSystemFactory;
 
-impl SystemFactory for CameraSystemFactory {
-    fn id(&self) -> SystemId {
-        CameraSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    CameraSystemFactory for CameraSystem {
+        capabilities {
+            components [CAMERA];
+            operations [Camera];
+        }
 
-    fn capabilities(&self) -> crate::systems::SystemCapabilities {
-        crate::systems::SystemCapabilities::new(
-            [crate::ComponentValue::CAMERA],
-            [crate::systems::WorldOperation::Camera],
-        )
-    }
+        dependencies: &[SystemDependency::Required(crate::systems::geometry::GeometrySystem::ID)];
 
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[SystemDependency::Required(SystemId("ipp.geometry"))]
-    }
-
-    fn create(
-        &self,
-        context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        context.dependency::<crate::systems::geometry::GeometrySystem>(
-            crate::systems::geometry::GeometrySystem::ID,
-        )?;
-        Ok(Box::new(CameraSystem::default()))
+        create(self, context) => {
+            context.dependency::<crate::systems::geometry::GeometrySystem>(
+                crate::systems::geometry::GeometrySystem::ID,
+            )?;
+            CameraSystem::default()
+        }
     }
 }
 

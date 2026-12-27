@@ -26,7 +26,7 @@ export async function controlTarget(
   component: number,
 ): Promise<GuiTarget | undefined> {
   const watch = await client.watchLifecycle(
-    [{ target: { kind: "component", entity, component }, kinds: 8 }],
+    [{ kind: "component", entity, component }],
     () => {},
   );
   try {

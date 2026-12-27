@@ -1,7 +1,7 @@
 //! World discovery metadata and creation policy.
 
 use crate::world::entities::EntityPersistentId;
-use crate::{WorldCapacityHints, WorldId, systems::SystemId};
+use crate::{WorldId, systems::SystemId};
 
 /// Durable World identity, assigned by the Host and retained through file round trips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,20 +23,16 @@ pub struct WorldDescriptor {
     pub id: WorldId,
     /// Persistent and symbolic metadata.
     pub metadata: WorldMetadata,
-    /// Resolved World and system reservations.
-    pub capacity_hints: WorldCapacityHints,
 }
 
-/// Empty-World construction configuration. Reservations do not cap live state.
+/// Empty-World construction configuration.
 ///
 /// Every creation names its System selection; there is no default selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldCreateOptions {
     /// Empty requests an automatically assigned Host-unique name.
     pub symbolic_id: String,
-    /// Reservations to merge with selected system defaults.
-    pub capacity_hints: WorldCapacityHints,
-    /// Exactly the registered factories this World instantiates, including
+    /// Exactly the built-in Systems this World instantiates, including
     /// every required predecessor. Empty selects no Systems.
     pub selected_systems: Vec<SystemId>,
     /// Initial canvas extent and density, accepted only when the selection
@@ -45,11 +41,10 @@ pub struct WorldCreateOptions {
 }
 
 impl WorldCreateOptions {
-    /// Automatically named options with default reservations for this selection.
+    /// Automatically named options for this selection.
     pub fn new(selected_systems: impl IntoIterator<Item = SystemId>) -> Self {
         Self {
             symbolic_id: String::new(),
-            capacity_hints: WorldCapacityHints::default(),
             selected_systems: selected_systems.into_iter().collect(),
             canvas: None,
         }

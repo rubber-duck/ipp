@@ -2,7 +2,7 @@
 import { useRef } from "react";
 import {
   useValueSynchronization,
-  type ValueChangeHandler,
+  type SliderChangeHandler,
 } from "./value-synchronization.js";
 import { useComposedControlRef } from "../../gui/control-refs.js";
 import type { GuiScalarEvent } from "../../gui/callbacks.js";
@@ -42,8 +42,9 @@ function same(left: ScalarValues, right: ScalarValues): boolean {
 export function useScalarValue(
   value: ScalarValues | undefined,
   defaultValue: ScalarValues,
-  onChange: ValueChangeHandler<ScalarValues> | undefined,
+  onChange: SliderChangeHandler<ScalarValues> | undefined,
   ref: GuiControlRef | undefined,
+  latestChange = false,
 ): ScalarValue {
   const handle = useRef<GuiControlHandle | null>(null);
   const state = useValueSynchronization({
@@ -51,6 +52,7 @@ export function useScalarValue(
     defaultValue,
     onChange,
     same,
+    latestChange,
     identity: () => handle.current,
     write: async (from, to, context) => {
       const target = handle.current;

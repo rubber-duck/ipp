@@ -23,8 +23,6 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
         f"build:performance-{product}",
         "build:shared-host",
         "build:font-assets",
-        "build:demos-cockpit-native-assets",
-        "build:demos-drawings",
     )
     driver = ROOT / "target/performance-build/cockpit-surfaces.mjs"
     tasks["build:performance-cockpit-driver"] = Task(

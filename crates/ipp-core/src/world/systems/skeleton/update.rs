@@ -27,6 +27,9 @@ fn local_pose_into(
         return Ok(None);
     };
     local.clear();
+    local
+        .try_reserve_exact(skeleton.joints().len())
+        .map_err(|_| ErrorReason::Capacity)?;
     if value.pose_source.is_empty() {
         local.extend(skeleton.joints().iter().map(|joint| joint.rest));
     } else {
@@ -47,15 +50,24 @@ fn local_pose_into(
     Ok(Some((key, local)))
 }
 
+fn pose_buffer<T: Clone>(count: usize, value: T) -> Result<Box<[T]>, ErrorReason> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(count)
+        .map_err(|_| ErrorReason::Capacity)?;
+    buffer.resize(count, value);
+    Ok(buffer.into_boxed_slice())
+}
+
 fn assign_local_pose(
     runtime: &mut SkeletonRuntimeState,
     resolved: Option<(AssetKey, Vec<Transform>)>,
-) -> Vec<Transform> {
+) -> Result<Vec<Transform>, ErrorReason> {
     let Some((source, mut local)) = resolved else {
         if let Some(pose) = runtime.pose.as_mut() {
             pose.valid = false;
         }
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if let Some(pose) = runtime
         .pose
@@ -68,17 +80,17 @@ fn assign_local_pose(
             }
         }
         pose.valid = true;
-        local
+        Ok(local)
     } else {
         runtime.pose = Some(Box::new(SkeletonPoseState {
             valid: true,
             source,
-            global: vec![[0.0; 16]; local.len()].into_boxed_slice(),
-            evaluation: vec![Transform::default(); local.len()].into_boxed_slice(),
-            sampled: vec![false; local.len()].into_boxed_slice(),
+            global: pose_buffer(local.len(), [0.0; 16])?,
+            evaluation: pose_buffer(local.len(), Transform::default())?,
+            sampled: pose_buffer(local.len(), false)?,
             local: local.into_boxed_slice(),
         }));
-        Vec::new()
+        Ok(Vec::new())
     }
 }
 
@@ -92,7 +104,7 @@ fn prepare_component(
         pose.sampled.fill(false);
     }
     let resolved = local_pose_into(assets, world, value, std::mem::take(scratch))?;
-    *scratch = assign_local_pose(&mut value.runtime, resolved);
+    *scratch = assign_local_pose(&mut value.runtime, resolved)?;
     Ok(())
 }
 
@@ -108,7 +120,7 @@ pub(in crate::world) fn rebase_sampled_inputs(
         return Ok(());
     }
     let resolved = local_pose(assets, world, sampled)?;
-    assign_local_pose(&mut value.runtime, resolved);
+    assign_local_pose(&mut value.runtime, resolved)?;
     Ok(())
 }
 

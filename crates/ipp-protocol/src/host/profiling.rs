@@ -1,8 +1,7 @@
 //! Optional Host profiling control and bounded immutable artifact transfer.
 //! The wire contract is identical in production and instrumentation builds.
 
-use crate::codec::{Reader, Writer};
-use crate::{ProtocolError, contract::wire_manifest::*};
+use crate::contract::wire_manifest::*;
 
 /// Host-owned observation controls; never advance simulation time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,103 +81,41 @@ impl ProfileResponse {
     }
 }
 
-impl Reader<'_> {
-    pub(crate) fn profile_request(&mut self) -> Result<ProfileRequest, ProtocolError> {
-        Ok(match self.u8()? {
-            PROFILE_REQUEST_STATUS => ProfileRequest::Status,
-            PROFILE_REQUEST_START => ProfileRequest::Start {
-                counters: self.boolean()?,
-                max_events: self.u64()?,
-                max_artifact_bytes: self.u64()?,
-                gl_calls: self.boolean()?,
-                gpu: match self.u8()? {
-                    0 => ProfileGpuSampling::Off,
-                    1 => ProfileGpuSampling::Frame,
-                    2 => ProfileGpuSampling::Passes,
-                    3 => ProfileGpuSampling::All,
-                    value => return Err(ProtocolError::Unsupported(value)),
-                },
-            },
-            PROFILE_REQUEST_STOP => ProfileRequest::Stop(self.u64()?),
-            PROFILE_REQUEST_READ => ProfileRequest::Read {
-                capture: self.u64()?,
-                offset: self.u64()?,
-            },
-            PROFILE_REQUEST_RELEASE => ProfileRequest::Release(self.u64()?),
-            value => return Err(ProtocolError::Unsupported(value)),
-        })
-    }
-
-    pub(crate) fn profile_response(&mut self) -> Result<ProfileResponse, ProtocolError> {
-        let status = match self.u8()? {
-            PROFILE_STATUS_AVAILABLE => ProfileStatus::Available,
-            PROFILE_STATUS_UNAVAILABLE => ProfileStatus::Unavailable,
-            PROFILE_STATUS_BUSY => ProfileStatus::Busy,
-            PROFILE_STATUS_INVALID_CAPTURE => ProfileStatus::InvalidCapture,
-            PROFILE_STATUS_INCOMPLETE => ProfileStatus::Incomplete,
-            PROFILE_STATUS_CAPACITY => ProfileStatus::Capacity,
-            value => return Err(ProtocolError::Unsupported(value)),
+wire_enum! {
+    pub(crate) profile_request: ProfileRequest {
+        PROFILE_REQUEST_STATUS => Status;
+        PROFILE_REQUEST_START => Start {
+            counters: boolean, max_events: u64, max_artifact_bytes: u64, gl_calls: boolean, gpu: gpu_sampling,
         };
-        Ok(ProfileResponse {
-            status,
-            capture: self.u64()?,
-            total_bytes: self.u64()?,
-            offset: self.u64()?,
-            bytes: self.bytes()?,
-        })
+        PROFILE_REQUEST_STOP => Stop(u64);
+        PROFILE_REQUEST_READ => Read { capture: u64, offset: u64 };
+        PROFILE_REQUEST_RELEASE => Release(u64);
     }
 }
 
-impl Writer {
-    pub(crate) fn profile_request(
-        &mut self,
-        request: &ProfileRequest,
-    ) -> Result<(), ProtocolError> {
-        match request {
-            ProfileRequest::Status => self.u8(PROFILE_REQUEST_STATUS)?,
-            ProfileRequest::Start {
-                counters,
-                max_events,
-                max_artifact_bytes,
-                gpu,
-                gl_calls,
-            } => {
-                self.u8(PROFILE_REQUEST_START)?;
-                self.u8(u8::from(*counters))?;
-                self.u64(*max_events)?;
-                self.u64(*max_artifact_bytes)?;
-                self.u8(u8::from(*gl_calls))?;
-                self.u8(*gpu as u8)?;
-            }
-            ProfileRequest::Stop(capture) => {
-                self.u8(PROFILE_REQUEST_STOP)?;
-                self.u64(*capture)?;
-            }
-            ProfileRequest::Read {
-                capture,
-                offset,
-            } => {
-                self.u8(PROFILE_REQUEST_READ)?;
-                self.u64(*capture)?;
-                self.u64(*offset)?;
-            }
-            ProfileRequest::Release(capture) => {
-                self.u8(PROFILE_REQUEST_RELEASE)?;
-                self.u64(*capture)?;
-            }
-        }
-        Ok(())
+wire_enum! {
+    gpu_sampling: ProfileGpuSampling {
+        PROFILE_GPU_OFF => Off;
+        PROFILE_GPU_FRAME => Frame;
+        PROFILE_GPU_PASSES => Passes;
+        PROFILE_GPU_ALL => All;
     }
+}
 
-    pub(crate) fn profile_response(
-        &mut self,
-        response: &ProfileResponse,
-    ) -> Result<(), ProtocolError> {
-        self.u8(response.status as u8)?;
-        self.u64(response.capture)?;
-        self.u64(response.total_bytes)?;
-        self.u64(response.offset)?;
-        self.bytes(&response.bytes)
+wire_enum! {
+    profile_status: ProfileStatus {
+        PROFILE_STATUS_AVAILABLE => Available;
+        PROFILE_STATUS_UNAVAILABLE => Unavailable;
+        PROFILE_STATUS_BUSY => Busy;
+        PROFILE_STATUS_INVALID_CAPTURE => InvalidCapture;
+        PROFILE_STATUS_INCOMPLETE => Incomplete;
+        PROFILE_STATUS_CAPACITY => Capacity;
+    }
+}
+
+wire_record! {
+    pub(crate) profile_response: ProfileResponse {
+        status: profile_status, capture: u64, total_bytes: u64, offset: u64, bytes: bytes,
     }
 }
 

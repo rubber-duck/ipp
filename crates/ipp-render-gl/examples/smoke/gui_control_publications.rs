@@ -711,12 +711,18 @@ pub fn run<D: RenderDevice>(
     assert!(first_ink > 25, "text input contours: {first_ink}");
 
     frame_at(renderer, &mut host, root, viewport, 0.0)?;
+    // The first appearance already drew both labels analytically. Allow the
+    // next presentation to build their retained batches before testing replay.
+    let promoted = capture()?;
+    assert!(count_ink(&promoted, [16, 144, 112, 176], true) > 25);
+    assert!(count_ink(&promoted, [128, 144, 240, 176], false) > 25);
+    frame_at(renderer, &mut host, root, viewport, 0.0)?;
     let warm = Published::read(&host, root);
     assert!(Arc::ptr_eq(&initial.gui.views, &warm.gui.views));
     assert!(Arc::ptr_eq(&initial.canvas.entries, &warm.canvas.entries));
     assert_eq!(renderer.statistics().gui_rebuilds, 0);
     assert_eq!(renderer.statistics().uploaded_bytes, 0);
-    assert_eq!(capture()?, first);
+    assert_eq!(capture()?, promoted);
     let work = host
         .world_mut(world)
         .unwrap()

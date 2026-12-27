@@ -10,7 +10,7 @@ use ipp_core::services::world_serialization::{
 };
 use ipp_core::{
     Batch, Command, ComponentValue, EntityMetadata, EntityRef, FieldValue, FieldWrite, HostRuntime,
-    WorldCapacityHints, WorldCreateOptions, WorldLimits, WorldSelector,
+    WorldCreateOptions, WorldLimits, WorldSelector,
 };
 use std::task::{Context, Poll, Waker};
 
@@ -21,10 +21,6 @@ fn populated() -> (HostRuntime, ipp_core::WorldId) {
             WorldLimits::default(),
             WorldCreateOptions {
                 symbolic_id: "authored".into(),
-                capacity_hints: WorldCapacityHints {
-                    entities: 1,
-                    ..Default::default()
-                },
                 // Scalars, their drivers and animation controllers over them.
                 ..WorldCreateOptions::new(select(&[ASSETS, CONSTRAINTS]))
             },
@@ -68,7 +64,7 @@ fn save(host: &mut HostRuntime, id: ipp_core::WorldId) -> Vec<u8> {
 }
 
 #[test]
-fn selected_systems_round_trip_independently_of_capacity_hints() {
+fn selected_systems_round_trip() {
     let mut host = crate::support::task_scheduler::host();
     let selection = vec![ipp_core::systems::constraints::ConstraintSystem::ID];
     let id = host
@@ -81,14 +77,12 @@ fn selected_systems_round_trip_independently_of_capacity_hints() {
         )
         .unwrap();
     let bytes = save(&mut host, id);
-    let mut snapshot =
+    let snapshot =
         WorldGraphSnapshot::decode(&bytes, 123, WorldPersistenceLimits::default()).unwrap();
     assert_eq!(
         snapshot.nodes[0].world.selected_systems,
         vec![selection[0].0]
     );
-    assert_eq!(snapshot.nodes[0].world.capacity_hints.systems.len(), 1);
-    snapshot.nodes[0].world.capacity_hints.systems.clear();
     let bytes = snapshot
         .encode(123, WorldPersistenceLimits::default())
         .unwrap();
@@ -113,14 +107,13 @@ fn selected_systems_round_trip_independently_of_capacity_hints() {
 }
 
 #[test]
-fn hints_grow_and_named_worlds_round_trip_with_fresh_handles() {
+fn named_worlds_round_trip_with_fresh_handles() {
     let (mut host, id) = populated();
     let persistent = host.world_mut(id).unwrap().metadata().persistent_id;
     let before = host.world_mut(id).unwrap().entities();
     let bytes = save(&mut host, id);
     let limits = WorldPersistenceLimits::default();
     let snapshot = WorldGraphSnapshot::decode(&bytes, 123, limits).unwrap();
-    assert_eq!(snapshot.nodes[0].world.capacity_hints.entities, 1);
     assert_eq!(snapshot.nodes[0].world.entities.len(), 3);
     assert!(
         host.load_world(
@@ -170,19 +163,7 @@ fn hints_grow_and_named_worlds_round_trip_with_fresh_handles() {
         host.resolve_world(&WorldSelector::SymbolicId("renamed".into())),
         Some(restored)
     );
-    let mut world = host.world_mut(restored).unwrap();
-    world
-        .set_capacity_hints(WorldCapacityHints {
-            entities: 1024,
-            ..Default::default()
-        })
-        .unwrap();
-    world
-        .set_capacity_hints(WorldCapacityHints {
-            entities: 0,
-            ..Default::default()
-        })
-        .unwrap();
+    let world = host.world_mut(restored).unwrap();
     assert_eq!(world.entities().len(), 3);
     assert_eq!(world.metadata().persistent_id, persistent);
 }

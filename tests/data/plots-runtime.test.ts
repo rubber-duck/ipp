@@ -28,6 +28,7 @@ import type { ChartContract } from "./scenarios/chart-data-workload.js";
 // completed frames cross the real browser transport before image assertions.
 for (const [family, offscreen, transformed] of [
   ["2d", undefined],
+  ["ordering", undefined],
   ["glass-2d", undefined],
   ["glass-3d", undefined],
   ["glass-lifecycle", undefined],
@@ -55,12 +56,18 @@ for (const [family, offscreen, transformed] of [
         : " identity"
       : "";
   const caseName = `${family}${suffix.replaceAll(" ", "-")}`;
-  test(`${family} Plot through native WebSocket/GLES${suffix}`, {
-    skip: family === "fills-recovery",
+  // GL exercises the same ordering probe within glass-3d.
+  const metal = family === "ordering";
+  test(`${family} Plot through native WebSocket/${metal ? "Metal" : "GLES"}${suffix}`, {
+    skip:
+      family === "fills-recovery" || (metal && process.platform !== "darwin"),
     timeout: 180_000,
   }, async (context) => {
     const workspace = process.cwd();
-    const profile = resolve(workspace, "target/gles-host");
+    const profile = resolve(
+      workspace,
+      metal ? "target/metal-host" : "target/gles-host",
+    );
     const contract = (await import(
       pathToFileURL(join(profile, "generated.js")).href
     )) as ReactWorldContract &
@@ -84,14 +91,17 @@ for (const [family, offscreen, transformed] of [
       {
         executable: join(
           profile,
-          process.platform === "win32" ? "gles_host.exe" : "gles_host",
+          metal
+            ? "ipp-metal-host"
+            : process.platform === "win32"
+              ? "gles_host.exe"
+              : "gles_host",
         ),
         schemaArtifact: join(profile, "contract.bin"),
         workingDirectory: workspace,
-        extraArguments: [
-          "--egl-dir",
-          process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64",
-        ],
+        extraArguments: metal
+          ? []
+          : ["--egl-dir", process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64"],
         readinessTimeoutMs: 30_000,
         operationTimeoutMs: 150_000,
         evidenceParent: resolve(
@@ -121,6 +131,7 @@ for (const [family, offscreen, transformed] of [
           record,
         );
         await environment.execute(`plots-${caseName}`, {}, async () =>
+          family === "ordering" ||
           family === "glass-2d" ||
           family === "glass-3d" ||
           family === "glass-lifecycle"
@@ -187,20 +198,28 @@ for (const [family, offscreen, transformed] of [
     );
   });
 
-  test(`${family} Plot through worker WASM/WebGL${suffix}`, {
+  const renderer = family === "ordering" ? "WebGPU" : "WebGL";
+  test(`${family} Plot through worker WASM/${renderer}${suffix}`, {
     timeout: 180_000,
   }, async (context) => {
     const workspace = process.cwd();
     const profileName =
-      family === "fills-recovery" ? "render-instrumentation" : "render";
+      renderer === "WebGPU"
+        ? "webgpu"
+        : family === "fills-recovery"
+          ? "render-instrumentation"
+          : "render";
     const profile = resolve(
       workspace,
-      family === "fills-recovery"
-        ? "target/browser-build/render-instrumentation"
-        : "target/browser-build/render",
+      {
+        webgpu: "target/browser-build/webgpu",
+        render: "target/browser-build/render",
+        "render-instrumentation": "target/browser-build/render-instrumentation",
+      }[profileName],
     );
+    const scenario = `plots-${caseName}-${renderer.toLowerCase()}`;
     await runBrowserEnvironment(
-      `plots-${caseName}-webgl`,
+      scenario,
       {
         workspace,
         build: {
@@ -245,7 +264,7 @@ for (const [family, offscreen, transformed] of [
             } else await environment.evidence.record(label, value);
           },
         );
-        await environment.execute(`plots-${caseName}-webgl`, {}, () =>
+        await environment.execute(scenario, {}, () =>
           environment.page.evaluate(
             async ({ urls, family, offscreen, transformed }) => {
               const driver = await import(

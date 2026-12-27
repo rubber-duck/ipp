@@ -368,6 +368,7 @@ fn font_readiness_and_replacement_advance_the_resource_revision() {
         Some(root),
         vec![
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: ready.uri.clone(),
                 variant: 0,
@@ -845,6 +846,7 @@ fn raw_text_bounds_follow_font_readiness_text_and_scale_without_visible_ink() {
         None,
         vec![
             ComponentValue::CanvasText(CanvasText {
+                sensitive: false,
                 text: "AA".into(),
                 source: "raw-text-font:///font.ippf".into(),
                 variant: 0,

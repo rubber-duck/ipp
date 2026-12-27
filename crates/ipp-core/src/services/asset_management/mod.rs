@@ -224,13 +224,13 @@ pub trait AssetEncoder {
     fn encode_asset(&self, max_bytes: usize) -> Result<Vec<u8>, String>;
 }
 
-/// Joints one skeleton, pose, skin binding or pill part may address.
+/// Entries in one mesh skinning palette; skeleton ordinals are independent.
 ///
-/// A skinned draw uploads one mat4 per joint (`IPP_MAX_JOINTS` in the vertex shader):
+/// A skinned draw uploads one mat4 per joint (`IPP_MAX_SKIN_JOINTS` in the vertex shader):
 /// 32 joints use 128 of the 256 vertex uniform vectors GLSL ES 3.00 guarantees, leaving
-/// room for the draw's other uniforms. Assets with more joints, and joint references at or
-/// beyond the bound, are rejected as invalid.
-pub const MAX_JOINTS: usize = 32;
+/// room for the draw's other uniforms. Mesh indices address these local entries;
+/// each entry maps to any valid ordinal in the selected skeleton.
+pub const MAX_SKIN_JOINTS: usize = 32;
 
 /// Maximum UTF-8 byte length of an asset failure on all producer and protocol paths.
 pub const MAX_ASSET_ERROR_BYTES: usize = 2048;

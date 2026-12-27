@@ -193,7 +193,11 @@ fn queue(
                 view,
                 after_sequence: None,
                 publication: None,
-                capture,
+                capture: if capture {
+                    PresentationCapture::Display
+                } else {
+                    PresentationCapture::None
+                },
                 after_outputs: Vec::new(),
             },
             Duration::ZERO
@@ -248,7 +252,7 @@ fn inclusion_cut_is_admitted_once_and_completes_at_the_next_evaluation() {
                 view,
                 after_sequence: None,
                 publication: None,
-                capture: false,
+                capture: PresentationCapture::None,
                 after_outputs: vec![binding.output; 129],
             },
             Duration::ZERO
@@ -292,7 +296,7 @@ fn inclusion_admission_never_retargets_a_replaced_output() {
                 view,
                 after_sequence: None,
                 publication: None,
-                capture: false,
+                capture: PresentationCapture::None,
                 after_outputs: vec![child.output],
             },
             Duration::ZERO
@@ -360,7 +364,7 @@ fn inclusion_accepts_more_than_sixty_four_exact_targets_and_releases_them_on_can
                 view,
                 after_sequence: None,
                 publication: None,
-                capture: false,
+                capture: PresentationCapture::None,
                 after_outputs: outputs,
             },
             Duration::ZERO
@@ -405,7 +409,7 @@ fn inclusion_metadata_charge_transfers_to_the_actual_reply_lease() {
             view,
             after_sequence: None,
             publication: None,
-            capture: false,
+            capture: PresentationCapture::None,
             after_outputs: vec![view.binding.output; 129],
         }),
     );
@@ -555,7 +559,7 @@ fn exact_publication_never_replays_history_and_future_sequence_expires() {
                 host: 0,
                 serial: 0,
             }),
-            capture: true,
+            capture: PresentationCapture::Display,
             after_outputs: Vec::new(),
         },
         Duration::ZERO,
@@ -578,7 +582,7 @@ fn exact_publication_never_replays_history_and_future_sequence_expires() {
             view,
             after_sequence: Some(u64::MAX),
             publication: None,
-            capture: true,
+            capture: PresentationCapture::Display,
             after_outputs: Vec::new(),
         },
         Duration::ZERO,
@@ -643,7 +647,7 @@ fn viewport_is_exact_and_pending_and_transfer_budgets_are_bounded() {
                 view,
                 after_sequence: None,
                 publication: None,
-                capture: true,
+                capture: PresentationCapture::Display,
                 after_outputs: Vec::new(),
             },
             Duration::ZERO
@@ -670,7 +674,11 @@ fn frame_for(
             view,
             after_sequence: None,
             publication: None,
-            capture,
+            capture: if capture {
+                PresentationCapture::Display
+            } else {
+                PresentationCapture::None
+            },
             after_outputs: Vec::new(),
         },
         Duration::ZERO,
@@ -870,7 +878,11 @@ fn connection_frame_and_capture_observe_current_publication_until_the_view_is_st
                 view,
                 after_sequence: None,
                 publication: None,
-                capture,
+                capture: if capture {
+                    PresentationCapture::Display
+                } else {
+                    PresentationCapture::None
+                },
                 after_outputs: Vec::new(),
             }),
         );
@@ -925,7 +937,7 @@ fn connection_frame_and_capture_observe_current_publication_until_the_view_is_st
             view,
             after_sequence: None,
             publication: None,
-            capture: true,
+            capture: PresentationCapture::Display,
             after_outputs: Vec::new(),
         }),
     );
@@ -973,7 +985,7 @@ fn connection_frame_and_capture_observe_current_publication_until_the_view_is_st
             view: replacement,
             after_sequence: None,
             publication: None,
-            capture: false,
+            capture: PresentationCapture::None,
             after_outputs: Vec::new(),
         }),
     );
@@ -1026,7 +1038,7 @@ fn resize_rebinds_and_reselects_the_same_output_without_an_unselected_draw() {
             view: first,
             after_sequence: Some(u64::MAX),
             publication: None,
-            capture: false,
+            capture: PresentationCapture::None,
             after_outputs: Vec::new(),
         }),
     );
@@ -1177,7 +1189,7 @@ fn completed_capture_reads_progress_without_world_frames_and_acknowledge_eof() {
             view,
             after_sequence: None,
             publication: None,
-            capture: true,
+            capture: PresentationCapture::Display,
             after_outputs: Vec::new(),
         }),
     );
@@ -1238,7 +1250,7 @@ fn connection_frame_deadline_starts_at_ingress_even_before_dispatch() {
                 view,
                 after_sequence: None,
                 publication: None,
-                capture: true,
+                capture: PresentationCapture::Display,
                 after_outputs: Vec::new(),
             }),
         );

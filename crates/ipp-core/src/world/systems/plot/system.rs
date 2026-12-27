@@ -17,66 +17,32 @@ impl PlotSystem {
 /// Reusable factory; each World owns independent derived results.
 pub struct PlotSystemFactory;
 
-impl SystemFactory for PlotSystemFactory {
-    fn id(&self) -> SystemId {
-        PlotSystem::ID
-    }
+crate::systems::composition::system_factory! {
+    PlotSystemFactory for PlotSystem {
+        capabilities {
+            components [PLOT_CALLOUT_STYLE, PLOT_CALLOUT_PAINT, PLOT_AXIS_PAINT];
+            components [
+                PLOT_FRAME2D, PLOT_LINE2D, PLOT_BARS2D, PLOT_PIE2D,
+            ] requires crate::systems::canvas::CanvasSystem::ID;
+            components [
+                PLOT_FRAME3D, PLOT_GRID_BARS3D, PLOT_HEIGHT_SURFACE3D, PLOT_POINTS3D,
+                PLOT_PIE3D,
+            ] requires crate::systems::geometry::GeometrySystem::ID;
+        }
 
-    fn capabilities(&self) -> SystemCapabilities {
-        let mut capabilities = SystemCapabilities::new(
-            [
-                C::PLOT_CALLOUT_STYLE,
-                C::PLOT_CALLOUT_PAINT,
-                C::PLOT_AXIS_PAINT,
-            ],
-            [],
-        );
-        capabilities.components.extend(
-            [
-                C::PLOT_FRAME2D,
-                C::PLOT_LINE2D,
-                C::PLOT_BARS2D,
-                C::PLOT_PIE2D,
-            ]
-            .map(|component| {
-                SystemCapability::requiring(component, [crate::systems::canvas::CanvasSystem::ID])
-            }),
-        );
-        capabilities.components.extend(
-            [
-                C::PLOT_FRAME3D,
-                C::PLOT_GRID_BARS3D,
-                C::PLOT_HEIGHT_SURFACE3D,
-                C::PLOT_POINTS3D,
-                C::PLOT_PIE3D,
-            ]
-            .map(|component| {
-                SystemCapability::requiring(
-                    component,
-                    [crate::systems::geometry::GeometrySystem::ID],
-                )
-            }),
-        );
-        capabilities
-    }
-
-    fn dependencies(&self) -> &[SystemDependency] {
-        &[
+        dependencies: &[
             SystemDependency::Required(crate::systems::data_bindings::DataBindingSystem::ID),
             SystemDependency::After(crate::systems::hierarchy::FinalPropagationSystem::ID),
             SystemDependency::After(crate::systems::gui::GuiLayoutSystem::ID),
-        ]
-    }
+        ];
 
-    fn create(
-        &self,
-        _context: &mut SystemInitContext<'_>,
-    ) -> Result<Box<dyn System>, SystemInitError> {
-        Ok(Box::new(PlotSystem::default()))
+        create(self, _context) => PlotSystem::default()
     }
 }
 
 impl System for PlotSystem {
+    operation_hooks!(Before);
+
     fn before_operation(
         &mut self,
         context: &mut SystemOperationContext<'_>,

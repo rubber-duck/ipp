@@ -66,9 +66,12 @@ impl LifecycleValueMember {
             return;
         }
 
-        let LifecycleWatchTarget::Value(entity, component, fields) = &self.member.0.target else {
-            return;
-        };
+        let LifecycleWatchTarget {
+            entity,
+            component,
+            fields,
+            ..
+        } = &self.member.0.target;
         let target = StoredFields {
             world,
             entity: *entity,

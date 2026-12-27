@@ -540,3 +540,26 @@ function declaration(
 /** The WebGL scenario owns the host; this driver only authors an editor through React. */
 /** Standalone declarations survive no consumer and cancel pending observer delivery. */
 /** Real worker controllers with only their resource notification boundary gated. */
+
+export async function physicsScene(configuration: ReactRuntimeConfiguration) {
+  const contract = await loadContract(configuration.generatedModuleUrl);
+  const client = await contract.IppClient.connectWorker(
+    configuration.workerScriptUrl,
+    configuration.wasmUrl,
+    {
+      selectedSystems: selectSystems(REACT_ROOT, ["ipp.physics"]),
+      timeoutMs: configuration.timeoutMs,
+    },
+  );
+  try {
+    const { exercisePhysics } = await import("../scenarios/physics.js");
+    return await exercisePhysics(client);
+  } finally {
+    await client.close();
+  }
+}
+
+export { renderPhysics } from "../scenarios/physics-rendering.js";
+export { nativePresentationTransport } from "../../../packages/ipp-client/src/native-presentation.js";
+
+export { sceneWorldOptions } from "@ipp/react";

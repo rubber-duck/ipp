@@ -98,9 +98,12 @@ export async function controlRefScaling(
         (
           await peer.batch([
             contract.Entity.create(1, { symbolicId: `unrelated-${count}` }),
+            contract.GuiCheckbox.insert(contract.Entity.alias(1), {
+              checked: true,
+            }),
           ])
         ).ok,
-        "Unrelated producer creation failed",
+        "Unrelated checkbox insertion failed",
       );
       const after = await lifecycleDiagnostics(client).statistics(output);
       const afterWire = probe.records(client.session);
@@ -123,11 +126,13 @@ export async function controlRefScaling(
         "Diagnostic lifetime changed",
       );
       check(
-        after.work.lookups - before.work.lookups === 1n &&
+        // One lookup each for GuiCheckbox and its required GuiBehavior and
+        // CanvasBounds. Creating the empty entity issues no lookup.
+        after.work.lookups - before.work.lookups === 3n &&
           after.work.recipientVisits === before.work.recipientVisits &&
           after.traffic.queuedEvents === before.traffic.queuedEvents &&
           after.traffic.queuedBytes === before.traffic.queuedBytes,
-        "Unrelated creation performed recipient work or charged output",
+        `Unrelated checkbox had ${after.work.lookups - before.work.lookups} lookups, ${after.work.recipientVisits - before.work.recipientVisits} recipients and ${after.traffic.queuedBytes - before.traffic.queuedBytes} output bytes`,
       );
       await root.flush();
       await root.render(tree(count));
@@ -138,7 +143,7 @@ export async function controlRefScaling(
         "Unrelated producer or unchanged render touched control refs",
       );
       observations.push(
-        `${count} refs: unrelated lookup=1 candidates=0 events=0 bytes=0 publications=0`,
+        `${count} refs: unrelated lookups=3 candidates=0 events=0 bytes=0 publications=0`,
       );
       console.info("Indexed unrelated work", observations.at(-1));
     }

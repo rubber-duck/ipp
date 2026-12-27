@@ -480,7 +480,6 @@ export async function observeStalledReceiver(
               request.u64(1n);
               request.u8(2);
               request.string("stalled-receiver");
-              request.hints();
               // An explicit, empty System selection.
               request.u8(1);
               request.u32(0);

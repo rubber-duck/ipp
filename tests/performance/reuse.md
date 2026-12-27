@@ -18,7 +18,7 @@ Native measurements exercise uploaded decoded clips and real World preparation, 
 
 The real robot uses the maintained gallery, generated client, worker transport, WASM, assets and WebGL renderer. Held comparisons assert identical entity/controller state and zero changed pixels; walking comparisons assert advancing playback and changed pixels. Captures after forced WASM growth also check cached-view refresh. Software rendering and shared-host drift limit small timing claims.
 
-The maintained browser profiling entry now runs the Platformer gallery workload because Platformer replaced the robot gallery page. The retired robot sources and assets have been removed. The robot measurements and commands recorded below are historical evidence from the original workload and are not directly comparable with new Platformer profiles.
+The current browser profiler exercises the gallery lighting scene, including three lights and a skinned beam. The robot measurements and commands below describe a retired workload. Collect a fresh baseline with the lighting scene before comparing profile results.
 
 The private Skeleton layout change changes the generated target contract. The saved robot World was regenerated from the checked-in Blender disk export using `tools/assets/import-blender-scene.mjs --namespace clunker --world clunker.ipp --clips-only`. Its 69 entities, 10 exported clips, manifest, catalog and content-addressed assets are unchanged. The target contract and capture metadata are regenerated through the runtime, with no patched headers or compatibility bypass.
 

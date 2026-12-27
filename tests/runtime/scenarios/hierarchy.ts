@@ -1,7 +1,8 @@
 import type {
   AnimationWorldClient,
   Command,
-  LifecycleNotification,
+  LifecycleTargetEvent,
+  LifecycleTargetWatch,
 } from "@ipp/client";
 import {
   AnimationFixture,
@@ -29,11 +30,8 @@ export async function hierarchyLifecycle(
   record: AnimationRecord,
 ) {
   const fixture = new AnimationFixture(client, contract, record);
-  const events: LifecycleNotification[] = [];
-  const subscription = await client.subscribeLifecycle(
-    { assets: false },
-    (event) => events.push(event),
-  );
+  const events: LifecycleTargetEvent[] = [];
+  let subscription: LifecycleTargetWatch | undefined;
   const ids: bigint[] = [];
   try {
     const a = await fixture.create("hierarchy-life-a", {
@@ -49,6 +47,16 @@ export async function hierarchyLifecycle(
       LookAt: { target: b },
     });
     ids.push(child);
+    subscription = await client.watchLifecycle(
+      [a, b].map((entity) => ({
+        kind: "component",
+        entity,
+        component: client.components.Transform!.id,
+      })),
+      (event) => {
+        if (event.kind === "event") events.push(event);
+      },
+    );
     const parentOf = async () => {
       const state = await fixture.inspect();
       const entity = state.entities.find((v) => v.id === child);
@@ -97,21 +105,19 @@ export async function hierarchyLifecycle(
     check((await parentOf()) === null, "deleted parent rebound to replacement");
     const latest = await client.inspect();
     await client.waitForFrame(latest.tick);
-    const observed = new Set(
-      events.flatMap((event) =>
-        event.kind === "change" && event.observation.kind === "component"
-          ? [event.observation.component]
-          : [],
-      ),
+    const deletions = events.filter(
+      (event) => event.observation.kind === "entity",
     );
     check(
-      observed.has(client.components.LookAt!.id),
-      "new components are missing lifecycle publication",
+      deletions.length === 2 &&
+        deletions[0]!.observation.entity === a &&
+        deletions[1]!.observation.entity === b,
+      "Deleted parents must retire in order",
     );
     await record("hierarchy.lifecycle", { events, cyclic });
     return { published: true, parentCleanup: true, cycleRejected: true };
   } finally {
-    await subscription.unsubscribe();
+    await subscription?.remove();
     await client.batch(
       ids.map((id) => ({ kind: "delete", entity: { kind: "handle", id } })),
     );

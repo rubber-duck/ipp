@@ -40,6 +40,12 @@ pub use crate::systems::hierarchy::{ParentJoint, PresentationGate};
 
 pub use crate::systems::look_at::LookAt;
 
+pub use crate::systems::physics::{
+    PhysicsCharacterController, PhysicsCollider, PhysicsJoint, PhysicsParticlePoint,
+    PhysicsPoseController, PhysicsRigidBody, PhysicsSoftBody, PhysicsSoftSkin,
+    PhysicsVehicleController,
+};
+
 pub use crate::systems::particles::{
     ParticleEmitter, ParticleMesh, ParticlePlayback, ParticleSprite,
 };

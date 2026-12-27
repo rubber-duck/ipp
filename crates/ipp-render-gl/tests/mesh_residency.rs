@@ -759,6 +759,12 @@ fn culled_text_surface_reuses_retained_glyphs_when_visible_again() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, entity) = text_surface_scene(&mut host);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (1, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     let cold = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
     assert_eq!((cold.glyph_populates, cold.gui_batches), (1, 1), "{cold:?}");
@@ -815,6 +821,12 @@ fn recoverable_glyph_population_failure_keeps_analytic_text_and_backs_off() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, _) = text_surface_scene(&mut host);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (1, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     state
         .fail_atlas_begin
@@ -825,7 +837,7 @@ fn recoverable_glyph_population_failure_keeps_analytic_text_and_backs_off() {
     assert_eq!(failed.glyph_population_failures, 1, "{failed:?}");
     assert_eq!((failed.glyph_populates, failed.gui_batches), (0, 0));
     assert_eq!((failed.draw_calls, failed.failed_draw_calls), (1, 0));
-    assert_eq!(state.analytic_glyph_draws.get(), 1);
+    assert_eq!(state.analytic_glyph_draws.get(), 2);
     assert!(!state.atlas_target_bound.get());
 
     // The glyph waits before retrying, so a persistent failure is not paid every frame.
@@ -834,7 +846,7 @@ fn recoverable_glyph_population_failure_keeps_analytic_text_and_backs_off() {
     assert_eq!(waiting.glyph_population_failures, 0);
     assert_eq!(waiting.draw_calls, 1);
     assert_eq!(state.atlas_populations.get(), 1);
-    assert_eq!(state.analytic_glyph_draws.get(), 2);
+    assert_eq!(state.analytic_glyph_draws.get(), 3);
 
     drop(world);
     let populated = (0..8)
@@ -850,6 +862,12 @@ fn glyph_population_context_loss_and_restore_failures_fail_the_frame() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, _) = text_surface_scene(&mut host);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (1, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     state
         .fail_atlas_begin
@@ -873,12 +891,18 @@ fn glyph_population_context_loss_and_restore_failures_fail_the_frame() {
 }
 
 #[test]
-fn cold_glyph_population_binds_each_atlas_page_once_and_restores_once() {
+fn reused_glyph_population_binds_each_atlas_page_once_and_restores_once() {
     let mut host = support::task_scheduler::host();
     // Each glyph fills more than half a page, so three glyphs need three pages.
     let (mut renderer, state, world_id, _) =
         text_run_scene(&mut host, glyph_font(3, 10, 130.0), &[0, 1, 2]);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (3, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     let cold = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
     assert_eq!(
@@ -898,7 +922,7 @@ fn cold_glyph_population_binds_each_atlas_page_once_and_restores_once() {
         "the host target is restored once"
     );
     assert_eq!(cold.gui_batches, 3, "one glyph batch per page");
-    assert_eq!(state.analytic_glyph_draws.get(), 0);
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     let warm = present_world!(finish; render_frame, &mut renderer, host, world, 100, 100).unwrap();
     assert_eq!((warm.glyph_misses, warm.glyph_populates), (0, 0));
@@ -935,20 +959,26 @@ fn population_budget_defers_misses_and_resumes_next_frame() {
 }
 
 #[test]
-fn cold_text_within_the_time_budget_reaches_the_atlas_in_one_frame() {
+fn only_reused_text_reaches_the_atlas_within_the_time_budget() {
     let count = 48;
     let ids: Vec<u32> = (0..count).collect();
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, _) =
         text_run_scene(&mut host, glyph_font(count, 1000, 1.0), &ids);
-    let world = host.world_mut(world_id).unwrap();
+    let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (count, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     // The default budget covers them at the estimated cost: one population pass,
-    // and the run samples the atlas in its first frame.
+    // and the run samples the atlas in its second frame.
     let cold = present_world!(finish; render_frame, &mut renderer, host, world, 100, 100).unwrap();
     assert_eq!((cold.glyph_misses, cold.glyph_populates), (count, count));
     assert_eq!(cold.gui_batches, 1, "{cold:?}");
-    assert_eq!(state.analytic_glyph_draws.get(), 0);
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
     assert_eq!(state.atlas_restores.get(), 1);
 }
 
@@ -957,6 +987,12 @@ fn context_loss_during_glyph_population_reaches_recovery_and_repopulates() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, _) = text_surface_scene(&mut host);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (1, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     state
         .fail_atlas_begin
@@ -965,7 +1001,7 @@ fn context_loss_during_glyph_population_reaches_recovery_and_repopulates() {
     assert_eq!(error, RenderError::ContextLost.to_string());
     assert_eq!(
         state.analytic_glyph_draws.get(),
-        0,
+        1,
         "loss never falls back to analytic text"
     );
     assert!(!state.atlas_target_bound.get());
@@ -989,7 +1025,7 @@ fn context_loss_during_glyph_population_reaches_recovery_and_repopulates() {
         pages + 1,
         "a fresh page after recovery"
     );
-    assert_eq!(state.analytic_glyph_draws.get(), 0);
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 }
 
 #[test]
@@ -997,13 +1033,19 @@ fn context_loss_during_gui_storage_write_reaches_recovery() {
     let mut host = support::task_scheduler::host();
     let (mut renderer, state, world_id, _) = text_surface_scene(&mut host);
     let mut world = host.world_mut(world_id).unwrap();
+    let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
+    assert_eq!(
+        (first.glyph_misses, first.glyph_populates, first.glyph_pages),
+        (1, 0, 0)
+    );
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
 
     state
         .fail_gui_batch_write
         .replace(Some(RenderError::ContextLost));
     let error = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap_err();
     assert_eq!(error, RenderError::ContextLost.to_string());
-    assert_eq!(state.analytic_glyph_draws.get(), 0);
+    assert_eq!(state.analytic_glyph_draws.get(), 1);
     drop(world);
 
     state.fail_gui_batch_write.replace(None);

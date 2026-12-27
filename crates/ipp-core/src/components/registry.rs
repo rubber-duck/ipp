@@ -81,6 +81,15 @@ ipp_schema_derive::component_registry! {
         PlotCalloutStyle = 112,
         PlotCalloutPaint = 113,
         PlotAxisPaint = 114,
+        PhysicsRigidBody = 115,
+        PhysicsCollider = 116,
+        PhysicsJoint = 117,
+        PhysicsSoftBody = 118,
+        PhysicsParticlePoint = 119,
+        PhysicsCharacterController = 120,
+        PhysicsVehicleController = 121,
+        PhysicsSoftSkin = 122,
+        PhysicsPoseController = 123,
     }
 }
 
@@ -131,18 +140,23 @@ pub fn write(
     component: &mut ComponentValue,
     field: &crate::FieldWrite,
 ) -> Result<(), crate::ErrorReason> {
-    write_field(component, field).map(|_| ())
+    write_field(component, field, false)
 }
 
-/// [`write`], also reporting whether the component's value equality changed.
-///
-/// [`crate::FieldValue::Unset`] clears an optional row property; a rejected
-/// write restores the previous value, including its absence.
-pub(crate) fn write_field(
+/// A stored component may require validation of the whole result after each edit.
+pub(crate) fn write_stored_field(
     component: &mut ComponentValue,
     field: &crate::FieldWrite,
-) -> Result<bool, crate::ErrorReason> {
-    use crate::components::dynamic_properties::{DYNAMIC_METADATA, is_dynamic_field};
+) -> Result<(), crate::ErrorReason> {
+    write_field(component, field, component.validates_after_operation())
+}
+
+fn write_field(
+    component: &mut ComponentValue,
+    field: &crate::FieldWrite,
+    validate_whole: bool,
+) -> Result<(), crate::ErrorReason> {
+    use crate::components::dynamic_properties::DYNAMIC_METADATA;
 
     let value = schema_value(field)?;
     validate_asset_field(component.type_id(), field.offset, &value)?;
@@ -151,19 +165,13 @@ pub(crate) fn write_field(
         let mut staged = component.clone();
         staged.set_field(field.offset, value).map_err(field_error)?;
         staged.validate_field_lifecycle(field.offset)?;
-        let changed = staged != *component;
+        if validate_whole {
+            staged.validate_lifecycle()?;
+        }
         *component = staged;
-        return Ok(changed);
+        return Ok(());
     }
 
-    // Dynamic values compare by their stored bytes, exactly like whole values.
-    let stored = |component: &ComponentValue| {
-        component
-            .dynamic_properties()
-            .and_then(|properties| properties.stored_value(field.offset))
-    };
-    let dynamic = is_dynamic_field(field.offset);
-    let before = dynamic.then(|| stored(component));
     let previous = component.field(field.offset).map_err(field_error)?;
     component
         .set_field(field.offset, value)
@@ -174,50 +182,16 @@ pub(crate) fn write_field(
             validation = validation.and(source.validate());
         });
     }
+    if validate_whole && validation.is_ok() {
+        validation = component.validate_lifecycle();
+    }
     if let Err(reason) = validation {
         component
             .set_field(field.offset, previous)
             .expect("previous field value remains writable");
         return Err(reason);
     }
-    Ok(match before {
-        Some(before) => stored(component) != before,
-        None => component.field(field.offset).ok().as_ref() != Some(&previous),
-    })
-}
-
-/// [`write_field`] on a stored value whose whole invariants must still hold.
-///
-/// Components that validate after every operation (see
-/// `ComponentLifecycle::validates_after_operation`) check the complete result;
-/// a result that fails restores the previous value, so a rejected write has no
-/// effect.
-pub(crate) fn write_stored_field(
-    component: &mut ComponentValue,
-    field: &crate::FieldWrite,
-) -> Result<bool, crate::ErrorReason> {
-    use crate::components::dynamic_properties::DYNAMIC_METADATA;
-
-    if !component.validates_after_operation() {
-        return write_field(component, field);
-    }
-    if field.offset == DYNAMIC_METADATA {
-        let mut candidate = component.clone();
-        let changed = write_field(&mut candidate, field)?;
-        candidate.validate_lifecycle()?;
-        *component = candidate;
-        return Ok(changed);
-    }
-
-    let previous = component.field(field.offset).map_err(field_error)?;
-    let changed = write_field(component, field)?;
-    if let Err(reason) = component.validate_lifecycle() {
-        component
-            .set_field(field.offset, previous)
-            .expect("previous field value remains writable");
-        return Err(reason);
-    }
-    Ok(changed)
+    Ok(())
 }
 
 /// Whether a stored field equals the value a compare-and-set expects.
@@ -298,16 +272,6 @@ pub(crate) fn validate_asset_references(value: &ComponentValue) -> Result<(), cr
         }
     }
     Ok(())
-}
-
-/// Replay a field write that already passed validation on an identical value.
-pub(crate) fn replay_field(
-    component: &mut ComponentValue,
-    field: &crate::FieldWrite,
-) -> Result<(), crate::ErrorReason> {
-    component
-        .set_field(field.offset, schema_value(field)?)
-        .map_err(field_error)
 }
 
 fn schema_value(

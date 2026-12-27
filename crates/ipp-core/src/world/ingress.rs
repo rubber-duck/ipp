@@ -34,12 +34,6 @@ pub(in crate::world) enum Ingress {
         request_id: u64,
         command: Box<dyn std::any::Any>,
     },
-    SystemBatch {
-        system: systems::SystemId,
-        session: u64,
-        request_id: u64,
-        commands: Vec<Box<dyn std::any::Any>>,
-    },
     Batch {
         batch: Batch,
         effect_sink: Option<Box<dyn crate::OperationEffectSink>>,
@@ -157,62 +151,12 @@ impl WorldContext<'_> {
         Ok(())
     }
 
-    /// Queue one ordered subsystem command group. Execution stops at the first
-    /// failure and publishes one outcome with the successful applied prefix.
-    pub fn enqueue_system_command_batch_with_reply<T: 'static>(
-        &mut self,
-        system: systems::SystemId,
-        session: u64,
-        request_id: u64,
-        commands: Vec<T>,
-    ) -> Result<(), ErrorReason> {
-        if !self.system_ids().any(|id| id == system) {
-            return Err(ErrorReason::UnsupportedDependency);
-        }
-        if commands.is_empty() || self.world.queue.len() >= self.world.limits.max_queued_batches {
-            return Err(ErrorReason::Capacity);
-        }
-        self.world.queue.push_back(Ingress::SystemBatch {
-            system,
-            session,
-            request_id,
-            commands: commands
-                .into_iter()
-                .map(|command| Box::new(command) as Box<dyn std::any::Any>)
-                .collect(),
-        });
-        Ok(())
-    }
-
-    /// Move owned subsystem events into the transport's temporary delivery phase.
-    pub fn drain_system_events<T: 'static>(
-        &mut self,
-        system: systems::SystemId,
-        session: u64,
-    ) -> Vec<T> {
-        self.instances
-            .before
-            .iter_mut()
-            .chain(self.instances.after.iter_mut())
-            .find(|instance| instance.id == system)
-            .map(|instance| {
-                instance
-                    .system
-                    .drain_events(session)
-                    .into_iter()
-                    .filter_map(|value| value.downcast::<T>().ok().map(|value| *value))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     /// Fence pending commands and release every subsystem's state for one attachment.
     pub fn release_system_session(&mut self, session: u64) {
         self.world.queue.retain(|input| {
             !matches!(
                 input,
                 Ingress::System {session: origin, ..}
-                    | Ingress::SystemBatch {session: origin, ..}
                     if *origin == session
             )
         });
@@ -241,34 +185,22 @@ impl World {
             }),
         );
         for ingress in &self.data.queue {
-            let (system, commands) = match ingress {
-                Ingress::System {
-                    system,
-                    command,
-                    ..
-                } => (*system, std::slice::from_ref(command)),
-                Ingress::SystemBatch {
-                    system,
-                    commands,
-                    ..
-                } => (*system, commands.as_slice()),
-                Ingress::Batch {
-                    ..
-                } => continue,
-            };
-            if let Some(instance) = self
-                .schedule
-                .instances
-                .iter()
-                .find(|instance| instance.id == system)
+            if let Ingress::System {
+                system,
+                command,
+                ..
+            } = ingress
+                && let Some(instance) = self
+                    .schedule
+                    .instances
+                    .iter()
+                    .find(|instance| instance.id == *system)
             {
-                for command in commands {
-                    instance
-                        .system
-                        .command_world_references(command.as_ref(), &mut |world| {
-                            references.include(world)
-                        });
-                }
+                instance
+                    .system
+                    .command_world_references(command.as_ref(), &mut |world| {
+                        references.include(world);
+                    });
             }
         }
         references

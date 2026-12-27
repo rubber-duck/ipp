@@ -1,7 +1,7 @@
 import { GuiObservations } from "./gui-observations.js";
 import { LifecycleWatches } from "./lifecycle-watches.js";
 import type {
-  LifecycleTargetSelection,
+  LifecycleTarget,
   LifecycleTargetWatch,
   LifecycleWatchEvent,
 } from "./lifecycle-types.js";
@@ -21,9 +21,6 @@ import type { ResourceUrlMapping } from "./resource-urls.js";
 export type { ResourceUrlMapping } from "./resource-urls.js";
 /** Target-independent session base for generated concrete clients. */
 import type {
-  LifecycleFilter,
-  LifecycleNotification,
-  LifecycleSubscription,
   AnimationControllerCommand,
   AnimationControllerDescription,
   AnimationControllerTransition,
@@ -82,7 +79,7 @@ export interface ClientClosure {
 /** Public asynchronous session contract implemented by each generated client. */
 export interface Client {
   watchLifecycle(
-    targets: readonly LifecycleTargetSelection[],
+    targets: readonly LifecycleTarget[],
     listener: (event: LifecycleWatchEvent) => void,
   ): Promise<LifecycleTargetWatch>;
   readonly session: bigint;
@@ -93,10 +90,6 @@ export interface Client {
   readonly manifest?: WorldManifest | undefined;
   readonly schemaHash: bigint;
   readonly components: Readonly<Record<string, ComponentDescriptor>>;
-  subscribeLifecycle(
-    filter: LifecycleFilter,
-    listener: (event: LifecycleNotification) => void,
-  ): Promise<LifecycleSubscription>;
   onRuntimeFailure(
     listener: (
       failure: import("./types.js").RuntimeFailure & { tick: bigint },
@@ -186,6 +179,36 @@ export interface CameraWorldClient extends SpatialWorldClient {
   navigateCamera(
     request: import("./types.js").CameraNavigateRequest,
   ): Promise<void>;
+}
+
+/** Correlated spatial reads and ordered collision notifications. */
+export interface PhysicsWorldClient extends Client {
+  editPhysicsSoftBody(
+    body: bigint,
+    edit: import("./types.js").PhysicsSoftEdit,
+  ): Promise<{ tick: bigint; revision: number; pieceCount: number }>;
+  applyPhysics(
+    target: bigint,
+    edit: import("./types.js").PhysicsEdit,
+  ): Promise<{ tick: bigint; revision: number; pieceCount: number }>;
+  readPhysics<const Q extends readonly import("./types.js").PhysicsRead[]>(
+    requests: Q,
+  ): Promise<import("./types.js").PhysicsReadBatch<Q>>;
+  queryPhysics(
+    queries: readonly import("./types.js").PhysicsSceneQuery[],
+  ): Promise<import("./types.js").PhysicsQueryResult>;
+  onPhysicsCollisions(
+    listener: (batch: import("./types.js").PhysicsCollisionBatch) => void,
+  ): () => void;
+  onPhysicsTopology(
+    listener: (batch: import("./types.js").PhysicsTopologyBatch) => void,
+  ): () => void;
+  onPhysicsContactForces(
+    listener: (batch: import("./types.js").PhysicsContactForceBatch) => void,
+  ): () => void;
+  onPhysicsCallbacks(
+    listener: (batch: import("./types.js").PhysicsCallbackBatch) => void,
+  ): () => void;
 }
 
 /** Optional geometry picking is available without a renderer. */
@@ -362,13 +385,21 @@ export abstract class ClientBase implements Client {
   private renderStateListeners = new Set<
     (event: RenderStateUpdatedEvent) => void
   >();
+  private collisionListeners = new Set<
+    (batch: import("./types.js").PhysicsCollisionBatch) => void
+  >();
+  private topologyListeners = new Set<
+    (batch: import("./types.js").PhysicsTopologyBatch) => void
+  >();
+  private forceListeners = new Set<
+    (batch: import("./types.js").PhysicsContactForceBatch) => void
+  >();
+
+  private physicsCallbackListeners = new Set<
+    (batch: import("./types.js").PhysicsCallbackBatch) => void
+  >();
   private playbackListeners = new Set<
     (event: AnimationPlaybackEvent) => void
-  >();
-  private nextLifecycleSubscription = 1n;
-  private lifecycleListeners = new Map<
-    bigint,
-    (event: LifecycleNotification) => void
   >();
   private readonly guiObservations = new GuiObservations({
     nextId: () => this.nextId++,
@@ -510,19 +541,6 @@ export abstract class ClientBase implements Client {
         }
         return;
       }
-      if (response.body.kind === "lifecycleEvents") {
-        for (const event of response.body.events) {
-          const listener = this.lifecycleListeners.get(event.subscription);
-          if (listener)
-            this.notifyLifecycle(listener, {
-              session: response.session,
-              requestId: 0n,
-              kind: "change",
-              ...event,
-            });
-        }
-        return;
-      }
       if (response.body.kind === "runtimeFailure") {
         for (const listener of [...this.runtimeFailures]) {
           try {
@@ -540,6 +558,59 @@ export abstract class ClientBase implements Client {
           this.publishRenderState(response);
           return;
         }
+      }
+      if (response.body.kind === "physicsCollisions") {
+        const batch = { tick: response.tick, events: response.body.events };
+        for (const listener of [...this.collisionListeners]) {
+          try {
+            listener(batch);
+          } catch (error) {
+            this.logger.log("warn", "physics collision listener threw", () => ({
+              error: String(error),
+            }));
+          }
+        }
+        return;
+      }
+      if (response.body.kind === "physicsTopology") {
+        const batch = { tick: response.tick, events: response.body.events };
+        for (const listener of [...this.topologyListeners]) {
+          try {
+            listener(batch);
+          } catch (error) {
+            this.logger.log("warn", "physics topology listener threw", () => ({
+              error: String(error),
+            }));
+          }
+        }
+        return;
+      }
+      if (response.body.kind === "physicsContactForces") {
+        const batch = { tick: response.tick, events: response.body.events };
+        for (const listener of [...this.forceListeners]) {
+          try {
+            listener(batch);
+          } catch (error) {
+            this.logger.log("warn", "physics force listener threw", () => ({
+              error: String(error),
+            }));
+          }
+        }
+        return;
+      }
+
+      if (response.body.kind === "physicsCallbacks") {
+        const batch = { tick: response.tick, events: response.body.events };
+        for (const listener of [...this.physicsCallbackListeners]) {
+          try {
+            listener(batch);
+          } catch (error) {
+            this.logger.log("warn", "physics callback listener threw", () => ({
+              error: String(error),
+            }));
+          }
+        }
+        return;
       }
       if (response.body.kind === "playback") {
         for (const payload of response.body.events)
@@ -1138,6 +1209,92 @@ export abstract class ClientBase implements Client {
     return result;
   }
 
+  onPhysicsCollisions(
+    listener: (batch: import("./types.js").PhysicsCollisionBatch) => void,
+  ): () => void {
+    if (this.stopped) throw new Error("Client is closed");
+    this.collisionListeners.add(listener);
+    return () => this.collisionListeners.delete(listener);
+  }
+
+  onPhysicsTopology(
+    listener: (batch: import("./types.js").PhysicsTopologyBatch) => void,
+  ): () => void {
+    if (this.stopped) throw new Error("Client is closed");
+    this.topologyListeners.add(listener);
+    return () => this.topologyListeners.delete(listener);
+  }
+
+  onPhysicsContactForces(
+    listener: (batch: import("./types.js").PhysicsContactForceBatch) => void,
+  ): () => void {
+    if (this.stopped) throw new Error("Client is closed");
+    this.forceListeners.add(listener);
+    return () => this.forceListeners.delete(listener);
+  }
+
+  onPhysicsCallbacks(
+    listener: (batch: import("./types.js").PhysicsCallbackBatch) => void,
+  ): () => void {
+    if (this.stopped) throw new Error("Client is closed");
+    this.physicsCallbackListeners.add(listener);
+    return () => this.physicsCallbackListeners.delete(listener);
+  }
+
+  async editPhysicsSoftBody(
+    body: bigint,
+    edit: import("./types.js").PhysicsSoftEdit,
+  ) {
+    return this.applyPhysics(body, edit);
+  }
+
+  async readPhysics<
+    const Q extends readonly import("./types.js").PhysicsRead[],
+  >(requests: Q): Promise<import("./types.js").PhysicsReadBatch<Q>> {
+    if (!requests.length || requests.length > 32)
+      throw new RangeError("Expected 1 to 32 physics observations");
+    const response = await this.request({ kind: "physicsRead", requests });
+    if (
+      response.body.kind !== "physicsRead" ||
+      !Array.isArray(response.body.results) ||
+      response.body.results.length !== requests.length
+    )
+      throw new Error("Invalid physics read reply");
+    return {
+      tick: response.tick,
+      results: response.body
+        .results as import("./types.js").PhysicsReadBatch<Q>["results"],
+    };
+  }
+
+  async applyPhysics(body: bigint, edit: import("./types.js").PhysicsEdit) {
+    const response = await this.request({
+      kind: "physicsAction",
+      body,
+      edit,
+    });
+    if (response.body.kind !== "physicsAction")
+      throw new Error("Invalid physics action reply");
+    return {
+      tick: response.tick,
+      revision: response.body.revision,
+      pieceCount: response.body.pieceCount,
+    };
+  }
+
+  async queryPhysics(
+    queries: readonly import("./types.js").PhysicsSceneQuery[],
+  ): Promise<import("./types.js").PhysicsQueryResult> {
+    const count = queries.length;
+    const response = await this.request({ kind: "physicsQuery", queries });
+    if (
+      response.body.kind !== "physicsQuery" ||
+      response.body.results.length !== count
+    )
+      throw new Error("Invalid physics query reply");
+    return { tick: response.tick, results: response.body.results };
+  }
+
   protected addPlaybackListener(
     listener: (event: AnimationPlaybackEvent) => void,
   ): () => void {
@@ -1202,7 +1359,7 @@ export abstract class ClientBase implements Client {
 
   /** Subscribe to subsequent applied effects through the ordered production protocol. */
   watchLifecycle(
-    targets: readonly LifecycleTargetSelection[],
+    targets: readonly LifecycleTarget[],
     listener: (event: LifecycleWatchEvent) => void,
   ): Promise<LifecycleTargetWatch> {
     const world = this.worldReference;
@@ -1252,57 +1409,6 @@ export abstract class ClientBase implements Client {
     });
   }
 
-  async subscribeLifecycle(
-    filter: LifecycleFilter,
-    listener: (event: LifecycleNotification) => void,
-  ): Promise<LifecycleSubscription> {
-    if (this.stopped) throw new Error("Client is closed");
-    const id = this.nextLifecycleSubscription++;
-    this.lifecycleListeners.set(id, listener);
-    try {
-      const response = await this.request({
-        kind: "subscribeLifecycle",
-        subscription: id,
-        filter,
-      });
-      if (response.body.kind !== "lifecycleSubscription")
-        throw new Error("Invalid lifecycle subscription response");
-    } catch (error) {
-      this.lifecycleListeners.delete(id);
-      throw error;
-    }
-    let closing: Promise<void> | undefined;
-    return {
-      id,
-      unsubscribe: () => {
-        closing ??= (async () => {
-          if (!this.lifecycleListeners.has(id)) return;
-          const response = await this.request({
-            kind: "unsubscribeLifecycle",
-            subscription: id,
-          });
-          if (response.body.kind !== "lifecycleSubscription")
-            throw new Error("Invalid lifecycle unsubscribe response");
-          this.lifecycleListeners.delete(id);
-        })();
-        return closing;
-      },
-    };
-  }
-
-  private notifyLifecycle(
-    listener: (event: LifecycleNotification) => void,
-    event: LifecycleNotification,
-  ): void {
-    try {
-      listener(event);
-    } catch (error) {
-      try {
-        globalThis.reportError?.(error);
-      } catch {}
-    }
-  }
-
   /** Generated world clients expose this when resource events are decodable. */
   protected addResourceListener(
     listener: (resource: AssetResourceSnapshot) => void,
@@ -1324,8 +1430,11 @@ export abstract class ClientBase implements Client {
     this.assetSources.close(error);
     this.runtimeFailures.clear();
     this.batchFailures.clear();
+    this.collisionListeners.clear();
+    this.topologyListeners.clear();
+    this.forceListeners.clear();
+    this.physicsCallbackListeners.clear();
     this.playbackListeners.clear();
-    this.lifecycleListeners.clear();
     this.logger.log(
       expected ? "info" : "error",
       expected ? "session.closing" : "session.failed",

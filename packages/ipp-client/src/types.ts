@@ -236,6 +236,13 @@ export type Command =
       expected: FieldValue;
     }
   | { kind: "removeComponent"; entity: EntityRef; component: number }
+  /** Retarget an existing controller before retiring its previous entities in this batch. */
+  | {
+      kind: "updateAnimationController";
+      id: bigint;
+      description: AnimationControllerDescription<EntityRef>;
+    }
+  | { kind: "deleteAnimationController"; id: bigint }
   /**
    * Apply a semantic action to the control component at `incarnation`. The
    * batch stops without effect with `StaleTarget`, `Unavailable`,
@@ -729,21 +736,21 @@ export type AnimationDriverTarget =
       name?: never;
       entityLink?: never;
     };
-export interface AnimationDriverDescription {
+export interface AnimationDriverDescription<E = bigint> {
   source: string;
   variant?: number;
   track: number;
-  target: bigint;
+  target: E;
   property: AnimationDriverTarget;
-  entityBindings?: readonly bigint[];
+  entityBindings?: readonly E[];
   weight?: number;
   additive?: boolean;
   referenceTime?: number;
   /** Repeat the source clip using this controller's shared clock. */
   repeat?: boolean;
 }
-export interface AnimationControllerDescription {
-  drivers: readonly AnimationDriverDescription[];
+export interface AnimationControllerDescription<E = bigint> {
+  drivers: readonly AnimationDriverDescription<E>[];
   speed?: number;
   looping?: boolean;
 }

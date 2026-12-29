@@ -41,7 +41,7 @@ test("React entity links reconcile through native WebSocket", {
         () => exerciseEntityLinks(client, contract),
       );
       environment.evidence.record("React link reconciliation", report);
-      assert.equal(report.length, 26);
+      assert.equal(report.length, 28);
     },
   );
 });

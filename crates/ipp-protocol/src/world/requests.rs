@@ -272,6 +272,13 @@ impl Reader<'_> {
                 entity: self.entity()?,
                 component: self.u16()?,
             },
+            COMMAND_UPDATE_ANIMATION_CONTROLLER => Command::UpdateAnimationController {
+                id: self.controller_id()?,
+                description: Box::new(self.batch_controller_description()?),
+            },
+            COMMAND_DELETE_ANIMATION_CONTROLLER => Command::DeleteAnimationController {
+                id: self.controller_id()?,
+            },
             COMMAND_GUI_ACTION => Command::GuiAction {
                 target: ipp_core::GuiActionTarget {
                     entity: self.entity()?,

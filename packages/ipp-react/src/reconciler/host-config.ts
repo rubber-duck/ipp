@@ -1,3 +1,4 @@
+import { ENTITY_HOST_TYPE } from "../components.js";
 import { isShader } from "../shaders.js";
 import { createContext } from "react";
 import ReactReconciler from "react-reconciler";
@@ -207,9 +208,16 @@ const config: ReactWorldReconcilerConfig & {
     container.tree.restructure();
     container.tree.children = [];
   },
-  commitUpdate(instance, _type, _previous, props) {
+  commitUpdate(instance, type, previous, props) {
     instance.props = props;
-    instance.tree.touch(instance);
+    // Forward references may be visited before a renamed Entity. Rebuild the
+    // symbol table before describing any animation or field that uses it.
+    if (
+      type === ENTITY_HOST_TYPE &&
+      (previous.id !== props.id || previous.bindTo !== props.bindTo)
+    )
+      instance.tree.restructure();
+    else instance.tree.touch(instance);
   },
   hideInstance(instance) {
     instance.tree.restructure();

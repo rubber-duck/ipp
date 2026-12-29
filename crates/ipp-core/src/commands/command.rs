@@ -204,6 +204,19 @@ pub enum Command {
         /// Compiled registry ID.
         component: u16,
     },
+    /// Replace an existing controller's bindings in mutation order, preserving its clock.
+    /// Drivers can refer to entities created earlier in this batch.
+    UpdateAnimationController {
+        /// Controller in this World.
+        id: crate::systems::animation::AnimationControllerId,
+        /// Replacement drivers and playback parameters.
+        description: Box<crate::systems::animation::AnimationControllerDescription<EntityRef>>,
+    },
+    /// Withdraw the controller's contributions and release it before later edits.
+    DeleteAnimationController {
+        /// Controller in this World.
+        id: crate::systems::animation::AnimationControllerId,
+    },
     /// Apply one semantic action to a GUI control at this operation's mutation
     /// boundary.
     ///
@@ -293,7 +306,10 @@ impl Command {
         }
 
         match self {
-            Self::DetachWorldAttachmentReceipt {
+            Self::DeleteAnimationController {
+                ..
+            }
+            | Self::DetachWorldAttachmentReceipt {
                 ..
             }
             | Self::Create {
@@ -363,6 +379,18 @@ impl Command {
                 visit(entity)?;
                 field(&mut write.value, visit)?;
                 field(expected, visit)
+            }
+            Self::UpdateAnimationController {
+                description,
+                ..
+            } => {
+                for driver in &mut description.drivers {
+                    visit(&mut driver.target)?;
+                    for entity in &mut driver.entity_bindings {
+                        visit(entity)?;
+                    }
+                }
+                Ok(())
             }
             Self::GuiAction {
                 target,

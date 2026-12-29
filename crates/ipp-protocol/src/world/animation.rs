@@ -49,6 +49,33 @@ wire_record! {
 }
 
 impl Reader<'_> {
+    pub(super) fn batch_controller_description(
+        &mut self,
+    ) -> Result<AnimationControllerDescription<ipp_core::EntityRef>, ProtocolError> {
+        Ok(AnimationControllerDescription {
+            speed: self.f32()?,
+            looping: self.boolean()?,
+            drivers: read_field!(self, [list batch_animation_driver; u32::MAX as usize]),
+        })
+    }
+
+    fn batch_animation_driver(
+        &mut self,
+    ) -> Result<AnimationDriverDescription<ipp_core::EntityRef>, ProtocolError> {
+        Ok(AnimationDriverDescription {
+            source: self.text()?,
+            variant: self.u32()?,
+            track: self.u32()?,
+            target: self.entity()?,
+            property: self.animation_target()?,
+            entity_bindings: read_field!(self, [list entity; MAX_ANIMATION_ENTITY_BINDINGS as usize]),
+            weight: self.f32()?,
+            additive: self.boolean()?,
+            reference_time: self.f32()?,
+            repeat: self.boolean()?,
+        })
+    }
+
     pub(super) fn controller_id(&mut self) -> Result<AnimationControllerId, ProtocolError> {
         let id = self.u64()?;
         if id == 0 {

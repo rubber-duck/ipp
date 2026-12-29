@@ -63,12 +63,16 @@ export async function exerciseLinkAnimation(
       },
     ],
   };
-  const scene = (onPlaybackEvent: () => void) =>
+  const scene = (
+    onPlaybackEvent: () => void,
+    parent = "animated-parent",
+    binding: string | bigint = parent,
+  ) =>
     React.createElement(
       React.StrictMode,
       null,
       React.createElement(AnimationAsset, { id: "links", clip }),
-      React.createElement(Entity, { id: "animated-parent" }),
+      React.createElement(Entity, { id: parent }),
       React.createElement(
         Entity,
         { bindTo: "producer-child" },
@@ -77,9 +81,7 @@ export async function exerciseLinkAnimation(
           ref: playback,
           source: assetRef("links"),
           speed: 0,
-          bindings: [
-            { track: 0, entityBindings: ["animated-parent", otherParent] },
-          ],
+          bindings: [{ track: 0, entityBindings: [binding, otherParent] }],
           onPlaybackEvent,
         }),
       ),
@@ -116,6 +118,49 @@ export async function exerciseLinkAnimation(
       batches.length === 0 &&
         (await client.inspect()).controllers?.[0]?.id === controller,
       "callback-only animation rendering submits no structural operations and retains playback",
+    );
+    // A raw handle still depends on the named entity's lifetime. Its successor
+    // exists only by alias until the replacement batch is acknowledged.
+    await root.render(
+      scene(
+        () => {},
+        "animated-parent",
+        findEntity(state, "animated-parent")!.id,
+      ),
+    );
+    batches.length = 0;
+    await root.render(scene(() => {}, "new-parent"));
+    state = await client.inspect();
+    const next = findEntity(state, "new-parent")!;
+    const moved = state.controllers?.[0];
+    const operations = batches[0] ?? [];
+    const update = operations.findIndex(
+      (op) => op.kind === "updateAnimationController",
+    );
+    check(
+      batches.length === 1 &&
+        update > 0 &&
+        operations.findIndex((op) => op.kind === "delete") > update &&
+        moved?.id === controller &&
+        moved?.time === 0.5 &&
+        moved.state === "paused" &&
+        moved.description.drivers[0]?.entityBindings?.[0] === next.id &&
+        findEntity(state, "producer-child")!.link.parent === next.id,
+      "structural driver rebinds a retiring raw handle to a new parent in one batch",
+    );
+    // A surviving previous parent is still usable, but leaving the driver
+    // there until a later acknowledgement would publish a stale placement.
+    await root.render(scene(() => {}, "new-parent", fallback));
+    batches.length = 0;
+    await root.render(scene(() => {}, "fresh-parent"));
+    state = await client.inspect();
+    check(
+      batches.length === 1 &&
+        batches[0]!.some((op) => op.kind === "updateAnimationController") &&
+        findEntity(state, "producer-child")!.link.parent ===
+          findEntity(state, "fresh-parent")!.id &&
+        state.controllers?.[0]?.id === controller,
+      "new parent receives structural playback immediately even when the previous parent survives",
     );
     await playback.current!.seek(1);
     state = await client.inspect();

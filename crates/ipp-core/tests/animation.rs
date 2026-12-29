@@ -107,11 +107,11 @@ fn create(world: &mut ipp_core::WorldContext<'_>, value: f32) -> EntityId {
         .1
 }
 
-fn description(
-    target: EntityId,
+fn description<E: Clone>(
+    target: E,
     clip: &AnimationClip,
     asset: u64,
-) -> AnimationControllerDescription {
+) -> AnimationControllerDescription<E> {
     AnimationControllerDescription {
         drivers: clip
             .tracks()
@@ -121,7 +121,7 @@ fn description(
                 source: std::sync::Arc::<str>::from(format!("asset://10/{asset}")),
                 variant: 0,
                 track: index as u32,
-                target,
+                target: target.clone(),
                 property: track.target().clone(),
                 entity_bindings: Vec::new(),
                 weight: 1.0,
@@ -130,7 +130,8 @@ fn description(
                 repeat: false,
             })
             .collect(),
-        ..Default::default()
+        speed: 1.0,
+        looping: false,
     }
 }
 
@@ -1755,6 +1756,74 @@ fn typed_tracks_retain_concrete_storage_and_indices_across_decode() {
     assert!(
         std::mem::size_of::<AnimationKeyframe<f32>>() < std::mem::size_of::<AnimationKeyframe>()
     );
+}
+
+#[test]
+fn batched_retarget_preserves_the_applied_prefix_and_recovers_after_rejection() {
+    let mut host = crate::support::task_scheduler::host();
+    let id = host
+        .create_world(WorldLimits::default(), &select(&[ASSETS, CONSTRAINTS]))
+        .unwrap();
+    let mut world = host.world_mut(id).unwrap();
+    let old = create(&mut world, 91.0);
+    let clip = curve(AnimationInterpolation::Linear);
+    let id = player(&mut world, old, &clip, 1);
+    seek(&mut world, id, 1.0);
+    let before = world.animation_controller(id).unwrap();
+    let retarget = |target| Command::UpdateAnimationController {
+        id,
+        description: Box::new(description(target, &clip, 1)),
+    };
+    let retire = Command::Delete {
+        entity: EntityRef::Handle(old),
+    };
+    let rejected = submit(
+        &mut world,
+        vec![
+            Command::Create {
+                alias: 7,
+                metadata: Default::default(),
+                adopt: false,
+            },
+            retarget(EntityRef::Alias(7)),
+            retire.clone(),
+        ],
+    )
+    .result
+    .unwrap_err();
+    assert_eq!(rejected.operation, Some(1));
+    assert_eq!(rejected.reason, ErrorReason::MissingComponent);
+    assert_eq!(world.animation_controller(id).unwrap(), before);
+    assert_eq!(scalar(&world, old), 96.0);
+
+    let new = rejected.aliases[0].1;
+    let interrupted = submit(
+        &mut world,
+        vec![
+            Command::insert_value(
+                EntityRef::Handle(new),
+                ComponentValue::Scalar(Scalar {
+                    value: 20.0,
+                }),
+            ),
+            retarget(EntityRef::Handle(new)),
+            retire,
+            retarget(EntityRef::Alias(7)),
+        ],
+    )
+    .result
+    .unwrap_err();
+    assert_eq!(interrupted.operation, Some(3));
+    assert_eq!(interrupted.reason, ErrorReason::UnknownAlias);
+    let after = world.animation_controller(id).unwrap();
+    assert_eq!(after.time, before.time);
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.description.drivers[0].target, new);
+    assert_eq!(scalar(&world, new), 25.0);
+    submit(&mut world, vec![retarget(EntityRef::Handle(new))])
+        .result
+        .unwrap();
+    assert_eq!(scalar(&world, new), 25.0);
 }
 
 #[test]

@@ -52,6 +52,9 @@ export async function animationComponents(
     show = true,
     failed = false,
     playing?: boolean,
+    destination = "anim-target",
+    target: string | bigint = destination,
+    retained?: string,
   ) =>
     React.createElement(
       React.StrictMode,
@@ -60,7 +63,7 @@ export async function animationComponents(
         React.createElement(Animation, {
           key: "forward",
           source: assetRef("clip"),
-          target: "anim-target",
+          target,
           bindings: [{ track: 0, property }],
           ref,
           speed: 0,
@@ -68,7 +71,7 @@ export async function animationComponents(
         }),
       React.createElement(
         Entity,
-        { key: "target", id: "anim-target" },
+        { key: "target", id: destination },
         React.createElement(Scalar, { value: 10 }),
       ),
       React.createElement(
@@ -83,6 +86,8 @@ export async function animationComponents(
             speed: 0,
           }),
       ),
+      retained &&
+        React.createElement(Entity, { key: "retained", id: retained }),
       failed
         ? React.createElement(Asset, {
             key: "asset",
@@ -203,7 +208,62 @@ export async function animationComponents(
         controlled.controllers[0]?.id === ids[0],
       "live playing prop pauses without replacing controller identity",
     );
-    await root.render(scene(20, false));
+    const old = findEntity(await client.inspect(), "anim-target")!;
+    await root.render(scene(20, true, false, true, "anim-target", old.id));
+    await root.render(scene(20, true, false, true, "replacement"));
+    const retargeted = await client.inspect();
+    const moved = retargeted.controllers?.[0];
+    const destination = findEntity(retargeted, "replacement")!;
+    check(
+      moved?.id === ids[0] &&
+        moved?.state === "playing" &&
+        moved.time === 0.75 &&
+        moved.description.drivers[0]!.target === destination.id &&
+        !retargeted.entities.some((entity) => entity.id === old.id) &&
+        destination.components.find((c) => c.component === scalar.id)!.fields
+          .value === 25,
+      "raw target retargets to a fresh entity without losing playback, time or its contribution",
+    );
+    await handle.pause();
+    gate.hold(
+      (resource) => resource.kind === 10 && resource.status === "loaded",
+    );
+    // The old entity stays, but the Scalar it owned is removed. Delay
+    // notification of the new clip until after the replacement is visible.
+    await root.render(
+      scene(
+        40,
+        true,
+        false,
+        false,
+        "anim-target",
+        "anim-target",
+        "replacement",
+      ),
+    );
+    await gate.wait(client);
+    const retained = findEntity(await client.inspect(), "replacement")!;
+    const returned = await snapshot();
+    check(
+      retained.id === destination.id &&
+        !retained.components.some((c) => c.component === scalar.id) &&
+        returned.controllers[0]?.id === ids[0] &&
+        returned.controllers[0]?.time === 0.75 &&
+        returned.controllers[0]?.state === "paused" &&
+        returned.value === 25,
+      "component retirement rebinds the acknowledged track while the new clip is pending",
+    );
+    gate.release();
+    await wait();
+    const ready = await snapshot();
+    check(
+      ready.controllers[0]?.id === ids[0] &&
+        ready.controllers[0]?.state === "paused" &&
+        ready.controllers[0]?.time === 0.75 &&
+        ready.value === 40,
+      "the ready clip takes over at the preserved time on the new target",
+    );
+    await root.render(scene(40, false));
     check(
       (await snapshot()).controllers.length === 0 &&
         (await snapshot()).peer === 20,

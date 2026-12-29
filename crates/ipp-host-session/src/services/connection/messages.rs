@@ -235,7 +235,13 @@ fn owns_plain_data(command: &Command) -> bool {
         | Command::RemoveComponent {
             ..
         } => true,
-        Command::GuiAction {
+        Command::UpdateAnimationController {
+            ..
+        }
+        | Command::DeleteAnimationController {
+            ..
+        }
+        | Command::GuiAction {
             ..
         } => true,
     }

@@ -112,6 +112,44 @@ impl WorldContext<'_> {
         self.with_animation(|animation| animation.update_animation_controller(id, description))
     }
 
+    pub(in crate::world) fn update_batch_animation(
+        &mut self,
+        id: AnimationControllerId,
+        description: &mut AnimationControllerDescription<crate::EntityRef>,
+        aliases: &crate::world::EntityAliases,
+    ) -> Result<(), ErrorReason> {
+        let resolve =
+            |entity: &crate::EntityRef| aliases.identity(entity, &self.world.state.symbols);
+        let mut drivers = Vec::with_capacity(description.drivers.len());
+        for driver in description.drivers.drain(..) {
+            drivers.push(AnimationDriverDescription {
+                source: driver.source,
+                variant: driver.variant,
+                track: driver.track,
+                target: resolve(&driver.target)?,
+                property: driver.property,
+                entity_bindings: driver
+                    .entity_bindings
+                    .iter()
+                    .map(resolve)
+                    .collect::<Result<_, _>>()?,
+                weight: driver.weight,
+                additive: driver.additive,
+                reference_time: driver.reference_time,
+                repeat: driver.repeat,
+            });
+        }
+        let resolved = AnimationControllerDescription {
+            drivers,
+            speed: description.speed,
+            looping: description.looping,
+        };
+        if super::update::description_bytes(&resolved) > self.world.limits.max_batch_bytes {
+            return Err(ErrorReason::Capacity);
+        }
+        self.update_animation_controller(id, resolved)
+    }
+
     /// Crossfade to a replacement controller description.
     pub fn transition_animation_controller(
         &mut self,

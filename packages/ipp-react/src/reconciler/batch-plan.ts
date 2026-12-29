@@ -119,14 +119,16 @@ export function planEntities(
   return { desiredEntities, created, inspect: inspect ? creating : undefined };
 }
 
-/** Assemble commands in World mutation order. Deletions can be deferred while animations retarget. */
+/** Keep retiring targets alive until replacements have been inserted and placed. */
 export function planBatch(
   records: DeclarationRecords,
   writes: ComponentWrites,
   description: ReactWorldDescription,
   { desiredEntities, created }: ReturnType<typeof planEntities>,
+  retiring?: (handle: bigint, component?: number) => boolean,
 ) {
   const plan: PlannedCommand[] = [];
+  const deletions: PlannedCommand[] = [];
   const entityRef = (identity: number): EntityRef => {
     const alias = created.get(identity);
     if (alias !== undefined) return { kind: "alias", alias };
@@ -177,7 +179,9 @@ export function planBatch(
       records.forgetComponent(identity);
       continue;
     }
-    plan.push({
+    const targeted =
+      entity.entity !== undefined && retiring?.(entity.entity, component);
+    (targeted ? deletions : plan).push({
       command: {
         kind: "removeComponent",
         entity: recordRef(entity),
@@ -221,15 +225,15 @@ export function planBatch(
   writes.append(plan, description.components, retained, entityRef);
   // Entities whose declarations disappeared are deleted last, after the
   // commands that may still refer to them.
-  const deletions: PlannedCommand[] = [];
   for (const record of records.orphans)
-    if (record.description.kind === "declared")
+    if (record.description.kind === "declared") {
+      if (record.entity !== undefined) retiring?.(record.entity);
       deletions.push({
         command: { kind: "delete", entity: recordRef(record) },
         applied: () => records.acknowledgeDeletion(record),
       });
-
-  return { plan, deletions, ...placement };
+    }
+  return { plan, deletions, entityRef, ...placement };
 }
 
 /** Plan only changed declarations. An unknown record requires a full plan before submission. */

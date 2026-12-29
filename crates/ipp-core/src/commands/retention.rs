@@ -11,7 +11,10 @@ impl Command {
     /// is exhaustive: a new command variant must declare its retention here.
     pub fn retained_heap_bytes(&self) -> Option<usize> {
         match self {
-            Self::DetachWorldAttachmentReceipt {
+            Self::DeleteAnimationController {
+                ..
+            }
+            | Self::DetachWorldAttachmentReceipt {
                 ..
             } => Some(0),
             Self::Delete {
@@ -78,6 +81,36 @@ impl Command {
                 name,
                 ..
             } => name.capacity().checked_add(entity_ref_heap_bytes(entity)),
+            Self::UpdateAnimationController {
+                description,
+                ..
+            } => {
+                use crate::systems::animation::AnimationDriverDescription;
+                let bytes = std::mem::size_of_val(&**description).checked_add(
+                    description
+                        .drivers
+                        .capacity()
+                        .checked_mul(std::mem::size_of::<AnimationDriverDescription<EntityRef>>())?,
+                )?;
+                description.drivers.iter().try_fold(bytes, |bytes, driver| {
+                    let bytes = bytes
+                        .checked_add(driver.source.len())?
+                        .checked_add(driver.property.owned_bytes())?
+                        .checked_add(entity_ref_heap_bytes(&driver.target))?
+                        .checked_add(
+                            driver
+                                .entity_bindings
+                                .capacity()
+                                .checked_mul(std::mem::size_of::<EntityRef>())?,
+                        )?;
+                    driver
+                        .entity_bindings
+                        .iter()
+                        .try_fold(bytes, |bytes, entity| {
+                            bytes.checked_add(entity_ref_heap_bytes(entity))
+                        })
+                })
+            }
             Self::GuiAction {
                 target,
                 action,

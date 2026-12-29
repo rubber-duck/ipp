@@ -39,7 +39,7 @@ function registerVariant(variant: "development" | "production") {
     [
       "Animation declarations own ready bindings and imperative playback",
       "animationComponents",
-      (report: string[]) => assert.equal(report.length, 12),
+      (report: string[]) => assert.equal(report.length, 15),
     ],
     [
       "named assets prepare, regenerate, validate references and feed animation",
@@ -110,6 +110,8 @@ function registerVariant(variant: "development" | "production") {
           "withdrawing a root's link leaves the entity where it was last placed",
           "typed structural animation resolves scene entityBindings after acknowledgement",
           "callback-only animation rendering submits no structural operations and retains playback",
+          "structural driver rebinds a retiring raw handle to a new parent in one batch",
+          "new parent receives structural playback immediately even when the previous parent survives",
           "structural animation accepts mixed scene names and runtime entity bindings",
           "stopping structural animation leaves its last placement",
           "stable keyed parent reversal orders acknowledged handle updates without reattachment",

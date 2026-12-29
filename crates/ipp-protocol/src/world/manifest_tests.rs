@@ -1024,6 +1024,34 @@ fn rust_request_decoder_conforms_to_every_enabled_manifest_branch() {
         component: 20,
         name: "old".into(),
     });
+    encoded_operations.push(manifest_command(
+        "command-update-animation-controller",
+        "COMMAND_UPDATE_ANIMATION_CONTROLLER",
+        [
+            ("id", ManifestValue::U64(42)),
+            ("speed", ManifestValue::F32(1.0)),
+            ("looping", ManifestValue::Bool(true)),
+            ("drivers", ManifestValue::List(Vec::new())),
+        ],
+    ));
+    operations.push(Command::UpdateAnimationController {
+        id: ipp_core::systems::animation::AnimationControllerId::from_bits(42),
+        description: Box::new(
+            ipp_core::systems::animation::AnimationControllerDescription {
+                drivers: Vec::new(),
+                speed: 1.0,
+                looping: true,
+            },
+        ),
+    });
+    encoded_operations.push(manifest_command(
+        "command-delete-animation-controller",
+        "COMMAND_DELETE_ANIMATION_CONTROLLER",
+        [("id", ManifestValue::U64(42))],
+    ));
+    operations.push(Command::DeleteAnimationController {
+        id: ipp_core::systems::animation::AnimationControllerId::from_bits(42),
+    });
     {
         use ipp_core::systems::gui::local::GuiLocalAction;
 

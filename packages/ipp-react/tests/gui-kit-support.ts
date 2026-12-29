@@ -456,6 +456,9 @@ export class KitWorld
           this.order.splice(at < 0 ? this.order.length : at, 0, symbol);
           break;
         }
+        case "deleteAnimationController":
+          await this.deleteAnimationController(operation.id);
+          break;
         case "guiAction":
           this.actions.push([resolve(operation.entity), operation.action]);
           break;

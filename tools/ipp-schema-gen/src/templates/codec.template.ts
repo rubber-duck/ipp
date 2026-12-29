@@ -865,6 +865,15 @@ function writeCommand(w: Writer, c: Command): void {
       writeRef(w, c.entity);
       w.u16(c.component);
       break;
+    case "updateAnimationController":
+      w.u8(WIRE.COMMAND_UPDATE_ANIMATION_CONTROLLER);
+      writeControllerId(w, c.id);
+      writeControllerDescription(w, c.description, writeRef);
+      break;
+    case "deleteAnimationController":
+      w.u8(WIRE.COMMAND_DELETE_ANIMATION_CONTROLLER);
+      writeControllerId(w, c.id);
+      break;
     case "guiAction":
       w.u8(WIRE.COMMAND_GUI_ACTION);
       writeRef(w, c.entity);
@@ -1032,13 +1041,13 @@ export function encodeRequest(request: Request): Uint8Array<ArrayBuffer> {
         case "create":
           exactFields(command, ["action", "description"]);
           w.u8(WIRE.REQUEST_CONTROLLER_CREATE);
-          writeControllerDescription(w, command.description);
+          writeControllerDescription(w, command.description, writeEntityId);
           break;
         case "update":
           exactFields(command, ["action", "id", "description"]);
           w.u8(WIRE.REQUEST_CONTROLLER_UPDATE);
           writeControllerId(w, command.id);
-          writeControllerDescription(w, command.description);
+          writeControllerDescription(w, command.description, writeEntityId);
           break;
         case "transition":
           exactFields(command, ["action", "id", "transition"]);
@@ -2626,9 +2635,14 @@ function readControllerMotion(r: Reader): { motion?: AnimationMotionState } {
   return { motion: { mode, min, max, velocity } };
 }
 
-function writeControllerDescription(
+function writeEntityId(w: Writer, entity: bigint): void {
+  w.u64(entity);
+}
+
+function writeControllerDescription<E>(
   w: Writer,
-  description: AnimationControllerDescription,
+  description: AnimationControllerDescription<E>,
+  writeEntity: (w: Writer, entity: E) => void,
 ): void {
   exactFields(description, ["drivers", "speed", "looping"]);
   w.f32(description.speed ?? 1);
@@ -2650,7 +2664,7 @@ function writeControllerDescription(
     w.string(driver.source);
     w.u32(driver.variant ?? 0);
     w.u32(driver.track);
-    w.u64(driver.target);
+    writeEntity(w, driver.target);
     const property = driver.property;
     if (property.entityLink === true) {
       exactFields(property, ["entityLink"]);
@@ -2677,7 +2691,7 @@ function writeControllerDescription(
     if (property.entityLink === true && bindings === undefined)
       fail("structural animation bindings required");
     w.count(bindings?.length ?? 0, MAX_MESSAGE_BYTES / 8);
-    for (const entity of bindings ?? []) w.u64(entity);
+    for (const entity of bindings ?? []) writeEntity(w, entity);
     w.f32(driver.weight ?? 1);
     w.boolean(driver.additive ?? false);
     w.f32(driver.referenceTime ?? 0);
@@ -2690,7 +2704,7 @@ function writeControllerTransition(
   transition: AnimationControllerTransition,
 ): void {
   exactFields(transition, ["description", "duration", "easing", "startTime"]);
-  writeControllerDescription(w, transition.description);
+  writeControllerDescription(w, transition.description, writeEntityId);
   w.f64(transition.duration);
   const easing = {
     linear: WIRE.ANIMATION_TRANSITION_LINEAR,

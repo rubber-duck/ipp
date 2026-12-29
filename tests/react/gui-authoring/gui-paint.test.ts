@@ -382,7 +382,7 @@ for (const variant of native || instrumentation
         assert.equal(result.value.widgets?.failure, null);
         assert.equal(result.value.widgets?.images.length, 12);
         assert.equal(result.value.retention?.failure, null);
-        assert.equal(result.value.retention?.images.length, 3);
+        assert.equal(result.value.retention?.images.length, 37);
         assert.equal(result.value.fields?.failure, null);
         assert.equal(result.value.fields?.images.length, 2);
         assert.equal(result.value.projected?.failure, null);

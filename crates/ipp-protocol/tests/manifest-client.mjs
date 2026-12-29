@@ -613,6 +613,22 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       expected: { kind: "string", value: "current" },
     },
     { kind: "removeComponent", entity: refs.alias, component: 323 },
+    {
+      kind: "updateAnimationController",
+      id: 42n,
+      description: {
+        drivers: [
+          {
+            source: "clip",
+            track: 1,
+            target: refs.alias,
+            property: { entityLink: true },
+            entityBindings: [refs.symbol, refs.handle],
+          },
+        ],
+      },
+    },
+    { kind: "deleteAnimationController", id: 42n },
   ];
   const symbol = (value) =>
     layout("reference-symbol", { tag: tag("REF_SYMBOL"), symbol: value });
@@ -661,6 +677,32 @@ test("baseline field, scene and lifecycle codecs conform to their manifest", asy
       expected: value("string", "current"),
     }),
     command("remove", { entity: alias(31), component: 323 }),
+    command("update-animation-controller", {
+      id: 42n,
+      speed: 1,
+      looping: false,
+      drivers: [
+        layout("batch-animation-driver", {
+          source: "clip",
+          variant: 0,
+          track: 1,
+          target: alias(31),
+          property: layout("animation-property", {
+            target: layout("animation-target-entity-link", {
+              kind: manifestVariant(client, "ANIMATION_TARGET_ENTITY_LINK"),
+            }),
+          }),
+          entity_bindings: [symbol("sibling"), handle(41n)].map((value) =>
+            layout("reference-value", { value }),
+          ),
+          weight: 1,
+          additive: false,
+          reference_time: 0,
+          repeat: false,
+        }),
+      ],
+    }),
+    command("delete-animation-controller", { id: 42n }),
   ];
   operations.push(
     {

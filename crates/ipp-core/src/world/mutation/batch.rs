@@ -61,6 +61,24 @@ impl WorldContext<'_> {
                 }
                 self.resolve_operation_references(command)?;
                 self.resolve_symbol_references(command, &mut symbols, &mut resolved_symbols)?;
+                // Controllers bind to committed component incarnations. Flush earlier
+                // writes here without running a frame or releasing the World.
+                match command {
+                    Command::UpdateAnimationController {
+                        id,
+                        description,
+                    } => {
+                        self.commit_pending_changes()?;
+                        return self.update_batch_animation(*id, description, &aliases);
+                    }
+                    Command::DeleteAnimationController {
+                        id,
+                    } => {
+                        self.commit_pending_changes()?;
+                        return self.remove_animation_controller(*id);
+                    }
+                    _ => {}
+                }
                 if let Some(sink) = effect_sink.as_mut() {
                     self.apply_admitted_operation(
                         command,

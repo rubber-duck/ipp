@@ -58,19 +58,19 @@ impl AnimationControllerId {
 
 /// Serializable binding of one immutable source track to one entity property.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AnimationDriverDescription {
+pub struct AnimationDriverDescription<E = EntityId> {
     /// Clip source URI, shared with asset demand rather than copied.
     pub source: std::sync::Arc<str>,
     /// Immutable source variant.
     pub variant: u32,
     /// Stable track index in the clip.
     pub track: u32,
-    /// Exact target entity generation.
-    pub target: EntityId,
+    /// Exact generation once bound, or a reference while submitting a batch.
+    pub target: E,
     /// Exact component property coverage or joint ordinals.
     pub property: AnimationTrackTarget,
     /// World-local entities selected by clip-local structural key slots.
-    pub entity_bindings: Vec<EntityId>,
+    pub entity_bindings: Vec<E>,
     /// Contribution weight in 0..=1.
     pub weight: f32,
     /// Measure contributions from the sample at `reference_time` instead of the
@@ -84,9 +84,9 @@ pub struct AnimationDriverDescription {
 
 /// Authored controller parameters. Drivers may span arbitrary entities and clips.
 #[derive(Clone, Debug, PartialEq)]
-pub struct AnimationControllerDescription {
+pub struct AnimationControllerDescription<E = EntityId> {
     /// Ordered independent target bindings sampled at one shared time.
-    pub drivers: Vec<AnimationDriverDescription>,
+    pub drivers: Vec<AnimationDriverDescription<E>>,
     /// Finite signed clock multiplier.
     pub speed: f32,
     /// Wrap at the longest selected clip's duration.

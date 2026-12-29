@@ -1,3 +1,4 @@
+import { guiTextReplacement } from "./gui-text-replacement.js";
 import type { PaintImage } from "../support/paint-types.js";
 import { createRef, Suspense } from "react";
 import {
@@ -347,6 +348,7 @@ export async function guiPresentationRetention(
       report.push(
         "reveal reacquires same native target/value with actual completed frame",
       );
+      await guiTextReplacement(root, client, font, capture);
     };
     if (present) await present(binding, section);
     else {

@@ -11,6 +11,12 @@ pub(crate) fn scope_request(
     if let RequestBody::SubmitBatch(batch) = body {
         for command in &mut batch.operations {
             match command {
+                Command::UpdateAnimationController {
+                    description,
+                    ..
+                } => {
+                    scope_animation_sources(world.id(), description)?;
+                }
                 Command::SetDynamicProperty {
                     value,
                     ..
@@ -60,7 +66,14 @@ fn scope_animation_command(
         } => &mut transition.description,
         _ => return Ok(()),
     };
-    for driver in &mut description.drivers {
+    scope_animation_sources(world, description)
+}
+
+fn scope_animation_sources<E>(
+    world: ipp_core::WorldId,
+    description: &ipp_core::systems::animation::AnimationControllerDescription<E>,
+) -> Result<(), String> {
+    for driver in &description.drivers {
         scope_source(world, &driver.source)?;
     }
     Ok(())

@@ -636,9 +636,6 @@ export class ReactWorldCommits {
     changes: UnappliedChanges,
   ): Promise<boolean> {
     this.checkSession();
-    await this.animations.removeExcept(
-      new Set(description.animations.map((animation) => animation.identity)),
-    );
     await this.dataSources.prepare(description.dataSources ?? []);
     await this.assets.prepare(description.assets);
     this.checkSession();
@@ -651,7 +648,11 @@ export class ReactWorldCommits {
 
     const plan = planChanges(this.records, this.writes, changes);
     if (!plan) return false;
-    // Nothing is removed, so no removal can find its target gone.
+    await this.animations.removeExcept(
+      new Set(description.animations.map((animation) => animation.identity)),
+      plan,
+    );
+    // The incremental path removes no entities or components.
     if (plan.length) await this.commit(plan);
     await this.animations.apply(
       description.animations,
@@ -674,27 +675,37 @@ export class ReactWorldCommits {
     description: ReactWorldDescription,
   ): Promise<void> {
     this.checkSession();
-    await this.animations.removeExcept(
-      new Set(description.animations.map((animation) => animation.identity)),
-    );
     await this.dataSources.prepare(description.dataSources ?? []);
     await this.assets.prepare(description.assets);
     this.checkSession();
 
     const entities = planEntities(this.records, description);
     if (entities.inspect) await this.resolveBoundEntities(entities.inspect);
-    const { plan, deletions, placed, interrupted } = planBatch(
+    const dependencies = description.animations.length
+      ? this.animations.dependencies()
+      : undefined;
+    const { plan, deletions, placed, interrupted, entityRef } = planBatch(
       this.records,
       this.writes,
       description,
       entities,
+      dependencies?.retiring,
     );
-    // Deleting an entity invalidates animations that target it, so deletions
-    // wait for a separate batch while animations may still retarget away
-    // from those entities to newly acknowledged ones.
-    const separateDeletions =
-      deletions.length > 0 && description.animations.length > 0;
-    const batch = separateDeletions ? plan : [...plan, ...deletions];
+    // The Host may draw before acknowledging any batch. Include replacements,
+    // necessary controller updates and every retirement in the same one.
+    if (dependencies)
+      this.animations.planRetargets(
+        plan,
+        description.animations,
+        this.assets,
+        entityRef,
+        dependencies.affected,
+      );
+    const batch = plan.concat(deletions);
+    await this.animations.removeExcept(
+      new Set(description.animations.map((animation) => animation.identity)),
+      batch,
+    );
     let retry = false;
     if (batch.length) retry = await this.commit(batch, placed, interrupted);
     else placed(undefined);
@@ -705,8 +716,6 @@ export class ReactWorldCommits {
       this.assets,
       (identity) => this.records.entities.get(identity)?.entity,
     );
-    if (separateDeletions && (await this.commit(deletions)))
-      return this.applyAttempt(description);
     await this.assets.releaseUnused();
     await this.dataSources.releaseUnused(description.dataSources ?? []);
     await this.publishControls();

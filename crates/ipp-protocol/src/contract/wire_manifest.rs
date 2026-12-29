@@ -514,6 +514,12 @@ manifest! {
             entity_bindings: List(MAX_ANIMATION_ENTITY_BINDINGS) => "u64", weight: FiniteF32,
             additive: Bool, reference_time: FiniteF32, repeat: Bool,
         ];
+        @403 "batch-animation-driver" [
+            source: Utf8(FIELD_BYTES), variant: U32, track: U32, target: Union => "reference",
+            property: Named => "animation-property",
+            entity_bindings: List(MAX_ANIMATION_ENTITY_BINDINGS) => "reference-value", weight: FiniteF32,
+            additive: Bool, reference_time: FiniteF32, repeat: Bool,
+        ];
         @374 "animation-property" [target: Union => "animation-target"];
         @375 "animation-target-entity-link" [kind: Variant => "animation-target"];
         @376 "animation-target-property" [
@@ -1333,6 +1339,10 @@ manifest! {
         Command COMMAND_GUI_ACTION = 24 => "command-gui-action" @334 [
             entity: Union => "reference", component: U16, incarnation: U64, action: Union => "gui-action",
         ];
+        Command COMMAND_UPDATE_ANIMATION_CONTROLLER = 25 => "command-update-animation-controller" @404 [
+            id: U64, speed: FiniteF32, looping: Bool, drivers: List(u32::MAX) => "batch-animation-driver",
+        ];
+        Command COMMAND_DELETE_ANIMATION_CONTROLLER = 26 => "command-delete-animation-controller" @405 [id: U64];
         // Command tags 7-13, 16 and 19-21 are retired; retired tags are never reused.
         // GUI action 5 (explicit value replacement) is retired and never reused.
 

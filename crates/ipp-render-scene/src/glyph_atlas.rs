@@ -52,15 +52,22 @@ pub const MAX_POPULATE_RETRY_DOUBLINGS: u32 = 8;
 /// Supported discrete resolution bands (nominal pixel heights per em).
 pub const RESOLUTION_BANDS: [u16; 5] = [16, 24, 32, 48, 64];
 
-/// Relative distance a projected em height must move beyond the range of a run's band
-/// before the run selects another band or leaves the atlas.
+/// Texels that a stored glyph needs for each pixel it covers on the screen. Its picture
+/// does not lie on the pixel grid, so with fewer texels linear sampling widens every edge
+/// and letters look blurry. Text for which no band has enough draws its curves instead.
+pub const ATLAS_DENSITY: f32 = 2.0;
+
+/// Texels per pixel up to which a stored glyph can be sampled without leaving texels out.
+/// Shaders take the mean of four linear samples a half pixel apart, two texels wide each.
+pub const ATLAS_MAX_DENSITY: f32 = 4.0;
+
+/// How far below the range of its band text may shrink before it takes a smaller one.
+/// Text that grows never keeps a band without [`ATLAS_DENSITY`].
 pub const BAND_HYSTERESIS: f32 = 0.1;
 
-/// Projected em heights, in pixels, that atlas bands serve; others use analytic curves.
-const ATLAS_PIXEL_HEIGHTS: [f32; 2] = [10.0, 80.0];
-
-/// A band serves projected heights up to its nominal height divided by this factor.
-const BAND_COVERAGE: f32 = 0.88;
+/// Blank texels around a stored glyph: half a pixel at [`ATLAS_MAX_DENSITY`], so the quad
+/// covers every pixel that the glyph touches.
+pub const GLYPH_PADDING: f32 = ATLAS_MAX_DENSITY / 2.0;
 
 /// Bounds of the shared glyph atlas, owned by the renderer.
 ///
@@ -92,73 +99,79 @@ impl Default for GlyphAtlasLimits {
     }
 }
 
-/// Select the resolution band for a projected em height, keeping `current` with hysteresis.
+/// Select the resolution band for the projected size of an em in pixels, see
+/// [`projected_em`], keeping `current` with hysteresis.
 ///
-/// A run keeps its band while the height stays within [`BAND_HYSTERESIS`] of that band's
-/// range. Otherwise the nearest band serving the height is selected, or `None` for
-/// extreme scales (below 10 px or above 80 px), which fall back to analytic curves.
-pub fn select_resolution_band(pixel_height: f32, current: Option<u16>) -> Option<u16> {
-    if !pixel_height.is_finite() {
-        return None;
-    }
-
-    if let Some([low, high]) = current.and_then(band_heights)
-        && pixel_height >= low * (1.0 - BAND_HYSTERESIS)
-        && pixel_height <= high * (1.0 + BAND_HYSTERESIS)
-    {
-        return current;
-    }
-
-    if !(ATLAS_PIXEL_HEIGHTS[0]..=ATLAS_PIXEL_HEIGHTS[1]).contains(&pixel_height) {
-        return None;
-    }
-
-    RESOLUTION_BANDS
+/// This is the smallest band with [`ATLAS_DENSITY`]. Text that is so large on the screen
+/// that none has it gets `None`, and its curves are drawn directly. So does text too small
+/// for [`ATLAS_MAX_DENSITY`]. Text that shrinks keeps its band for a little longer.
+pub fn select_resolution_band(pixels: f32, current: Option<u16>) -> Option<u16> {
+    let index = RESOLUTION_BANDS
         .iter()
-        .copied()
-        .find(|&band| f32::from(band) >= pixel_height * BAND_COVERAGE)
-        .or(RESOLUTION_BANDS.last().copied())
+        .position(|&band| pixels <= sharp_size(band))?;
+    // Text below the range of its band, by no more than the hysteresis, keeps the band.
+    let shrunk = pixels / (1.0 - BAND_HYSTERESIS);
+    if let Some(band) = current
+        && let Some(held) = RESOLUTION_BANDS.iter().position(|&value| value == band)
+        && held >= index
+        && shrunk >= smallest_size(held)
+    {
+        return Some(band);
+    }
+
+    (pixels >= smallest_size(0)).then_some(RESOLUTION_BANDS[index])
 }
 
-/// Projected heights `[low, high]` for which [`select_resolution_band`] selects `band`
-/// without history.
-fn band_heights(band: u16) -> Option<[f32; 2]> {
-    let index = RESOLUTION_BANDS.iter().position(|&value| value == band)?;
-    let low = index
-        .checked_sub(1)
-        .map_or(ATLAS_PIXEL_HEIGHTS[0], |previous| {
-            f32::from(RESOLUTION_BANDS[previous]) / BAND_COVERAGE
-        });
-    let high = if index + 1 == RESOLUTION_BANDS.len() {
-        ATLAS_PIXEL_HEIGHTS[1]
-    } else {
-        f32::from(band) / BAND_COVERAGE
-    };
-    Some([low, high])
+/// The largest projected em at which `band` still has [`ATLAS_DENSITY`].
+fn sharp_size(band: u16) -> f32 {
+    f32::from(band) / ATLAS_DENSITY
 }
 
-/// Project an em-height segment at the text origin through the final transform.
-/// Homogeneous division is required for perspective and oblique panels.
-pub fn projected_glyph_height(
+/// The projected em from which on the band at `index` is the smallest that is sharp.
+fn smallest_size(index: usize) -> f32 {
+    match index.checked_sub(1) {
+        Some(below) => sharp_size(RESOLUTION_BANDS[below]),
+        None => f32::from(RESOLUTION_BANDS[0]) / ATLAS_MAX_DENSITY,
+    }
+}
+
+/// Pixels that an em at `position` covers on the screen: the longer of its two sides,
+/// `em` wide and high in the text's own units, through the final transform. A panel seen
+/// at a grazing angle is short along one axis and still needs its density along the other.
+/// Homogeneous division is required for perspective and oblique panels. Not a number if
+/// the em reaches behind the camera.
+pub fn projected_em(
     mvp: &[f32; 16],
     position: [f32; 2],
-    height: f32,
+    em: [f32; 2],
     viewport: (u32, u32),
 ) -> f32 {
-    let project = |y: f32| {
-        let w = mvp[3] * position[0] + mvp[7] * y + mvp[15];
-        if !w.is_finite() || w <= 0.0 {
-            return None;
-        }
-        Some([
-            (mvp[0] * position[0] + mvp[4] * y + mvp[12]) / w * viewport.0 as f32 * 0.5,
-            (mvp[1] * position[0] + mvp[5] * y + mvp[13]) / w * viewport.1 as f32 * 0.5,
-        ])
-    };
-    let (Some(a), Some(b)) = (project(position[1]), project(position[1] + height)) else {
+    longer_side(position, em, |[x, y]| {
+        let w = mvp[3] * x + mvp[7] * y + mvp[15];
+        (w.is_finite() && w > 0.0).then(|| {
+            [
+                (mvp[0] * x + mvp[4] * y + mvp[12]) / w * viewport.0 as f32 * 0.5,
+                (mvp[1] * x + mvp[5] * y + mvp[13]) / w * viewport.1 as f32 * 0.5,
+            ]
+        })
+    })
+}
+
+/// The longer side of the em at `position` after `project` has put its corners in pixels.
+pub(crate) fn longer_side(
+    [x, y]: [f32; 2],
+    em: [f32; 2],
+    project: impl Fn([f32; 2]) -> Option<[f32; 2]>,
+) -> f32 {
+    let (Some(a), Some(b), Some(c)) = (
+        project([x, y]),
+        project([x + em[0], y]),
+        project([x, y + em[1]]),
+    ) else {
         return f32::NAN;
     };
-    (b[0] - a[0]).hypot(b[1] - a[1])
+    let length = |to: [f32; 2]| (to[0] - a[0]).hypot(to[1] - a[1]);
+    length(b).max(length(c))
 }
 
 /// Delay before a glyph whose population failed may be attempted again.
@@ -192,7 +205,7 @@ pub struct GlyphAtlasEntry {
     pub font_bounds: [f32; 4],
 }
 
-/// A font outline aligned with whole texels, including one texel for antialiasing.
+/// A font outline aligned with whole texels, with blank ones around it for antialiasing.
 pub struct GlyphRaster {
     key: GlyphKey,
     scale: f32,
@@ -205,10 +218,10 @@ impl GlyphRaster {
     pub fn new(key: GlyphKey, bounds: [f32; 4], units: u32) -> Self {
         let scale = f32::from(key.resolution_band) / units as f32;
         let bounds = [
-            ((bounds[0] * scale).floor() - 1.0) / scale,
-            ((bounds[1] * scale).floor() - 1.0) / scale,
-            ((bounds[2] * scale).ceil() + 1.0) / scale,
-            ((bounds[3] * scale).ceil() + 1.0) / scale,
+            ((bounds[0] * scale).floor() - GLYPH_PADDING) / scale,
+            ((bounds[1] * scale).floor() - GLYPH_PADDING) / scale,
+            ((bounds[2] * scale).ceil() + GLYPH_PADDING) / scale,
+            ((bounds[3] * scale).ceil() + GLYPH_PADDING) / scale,
         ];
         let size = std::array::from_fn(|i| ((bounds[i + 2] - bounds[i]) * scale).round() as u32);
         Self {

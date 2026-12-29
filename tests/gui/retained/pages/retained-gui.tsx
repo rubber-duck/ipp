@@ -105,6 +105,9 @@ interface PanelConfig {
     cornerRadius: number;
   };
   angle?: number;
+  /** View size in pixels, 640 x 480 by default. */
+  width?: number;
+  height?: number;
   /** Mixed-variant label overrides; defaults render "Gui" in green. */
   label?: { text?: string; color?: Color };
 }
@@ -238,7 +241,7 @@ function observeCanvas(handle: CanvasWorldHandle) {
  * interaction.
  */
 export async function guiPanel(config: PanelConfig) {
-  const [width, height] = [640, 480];
+  const { width = 640, height = 480 } = config;
   await surfaceFixture.resizePresentation(width, height);
   panelConfig = config;
   // Count the batches and commands this render commits to the panel's Canvas

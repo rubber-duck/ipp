@@ -6,7 +6,7 @@ use crate::{
         CanvasPaint, CanvasPlacement, CanvasProjection, PaintSources, box_paint, corners, decoded,
         intersect, linear, plane_pixel_extent, tint,
     },
-    glyph_atlas::{GlyphAtlasEntry, GlyphKey, select_resolution_band},
+    glyph_atlas::{GlyphAtlasEntry, GlyphKey, longer_side, select_resolution_band},
     path_cache::{PathCache, PathPages, UploadedPath},
 };
 use ipp_core::{
@@ -221,19 +221,14 @@ impl<P: PathPages> PrimitivePass<'_, P> {
                     else {
                         return None;
                     };
-                    let at = |dy| {
-                        let p = placement
-                            .affine
-                            .point([style.position[0], style.position[1] + dy]);
+                    let em = style.scale.map(|scale| font_size * scale);
+                    let pixels = longer_side(style.position, em, |point| {
+                        let p = placement.affine.point(point);
                         let [x, y, _, w] = projection.vertex(p, [0.; 2])?.clip;
-                        (w > 0.).then_some([x / w, y / w])
-                    };
-                    let a = at(0.)?;
-                    let b = at(font_size * style.scale[1])?;
-                    let height = ((a[0] - b[0]) * size[0] as f32)
-                        .hypot((a[1] - b[1]) * size[1] as f32)
-                        * 0.5;
-                    select_resolution_band(height, None)
+                        (w > 0.)
+                            .then(|| [x / w * size[0] as f32 * 0.5, y / w * size[1] as f32 * 0.5])
+                    });
+                    select_resolution_band(pixels, None)
                 });
                 for glyph in glyphs.iter() {
                     let Some(outline) = data.glyph(glyph.glyph_id) else {

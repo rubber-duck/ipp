@@ -37,9 +37,11 @@ use crate::{RenderDevice, RenderError};
 #[cfg(any(test, feature = "instrumentation"))]
 pub use ipp_render_scene::glyph_atlas::GlyphAtlasLimits;
 pub use ipp_render_scene::glyph_atlas::{
-    ATLAS_PAGE_SIZE, GlyphKey, POPULATE_RETRY_FRAMES, projected_glyph_height,
+    ATLAS_PAGE_SIZE, GlyphKey, POPULATE_RETRY_FRAMES, projected_em,
 };
-use ipp_render_scene::glyph_atlas::{GlyphDevice, MAX_POPULATES_PER_FRAME, select_resolution_band};
+use ipp_render_scene::glyph_atlas::{
+    GLYPH_PADDING, GlyphDevice, MAX_POPULATES_PER_FRAME, select_resolution_band,
+};
 
 pub type GlyphAtlas<D> = ipp_render_scene::glyph_atlas::GlyphAtlas<GlGlyphPages<D>>;
 
@@ -342,7 +344,7 @@ impl TextRun<'_> {
 #[derive(Default)]
 struct RetainedGlyphBatch {
     records: Vec<GuiGlyphRecord>,
-    /// Union of the quads within the run's clip, grown by one atlas texel for the
+    /// Union of the quads within the run's clip, grown by the atlas padding for the
     /// [draw order](super::draw_order); `None` when none is visible.
     bounds: Option<[f32; 4]>,
     page_index: usize,
@@ -472,7 +474,7 @@ impl GlyphBatchRenderCache {
         atlas: &mut GlyphAtlas<D>,
         run: &TextRun<'_>,
         paint: SurfacePaint,
-        projected_height: f32,
+        projected_em: f32,
         glyph_bounds: impl Fn(u32) -> Option<[f32; 4]>,
         work: &mut GlyphFrameWork,
     ) {
@@ -499,7 +501,7 @@ impl GlyphBatchRenderCache {
             surface.shown = surface.shown.map(|shown| shown + 1);
         }
 
-        record.band = select_resolution_band(projected_height, record.band);
+        record.band = select_resolution_band(projected_em, record.band);
         let hashed = record
             .hashed
             .is_some_and(|(revision, band)| paint.reuses(revision) && band == record.band);
@@ -830,11 +832,10 @@ fn rebuild_batches<D: RenderDevice>(
         union[3] = union[3].max(bounds[3]);
     }
 
-    // One texel of the band in logical units along each axis: about a projected pixel.
-    let texel = [
-        run.font_size * style.scale[0].abs() / f32::from(band),
-        run.font_size * style.scale[1].abs() / f32::from(band),
-    ];
+    // The padding of an entry in logical units along each axis: half to one projected pixel.
+    let growth = style
+        .scale
+        .map(|scale| GLYPH_PADDING * run.font_size * scale.abs() / f32::from(band));
     record.batches.truncate(active);
     trim_spare(&mut record.batches);
     for batch in &mut record.batches {
@@ -844,10 +845,10 @@ fn rebuild_batches<D: RenderDevice>(
             .and_then(|bounds| clipped_bounds(bounds, run.clip))
             .map(|bounds| {
                 [
-                    bounds[0] - texel[0],
-                    bounds[1] - texel[1],
-                    bounds[2] + texel[0],
-                    bounds[3] + texel[1],
+                    bounds[0] - growth[0],
+                    bounds[1] - growth[1],
+                    bounds[2] + growth[0],
+                    bounds[3] + growth[1],
                 ]
             });
     }

@@ -17,7 +17,9 @@ use crate::services::render::statistics::RenderFrameWork;
 use crate::{RenderDevice, RenderError};
 use ipp_core::services::asset_management::AssetKey;
 use ipp_core::systems::canvas::{CanvasGlyph, CanvasPrimitiveId, CanvasPrimitiveStyle};
-use ipp_render_scene::glyph_atlas::RESOLUTION_BANDS;
+use ipp_render_scene::glyph_atlas::{
+    ATLAS_DENSITY, ATLAS_MAX_DENSITY, BAND_HYSTERESIS, RESOLUTION_BANDS,
+};
 
 #[derive(Default)]
 struct MockAtlasDevice {
@@ -250,7 +252,7 @@ const INK: [f32; 4] = [0.0, -800.0, 600.0, 200.0];
 const SPACE: u32 = 32;
 
 /// Projected em height that selects band 32 without history.
-const BAND_32_HEIGHT: f32 = 30.0;
+const BAND_32_HEIGHT: f32 = 15.0;
 
 /// Clip containing every test glyph.
 const CLIP: [f32; 4] = [0.0, 0.0, 10.0, 10.0];
@@ -443,66 +445,66 @@ fn setup() -> (Rc<RefCell<MockAtlasDevice>>, Atlas, TestWorld) {
 }
 
 #[test]
-fn resolution_band_selection_selects_expected_band_or_none_for_extremes() {
-    // Extreme scales below 10.0 px or above 80.0 px fall back to analytic curves.
-    for height in [5.0, 9.9, 80.1, 120.0, f32::NAN] {
-        assert_eq!(select_resolution_band(height, None), None, "{height}");
-    }
-
-    // Stable discrete resolution bands: 16, 24, 32, 48, 64.
-    for (height, band) in [
-        (12.0, 16),
-        (16.0, 16),
-        (20.0, 24),
-        (24.0, 24),
-        (28.0, 32),
-        (32.0, 32),
-        (40.0, 48),
-        (48.0, 48),
-        (56.0, 64),
-        (64.0, 64),
-        (75.0, 64),
+fn text_uses_the_smallest_band_with_enough_texels_or_its_curves() {
+    for (pixels, band) in [
+        (4.0, 16),
+        (8.0, 16),
+        (8.1, 24),
+        (12.0, 24),
+        (13.0, 32),
+        (16.0, 32),
+        (17.0, 48),
+        (24.0, 48),
+        (25.0, 64),
+        (32.0, 64),
     ] {
-        assert_eq!(select_resolution_band(height, None), Some(band), "{height}");
+        assert_eq!(select_resolution_band(pixels, None), Some(band), "{pixels}");
     }
 
-    for &band in &RESOLUTION_BANDS {
-        assert_eq!(select_resolution_band(band as f32, None), Some(band));
+    // Too small for the samples of one pixel, or so large that every band is blurry.
+    for pixels in [0.0, 3.9, 32.1, 80.0, f32::INFINITY, f32::NAN] {
+        assert_eq!(select_resolution_band(pixels, None), None, "{pixels}");
     }
 }
 
 #[test]
-fn band_hysteresis_keeps_the_current_band_near_its_thresholds() {
-    // Band 24 serves up to 27.3 px without history; band 32 starts above it.
-    assert_eq!(select_resolution_band(27.0, None), Some(24));
-    assert_eq!(select_resolution_band(27.6, None), Some(32));
-
-    // Jitter across the threshold keeps whichever band a run already has.
-    for height in [26.0, 27.6, 28.5, 29.9, 26.4] {
+fn band_hysteresis_keeps_the_current_band_only_while_text_shrinks() {
+    // Band 32 is the smallest sharp one above 12 px, and stays until 10.8 px.
+    for pixels in [16.0, 12.5, 11.9, 10.9, 12.1] {
         assert_eq!(
-            select_resolution_band(height, Some(24)),
-            Some(24),
-            "{height}"
-        );
-    }
-    for height in [28.5, 26.0, 24.6, 27.0] {
-        assert_eq!(
-            select_resolution_band(height, Some(32)),
+            select_resolution_band(pixels, Some(32)),
             Some(32),
-            "{height}"
+            "{pixels}"
         );
     }
+    assert_eq!(select_resolution_band(10.7, Some(32)), Some(24));
 
-    // Moving clearly past the widened range selects the nearest band again.
-    assert_eq!(select_resolution_band(30.1, Some(24)), Some(32));
-    assert_eq!(select_resolution_band(24.4, Some(32)), Some(24));
+    // Text that grows past the density of its band looks blurry at once.
+    assert_eq!(select_resolution_band(12.1, Some(24)), Some(32));
+    assert_eq!(select_resolution_band(32.1, Some(64)), None);
 
-    // The atlas range edges hold too: text leaves the atlas only well outside it.
-    assert_eq!(select_resolution_band(85.0, Some(64)), Some(64));
-    assert_eq!(select_resolution_band(88.5, Some(64)), None);
-    assert_eq!(select_resolution_band(9.2, Some(16)), Some(16));
-    assert_eq!(select_resolution_band(8.9, Some(16)), None);
+    // The small end of the atlas has the same width.
+    assert_eq!(select_resolution_band(3.7, Some(16)), Some(16));
+    assert_eq!(select_resolution_band(3.5, Some(16)), None);
     assert_eq!(select_resolution_band(f32::NAN, Some(16)), None);
+}
+
+#[test]
+fn stored_text_always_has_the_texels_that_its_pixels_need() {
+    let bands = || RESOLUTION_BANDS.iter().map(|&band| Some(band));
+    for tenth in 1..1000 {
+        let pixels = tenth as f32 / 10.0;
+        for current in bands().chain([None]) {
+            if let Some(band) = select_resolution_band(pixels, current) {
+                let density = f32::from(band) / pixels;
+                assert!(density >= ATLAS_DENSITY, "{pixels} px, {current:?}");
+                assert!(
+                    density <= ATLAS_MAX_DENSITY / (1.0 - BAND_HYSTERESIS),
+                    "{pixels} px, {current:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -905,14 +907,14 @@ fn band_oscillation_neither_repopulates_nor_retires_pages() {
     let glyphs = glyphs(&[1, 2, 3]);
     let run = text_run(1, &style, &glyphs);
 
-    // 26 px selects band 24; camera jitter crosses the 27.3 px threshold repeatedly.
-    world.publish_twice(&mut atlas, &[(run, 26.0)], &[]);
+    // 12.5 px selects band 32; camera jitter crosses the 12 px threshold repeatedly.
+    world.publish_twice(&mut atlas, &[(run, 12.5)], &[]);
     world.populate(&mut atlas, 20);
     world.draw(&atlas, &run);
     let uploads = device.borrow().created_batches.len();
-    for height in [27.5, 26.8, 28.9, 27.1, 29.5, 26.2] {
-        world.publish(&mut atlas, &[(run, height)], &[]);
-        assert_eq!(world.work.misses, 0, "{height}");
+    for pixels in [11.9, 12.4, 11.1, 12.1, 10.9, 13.0] {
+        world.publish(&mut atlas, &[(run, pixels)], &[]);
+        assert_eq!(world.work.misses, 0, "{pixels}");
         let (drawn, stats) = world.draw(&atlas, &run);
         assert!(drawn);
         assert_eq!(
@@ -921,21 +923,21 @@ fn band_oscillation_neither_repopulates_nor_retires_pages() {
                 stats.statistics.gui_rebuilds
             ),
             (0, 0),
-            "{height}"
+            "{pixels}"
         );
     }
     assert_eq!(device.borrow().created_batches.len(), uploads);
     assert_eq!(device.borrow().writes.len(), 1);
 
     // A real zoom changes bands once; returning finds the idle entries still resident.
-    world.publish_twice(&mut atlas, &[(run, 40.0)], &[]);
+    world.publish_twice(&mut atlas, &[(run, 20.0)], &[]);
     assert_eq!(world.work.misses, 3);
     world.populate(&mut atlas, 20);
     assert!(world.draw(&atlas, &run).0);
-    world.publish(&mut atlas, &[(run, 22.0)], &[]);
+    world.publish(&mut atlas, &[(run, 14.0)], &[]);
     assert_eq!(
         world.work.misses, 0,
-        "band 24 entries survived without demand"
+        "band 32 entries survived without demand"
     );
     assert!(world.draw(&atlas, &run).0);
     assert_eq!(atlas.take_retired_pages(), 0);
@@ -1453,7 +1455,7 @@ fn unchanged_paint_revisions_skip_run_hashing_until_revision_or_band_change() {
     assert!(world.work.missing.contains(&key(3, 32)));
 
     // A band change hashes again even under a reusable revision.
-    publish(&mut world, &mut atlas, &edited, paint(5, true), 60.0);
+    publish(&mut world, &mut atlas, &edited, paint(5, true), 30.0);
     assert!(world.work.missing.contains(&key(3, 64)));
 }
 
@@ -1656,12 +1658,12 @@ fn context_loss_keeps_slots_and_bands_for_identical_recovered_coverage() {
     let run = text_run(1, &text, &glyphs_text);
 
     // History: an entry that later loses demand occupies the first slot, and camera
-    // motion keeps band 24 through hysteresis where a fresh run would select band 32.
-    world.publish_twice(&mut atlas, &[(earlier_run, 26.0)], &[]);
+    // motion keeps band 24 through hysteresis where a fresh run would select band 16.
+    world.publish_twice(&mut atlas, &[(earlier_run, 11.0)], &[]);
     world.populate(&mut atlas, 20);
-    world.publish_twice(&mut atlas, &[(run, 26.0)], &[]);
+    world.publish_twice(&mut atlas, &[(run, 11.0)], &[]);
     world.populate(&mut atlas, 20);
-    world.publish(&mut atlas, &[(run, 28.5)], &[]);
+    world.publish(&mut atlas, &[(run, 7.5)], &[]);
     assert!(world.draw(&atlas, &run).0);
     let before = *atlas.get(&key(1, 24)).unwrap();
     let deleted_batches = device.borrow().deleted_batches.len();
@@ -1676,7 +1678,7 @@ fn context_loss_keeps_slots_and_bands_for_identical_recovered_coverage() {
     assert_eq!(device.borrow().deleted_batches.len(), deleted_batches + 1);
 
     // Recovery repopulates the demanded entry into its original slot at the same band.
-    world.publish(&mut atlas, &[(run, 28.5)], &[]);
+    world.publish(&mut atlas, &[(run, 7.5)], &[]);
     assert_eq!(world.work.misses, 1);
     assert_eq!(world.populate(&mut atlas, 20), 1);
     assert_eq!(*atlas.get(&key(1, 24)).unwrap(), before);
@@ -1691,19 +1693,30 @@ fn context_loss_keeps_slots_and_bands_for_identical_recovered_coverage() {
 }
 
 #[test]
-fn projected_glyph_quality_accounts_for_perspective_and_rotation() {
-    use super::projected_glyph_height;
+fn the_projected_em_accounts_for_perspective_rotation_and_grazing_angles() {
+    use super::projected_em;
+    let screen = (800, 600);
     let mut m = [0.0; 16];
     m[0] = 1.0;
     m[5] = 1.0;
     m[10] = 1.0;
     m[15] = 4.0;
-    assert_eq!(projected_glyph_height(&m, [0.0; 2], 0.2, (800, 600)), 15.0);
+    // On a screen that is wider than high, this transform widens the em as well.
+    assert_eq!(projected_em(&m, [0.0; 2], [0.2; 2], screen), 20.0);
+    assert_eq!(projected_em(&m, [0.0; 2], [0.1, 0.2], screen), 15.0);
     m[15] = 2.0;
-    assert_eq!(projected_glyph_height(&m, [0.0; 2], 0.2, (800, 600)), 30.0);
-    m[5] = 0.0;
+    assert_eq!(projected_em(&m, [0.0; 2], [0.2; 2], screen), 40.0);
+    // Lying down and seen from the front it is short, but just as wide.
+    m[5] = 0.1;
+    assert_eq!(projected_em(&m, [0.0; 2], [0.2; 2], screen), 40.0);
+    // A quarter turn swaps the sides.
+    m[0] = 0.0;
+    m[1] = 1.0;
     m[4] = 1.0;
-    assert_eq!(projected_glyph_height(&m, [0.0; 2], 0.2, (800, 600)), 40.0);
+    m[5] = 0.0;
+    assert_eq!(projected_em(&m, [0.0; 2], [0.2; 2], screen), 40.0);
+    m[15] = -1.0;
+    assert!(projected_em(&m, [0.0; 2], [0.2; 2], screen).is_nan());
 }
 
 /// Root code bitmask helper for quadratic Bezier root finding.

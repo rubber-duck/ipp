@@ -1,8 +1,8 @@
 #version 300 es
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Instanced atlas glyph quads: one record per glyph, six vertices from gl_VertexID.
-// Atlas entries hold a blank texel around their coverage, so quads need no
-// antialias growth. Each record carries its run's clip rectangle.
+// Atlas entries hold blank texels around their coverage (GLYPH_PADDING), so quads
+// need no antialias growth. Each record carries its run's clip rectangle.
 precision highp float;
 
 uniform mat4 u_mvp;

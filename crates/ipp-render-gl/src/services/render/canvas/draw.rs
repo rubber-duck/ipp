@@ -1383,7 +1383,7 @@ impl<D: RenderDevice> RenderService<D> {
         clip: CanvasClip,
         paint: SurfacePaint,
     ) {
-        use super::super::retained::glyph_atlas::{TextRun, projected_glyph_height};
+        use super::super::retained::glyph_atlas::{TextRun, projected_em};
         let atlas = &mut self.glyph_atlas;
         let work = &mut self.glyph_frame;
         let cache = self
@@ -1437,10 +1437,10 @@ impl<D: RenderDevice> RenderService<D> {
             let Some(coordinate) = scene.canvas.layer_offset(style.layer) else {
                 continue;
             };
-            let height = projected_glyph_height(
+            let em = projected_em(
                 &layering.layer_mvp(&mvp, coordinate),
                 style.position,
-                *font_size * style.scale[1],
+                style.scale.map(|scale| *font_size * scale),
                 (viewport.width, viewport.height),
             );
             let bounds = |glyph_id: u32| {
@@ -1453,7 +1453,7 @@ impl<D: RenderDevice> RenderService<D> {
                 atlas,
                 &run,
                 paint.entry(scene.replaced(index)),
-                height,
+                em,
                 bounds,
                 work,
             );

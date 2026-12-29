@@ -672,7 +672,13 @@ void main() {
         }
         if (paint.options.y == 2.5) {
             uv = paint.paint_origin_scale.xy + local * paint.paint_origin_scale.zw;
-            color = vec4(texture(sampler2D(pixels, pixel_sampler), uv).r);
+            // Two to four texels per pixel, see ATLAS_DENSITY: four samples cover them all.
+            vec2 across = 0.25 * dx * paint.paint_origin_scale.zw;
+            vec2 down = 0.25 * dy * paint.paint_origin_scale.zw;
+            color = vec4(0.25 * (textureLod(sampler2D(pixels, pixel_sampler), uv - across - down, 0.0).r
+                + textureLod(sampler2D(pixels, pixel_sampler), uv + across - down, 0.0).r
+                + textureLod(sampler2D(pixels, pixel_sampler), uv - across + down, 0.0).r
+                + textureLod(sampler2D(pixels, pixel_sampler), uv + across + down, 0.0).r));
         } else {
             color = texture(sampler2D(pixels, pixel_sampler), uv);
         }

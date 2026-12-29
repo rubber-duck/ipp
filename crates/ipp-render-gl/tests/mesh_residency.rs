@@ -895,7 +895,7 @@ fn reused_glyph_population_binds_each_atlas_page_once_and_restores_once() {
     let mut host = support::task_scheduler::host();
     // Each glyph fills more than half a page, so three glyphs need three pages.
     let (mut renderer, state, world_id, _) =
-        text_run_scene(&mut host, glyph_font(3, 10, 130.0), &[0, 1, 2]);
+        text_run_scene(&mut host, glyph_font(3, 10, 65.0), &[0, 1, 2]);
     let mut world = host.world_mut(world_id).unwrap();
     let first = present_world!(render_frame, &mut renderer, host, world, 100, 100).unwrap();
     assert_eq!(

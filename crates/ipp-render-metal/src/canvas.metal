@@ -1042,7 +1042,13 @@ static CanvasFragment canvas_shade(CanvasRaster raster, constant Lighting &scene
         }
         if (paint.options.y == 2.5) {
             uv = paint.paint_origin_scale.xy + local * paint.paint_origin_scale.zw;
-            color = float4(image.sample(pixels, uv).r);
+            // Two to four texels per pixel, see ATLAS_DENSITY: four samples cover them all.
+            float2 across = 0.25 * dx * paint.paint_origin_scale.zw;
+            float2 down = 0.25 * dy * paint.paint_origin_scale.zw;
+            color = float4(0.25 * (image.sample(pixels, uv - across - down, level(0.0)).r
+                + image.sample(pixels, uv + across - down, level(0.0)).r
+                + image.sample(pixels, uv - across + down, level(0.0)).r
+                + image.sample(pixels, uv + across + down, level(0.0)).r));
         } else {
             color = image.sample(pixels, uv);
         }

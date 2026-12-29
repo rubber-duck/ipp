@@ -1430,8 +1430,9 @@ fn a_repaint_without_gui_storage_presents_directly_and_recovers() {
     let failed = frame(&mut renderer, &mut host, world_id, 0.1);
     assert_eq!(work(&failed), [0, 0, 1, 1, 0], "{failed:?}");
     assert_eq!(take_events(&state), "BGEFG");
-    // The failed write is reported once. The direct draw uses analytic fallback.
-    assert_eq!(failed.failed_draw_calls, 1);
+    // The image and the direct draw each fail to write their batch, and each write is
+    // reported once. The direct draw uses analytic fallback.
+    assert_eq!(failed.failed_draw_calls, 2);
     assert_eq!(state.cache_targets_live.get(), 0);
     assert_eq!(
         presentation(&renderer, world_id),
@@ -1777,11 +1778,12 @@ fn mixed_cached_and_direct_surfaces_keep_painter_order() {
     assert_eq!(take_events(&state), format!("FC{TEXT}"));
     assert_eq!(work(&warm), [0, 1, 0, 0, 0]);
 
-    // Swapping depths swaps the slots.
+    // Swapping depths swaps the slots. The direct text is smaller now, so it takes
+    // another band and draws its curves until that band is resident.
     move_surface(&mut host, near, -6.0);
     move_surface(&mut host, far, 0.0);
     frame(&mut renderer, &mut host, world_id, 0.1);
-    assert_eq!(take_events(&state), format!("BGEF{TEXT}C"));
+    assert_eq!(take_events(&state), format!("B{TEXT}EFGC"));
 }
 
 #[test]

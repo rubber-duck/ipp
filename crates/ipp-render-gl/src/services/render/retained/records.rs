@@ -133,7 +133,7 @@ const _: () = assert!(std::mem::size_of::<GuiShapeRecord>() == 208);
 /// One instanced atlas glyph quad (64 bytes).
 ///
 /// The glyph program places the corners at `rect` without antialias growth, since
-/// atlas entries already hold a blank texel around their coverage, and samples the
+/// atlas entries already hold blank texels around their coverage, and samples the
 /// atlas at the matching corners of `uv`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]

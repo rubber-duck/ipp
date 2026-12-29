@@ -15,10 +15,10 @@
 //!
 //! Bounds are in canvas logical units: a shape's covered rectangles, including glow,
 //! intersected with its clip, and a glyph batch's quads intersected with its clip and
-//! grown by one atlas texel. Glyph quads already hold a blank texel around their
-//! coverage, and a run's resolution band keeps a texel near one projected pixel, so
-//! the extra texel covers the half-pixel antialiased fringe a shape or clip edge
-//! paints beyond its bounds whatever the canvas's units. The segment's glyph bounds
+//! grown by the atlas padding. Glyph quads already hold that padding around their
+//! coverage, and a run's resolution band keeps it between a half and one projected
+//! pixel, so the extra texels cover the half-pixel antialiased fringe a shape or clip
+//! edge paints beyond its bounds whatever the canvas's units. The segment's glyph bounds
 //! are kept in a coarse grid over the canvas once there are more than a few, so a
 //! large canvas costs time linear in its items rather than in their square.
 

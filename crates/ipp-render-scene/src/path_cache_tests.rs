@@ -30,10 +30,10 @@ impl PathPages for Pages {
         }
         assert_eq!(pass.draws, [(&2, 0..1)]);
         assert_eq!(pass.instances[0].start, 7);
-        assert_eq!(pass.instances[0].bounds, [-0.0625, -0.0625, 1.0625, 1.0625]);
+        assert_eq!(pass.instances[0].bounds, [-0.125, -0.125, 1.125, 1.125]);
         assert_eq!(
             pass.instances[0].clip,
-            [-255., 255., -237., 237.].map(|v| v / 256.)
+            [-255., 255., -235., 235.].map(|v| v / 256.)
         );
         Ok(())
     }
@@ -246,7 +246,7 @@ fn atlas_admission_needs_two_frames_of_the_same_font_glyph_and_band() {
         assert!(cache.glyph_image(&transfers, key, &glyph, 1).is_none());
     }
     let entry = cache.glyph_image(&transfers, id, &glyph, 1).unwrap().0;
-    assert_eq!(entry.pixel_size, [18, 18]);
+    assert_eq!(entry.pixel_size, [20, 20]);
     assert!(cache.glyph_image(&transfers, id, &glyph, 1).is_some());
     cache.rasterize_glyphs(&transfers).unwrap();
     assert_eq!(transfers.get(), 2);

@@ -183,15 +183,16 @@ export async function exerciseRetainedGui(
     height: 480,
     ...cache,
   };
-  // Atlas pressure needs glyph bands at the 1280 x 960 screen density, so these
-  // steps present directly; a cached image rasterizes at its policy density.
+  // Atlas pressure needs the largest glyph band, which serves text of 24 to 32
+  // pixels; larger text draws its curves. These steps present directly, since a
+  // cached image rasterizes at its policy density.
   const atlas = {
-    rows: 8,
-    columns: 24,
+    rows: 9,
+    columns: 21,
     mode: "unseen",
     cursor: true,
-    width: 1280,
-    height: 960,
+    width: 640,
+    height: 480,
   };
   const samples: {
     label: string;
@@ -1030,7 +1031,10 @@ async function exercisePresentedWorldSwitch(
   // The text-free panel's own batches, measured while World A presents it.
   await call("guiPanel", [{ ...panel, variant: "empty" }]);
   const alone = stats((await settle("world-a-empty")).frame);
-  await call("guiPanel", [{ ...panel, variant: "mixed" }]);
+  // In half the size, the label is small enough for stored glyphs.
+  await call("guiPanel", [
+    { ...panel, variant: "mixed", width: 320, height: 240 },
+  ]);
   const first = stats((await settle("world-a-mixed")).frame);
   assert.ok(
     // Text joins the panel's per-Surface storage, which may already hold room for it.
@@ -1252,10 +1256,8 @@ export async function exerciseGlyphReuse(
   const extra = {
     ...terminal,
     mode: "unseen",
-    rows: 8,
-    columns: 24,
-    width: 1280,
-    height: 960,
+    rows: 9,
+    columns: 21,
   };
   await call("workload", [extra]);
   let added = 0;

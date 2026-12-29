@@ -127,6 +127,8 @@ export class ReactWorldCommits {
   private controlRefreshQueued = false;
   private localFailureGeneration = 0;
   private closing = false;
+  /** The serial of the newest description that asset work has applied. */
+  private assetSerial = 0;
   /** The serial of the last captured description. */
   private capturedSerial: number | undefined;
   /**
@@ -189,12 +191,15 @@ export class ReactWorldCommits {
         void this.enqueue(async () => {
           this.assetCommitQueued = false;
           // A changed asset changes the fields that refer to it.
+          const { desired } = this;
           if (
-            !this.closing &&
-            generation === this.localFailureGeneration &&
-            this.desired
+            this.closing ||
+            generation !== this.localFailureGeneration ||
+            !desired
           )
-            await this.apply(this.desired, true);
+            return;
+          await this.apply(desired, true);
+          this.assetSerial = desired.serial ?? 0;
         }).catch(() => {});
       },
       (error) => this.report(error),
@@ -291,6 +296,10 @@ export class ReactWorldCommits {
     const pending = { description, result: Promise.resolve() };
     const result = this.enqueue(() => {
       if (this.pendingRender === pending) this.pendingRender = undefined;
+      // Asset work queued earlier takes the newest description. Applying an
+      // older one after it would delete what the newer one declared.
+      const { serial = this.assetSerial } = pending.description;
+      if (serial < this.assetSerial) return Promise.resolve();
       return this.apply(pending.description);
     });
     pending.result = result;

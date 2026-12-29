@@ -25,6 +25,7 @@ import "./commit-scope.test.js";
 import "./field-watches.test.js";
 import {
   createElement,
+  createRef,
   Fragment,
   StrictMode,
   useEffect,
@@ -61,7 +62,7 @@ import {
   SurfaceCache,
   UnlitTexture,
 } from "../src/index.js";
-import type { ReactWorldClient } from "../src/index.js";
+import type { AnimationHandle, ReactWorldClient } from "../src/index.js";
 import {
   animationMutation,
   animationSignature,
@@ -1086,6 +1087,102 @@ test("local failure fences an already queued named asset reapply", async () => {
   client.acknowledge();
   await corrected;
   assert.equal(client.calls.length, callsBeforeFailure + 1);
+  await settle(client, root.unmount());
+});
+
+test("an older queued render does not undo the newer one that asset work applied", async () => {
+  const client = new DeliveryBoundary() as DeliveryBoundary &
+    AnimationWorldClient &
+    Required<
+      Pick<
+        ReactWorldClient,
+        "registerAsset" | "releaseAsset" | "onResourceChange"
+      >
+    >;
+  let registered: ClientAssetSource | undefined;
+  let notify: ((resource: AssetResourceSnapshot) => void) | undefined;
+  client.registerAsset = async (resource) => {
+    registered = resource;
+  };
+  client.releaseAsset = async () => {};
+  client.onResourceChange = (listener) => {
+    notify = listener;
+    return () => {};
+  };
+  const controllers: string[] = [];
+  client.createAnimationController = async () => {
+    controllers.push("create");
+    return 501n;
+  };
+  client.updateAnimationController = async () => {};
+  client.deleteAnimationController = async () => {
+    controllers.push("delete");
+  };
+  client.controlAnimationController = async (_id, { action }) => {
+    controllers.push(action);
+  };
+  client.onPlaybackEvent = () => () => {};
+  const root = createRoot(client);
+  const animation = createRef<AnimationHandle>();
+  const scene = (value: number, animated = false) =>
+    createElement(
+      Fragment,
+      null,
+      world(value),
+      createElement(Asset<Uint8Array<ArrayBuffer>>, {
+        id: "queued-asset",
+        kind: 1,
+        data: new Uint8Array([1]),
+        encode: (data) => data,
+      }),
+      animated &&
+        createElement(Animation, {
+          ref: animation,
+          source: "memory:clip",
+          target: 200n,
+          bindings: [{ track: 0, property: { component: 17, offsets: [12] } }],
+        }),
+    );
+  await settle(client, root.render(scene(1)));
+  assert.ok(registered);
+  assert.ok(notify);
+  const settledCalls = client.calls.length;
+
+  // Asset work waits behind a commit in flight, and a sealed render behind it.
+  const inFlight = root.render(scene(2));
+  await turn();
+  notify({
+    id: 1n,
+    kind: registered.kind,
+    source: registered.source,
+    variant: registered.variant ?? 0,
+    status: "loaded",
+    representation: {
+      decoded: true,
+      graphicsReady: null,
+      sourceBytes: 1n,
+      residentBytes: 1n,
+      graphicsBytes: null,
+    },
+  });
+  const older = root.render(scene(3));
+  const sealed = root.flush();
+  // React schedules the flush, and its commit seals the slot in the next turn.
+  await turn();
+  await turn();
+  const newer = root.render(scene(4, true));
+  assert.notEqual(newer, older, "the older render keeps a slot of its own");
+  await settle(client, inFlight);
+  await settle(client, older);
+  await settle(client, sealed);
+  await animation.current!.play();
+  await settle(client, newer);
+
+  assert.deepEqual(client.calls.slice(settledCalls), [
+    [scalarWrite(2)],
+    [scalarWrite(4)],
+  ]);
+  assert.deepEqual(controllers, ["create", "play"]);
   await settle(client, root.unmount());
 });
 

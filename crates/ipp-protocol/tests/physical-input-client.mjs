@@ -96,17 +96,18 @@ for (const directory of ["target/gles-host", "target/browser-build/render"]) {
       selection: view.selection,
     });
     const blocker = { world, entity: 16n, incarnation: 17n };
-    const open = async () => {
+    const open = async (presentedPointerEdges = false) => {
       exchange = {
         request: variant("GUI_PHYSICAL_REQUEST_OPEN", {
           view: encodedView,
+          presented_pointer_edges: presentedPointerEdges,
           blockers: [
             layout("gui-picking-blocker", { ...blocker, world: encodedWorld }),
           ],
         }),
         reply: variant("GUI_PHYSICAL_RESPONSE_OPENED", { context: 1n }),
       };
-      return input.open(view, { blockers: [blocker] });
+      return input.open(view, { blockers: [blocker], presentedPointerEdges });
     };
     let context = await open();
     const routed = (disposition = "ROUTED", fields = {}) =>
@@ -435,7 +436,7 @@ for (const directory of ["target/gles-host", "target/browser-build/render"]) {
       reply: variant("GUI_PHYSICAL_RESPONSE_CLOSED"),
     };
     await context.close();
-    context = await open();
+    context = await open(true);
     input.notification(
       new HostWireReader(
         response(variant("GUI_PHYSICAL_RESPONSE_REVOKED", { context: 1n })),

@@ -342,6 +342,7 @@ export class PortRenderDiagnostics implements PresentationPort {
   private nextId = 1;
   private stopped: Error | undefined;
   private configured: boolean | undefined;
+  private webgpu = false;
   private readonly pending = new Map<
     number,
     {
@@ -361,6 +362,10 @@ export class PortRenderDiagnostics implements PresentationPort {
 
   post(message: PresentationTestingMessage): void {
     if (this.stopped) throw this.stopped;
+    if (this.webgpu && message.type !== "surface-cache-budget")
+      throw new Error(
+        `WebGPU does not support the ${message.type} testing control`,
+      );
     this.send(message);
   }
 
@@ -392,6 +397,7 @@ export class PortRenderDiagnostics implements PresentationPort {
       if (typeof data.instrumentation !== "boolean")
         throw new Error("Invalid presentation configuration");
       this.configured = data.instrumentation;
+      this.webgpu = data.webgpu === true;
       return true;
     }
     if (data.type !== "render-statistics") return false;

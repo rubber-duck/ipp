@@ -1,4 +1,5 @@
 /** Static world components; contract resolution belongs to the receiving root. */
+import type { Signal } from "./signals.js";
 import { createElement } from "react";
 import type { DynamicPropertyInput } from "@ipp/client";
 import type { AssetReference, AssetFieldWrite } from "./assets/declarations.js";
@@ -306,6 +307,31 @@ export type ComponentFields<Name extends ComponentName> = {
     | undefined;
 };
 
+/** Only direct scalar fields can bypass React. Keep derived props and references literal. */
+export const reactiveComponents = [
+  "Scalar",
+  "Transform",
+  "Camera",
+  "UnlitMaterial",
+  "PbrMaterial",
+  "Light",
+  "CanvasText",
+  "CanvasStyle",
+  "CanvasBox",
+  "GuiMeter",
+] as const satisfies readonly ComponentName[];
+
+type ReactiveValue<V> =
+  | V
+  | (NonNullable<V> extends string | number | boolean
+      ? Signal<NonNullable<V>>
+      : never);
+export type ReactiveFields<Name extends (typeof reactiveComponents)[number]> = {
+  [K in keyof ComponentFields<Name>]?: K extends "source"
+    ? ComponentFields<Name>[K]
+    : ReactiveValue<ComponentFields<Name>[K]>;
+};
+
 export type EntityProps = {
   children?: ReactNode;
 } & import("./gui/callbacks.js").GuiActionListeners &
@@ -392,10 +418,10 @@ export interface EntityLinkProps {
 export type ParentJointProps = ComponentProps & ComponentFields<"ParentJoint">;
 export type LookAtProps = ComponentProps & ComponentFields<"LookAt">;
 
-export type ScalarProps = ComponentProps & ComponentFields<"Scalar">;
+export type ScalarProps = ComponentProps & ReactiveFields<"Scalar">;
 
 export type TransformProps = ComponentProps &
-  ComponentFields<"Transform"> & {
+  ReactiveFields<"Transform"> & {
     position?: readonly [number, number, number];
     rotation?: readonly [number, number, number];
     quaternion?: readonly [number, number, number, number];
@@ -407,7 +433,7 @@ export type TransformProps = ComponentProps &
   };
 
 export type UnlitMaterialProps = ComponentProps &
-  ComponentFields<"UnlitMaterial">;
+  ReactiveFields<"UnlitMaterial">;
 export type MeshInstanceProps = ComponentProps &
   ComponentFields<"MeshInstance">;
 export type SkeletonProps = ComponentProps & ComponentFields<"Skeleton">;
@@ -415,7 +441,7 @@ export type SkinBindingProps = ComponentProps & ComponentFields<"Skin">;
 export type MeshPoseProps = ComponentProps & ComponentFields<"MeshPose">;
 export type UnlitTextureProps = ComponentProps &
   ComponentFields<"UnlitTexture">;
-export type CameraProps = ComponentProps & ComponentFields<"Camera">;
+export type CameraProps = ComponentProps & ReactiveFields<"Camera">;
 export type BoundingGeometryProps = ComponentProps &
   Omit<
     ComponentFields<"BoundingGeometry">,
@@ -575,8 +601,8 @@ function geometryElement(
   });
 }
 
-export type PbrMaterialProps = ComponentProps & ComponentFields<"PbrMaterial">;
-export type LightProps = ComponentProps & ComponentFields<"Light">;
+export type PbrMaterialProps = ComponentProps & ReactiveFields<"PbrMaterial">;
+export type LightProps = ComponentProps & ReactiveFields<"Light">;
 
 export function PbrMaterial(props: PbrMaterialProps) {
   return createElement(componentContract.PbrMaterial.host, props);

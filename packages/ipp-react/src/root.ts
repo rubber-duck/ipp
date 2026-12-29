@@ -51,6 +51,8 @@ export interface ReactWorldRoot {
   render(element: ReactNode): Promise<void>;
   /** Explicitly remove declarations before the non-destructive unmount. */
   clear(): Promise<void>;
+  /** Publish pending field changes and await their World acknowledgement without rendering React. */
+  flushBindings(): Promise<void>;
   flush(): Promise<void>;
   unmount(): Promise<void>;
 }
@@ -218,6 +220,14 @@ export function createRoot(
       }),
     render,
     clear: () => render(null),
+    flushBindings() {
+      if (closing) return closing;
+      if (client.closure) return Promise.reject(client.closure.reason);
+      state.publish();
+      if (!attachments) return commits.settled();
+      attachments.publish();
+      return attachments.settled();
+    },
     flush,
     unmount() {
       if (closing) return cleanupFailed ? cleanup(true) : closing;

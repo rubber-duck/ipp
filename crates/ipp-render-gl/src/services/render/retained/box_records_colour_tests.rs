@@ -10,7 +10,7 @@
 use super::{
     GUI_FILL_HUE, GUI_FILL_PAINT, GUI_FILL_SATURATION_VALUE, GUI_PAINT_ARC, GUI_PAINT_BLOCK_STRIDE,
     GUI_PAINT_CHECKER, GUI_PAINT_STROKE, GuiShapeRecord, generate_box_records, hash_box_inputs,
-    hash_painted_box_inputs, painted_box_records,
+    hash_painted_box_inputs, write_painted_box,
 };
 use crate::services::render::canvas::paint::GuiPaintLanes;
 use ipp_core::systems::canvas::{
@@ -944,7 +944,9 @@ fn painted(
     shape: CanvasBoxShape,
     lanes: Option<GuiPaintLanes>,
 ) -> Vec<GuiShapeRecord> {
-    painted_box_records(
+    let mut records = Vec::new();
+    write_painted_box(
+        &mut records,
         style,
         &size,
         &[0.0; 2],
@@ -955,7 +957,8 @@ fn painted(
         &shape,
         CLIP,
         lanes,
-    )
+    );
+    records
 }
 
 fn paint_fill() -> CanvasShapeFill {
@@ -1068,7 +1071,9 @@ fn expanded_paint_retains_original_part_coordinates_and_per_part_data() {
     };
     *data = [0.25, 0.5, 0.0, 1.0];
     *bounds = Some([2.0, 3.0, 40.0, 10.0]);
-    let record = painted_box_records(
+    let mut records = Vec::new();
+    write_painted_box(
+        &mut records,
         &style([10.0, 20.0], [-2.0, 2.0]),
         &[44.0, 16.0],
         &[0.0; 2],
@@ -1082,7 +1087,8 @@ fn expanded_paint_retains_original_part_coordinates_and_per_part_data() {
             slot: 1,
             block: 2,
         }),
-    )[0];
+    );
+    let record = records[0];
     assert_eq!(record.paint_data, [0.25, 0.5, 0.0, 1.0]);
     let (_, _, position, size, ..) = shader_paint_inputs(&record, [10.0, 20.0], 0.0);
     assert_eq!(position, [-2.0, -3.0]);

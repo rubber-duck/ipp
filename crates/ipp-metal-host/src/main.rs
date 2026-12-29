@@ -10,8 +10,10 @@ mod cef;
 mod host_services;
 #[cfg(all(target_os = "macos", feature = "instrumentation"))]
 mod presentation_testing;
-#[cfg(all(target_os = "macos", feature = "instrumentation"))]
-mod profiling;
+#[cfg(target_os = "macos")]
+mod webkit;
+#[cfg(target_os = "macos")]
+mod webkit_input;
 
 #[cfg(target_os = "macos")]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,6 +29,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut uncapped = false;
     let mut cef = None;
     let mut pages = Vec::new();
+    let mut webkit_root = None;
+    let mut webkit_input = false;
+    let mut webkit_https = false;
+    let mut webkit_fps = None;
+    let mut webkit_pages = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -40,6 +47,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--http-prefix" => {
                 http_prefixes.push(args.next().ok_or("--http-prefix requires a prefix")?)
+            }
+            "--webkit" => {
+                if webkit_root.is_some() {
+                    return Err("--webkit accepts one page directory".into());
+                }
+                webkit_root = Some(PathBuf::from(
+                    args.next().ok_or("--webkit requires a page directory")?,
+                ));
+            }
+            "--webkit-input" => webkit_input = true,
+            "--webkit-https" => webkit_https = true,
+            "--webkit-fps" => {
+                let fps = args
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|fps| (1..=60).contains(fps))
+                    .ok_or("--webkit-fps requires an integer from 1 to 60")?;
+                if webkit_fps.replace(fps).is_some() {
+                    return Err("--webkit-fps accepts one rate".into());
+                }
+            }
+            "--webkit-page" => {
+                let name = args
+                    .next()
+                    .ok_or("--webkit-page requires a source and local HTML page")?;
+                let path = args
+                    .next()
+                    .ok_or("--webkit-page requires a source and local HTML page")?;
+                webkit_pages.push((name, PathBuf::from(path)));
             }
             "--cef" => {
                 let engine = args
@@ -80,6 +116,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("the offscreen Metal Host requires a loopback address".into());
     }
 
+    if webkit_https && !webkit_input {
+        return Err("--webkit-https requires --webkit-input".into());
+    }
+
+    if let Some(root) = webkit_root {
+        if cef.is_some() || !pages.is_empty() {
+            return Err("choose one browser provider, --webkit or --cef".into());
+        }
+        if webkit_pages.is_empty() && !webkit_input {
+            return Err("--webkit requires --webkit-page or --webkit-input".into());
+        }
+        webkit::configure(webkit::Setup {
+            root,
+            pages: webkit_pages,
+            input: webkit_input,
+            https: webkit_https,
+            parent: std::ptr::null_mut(),
+            capture_interval: std::time::Duration::from_secs(1) / webkit_fps.unwrap_or(30),
+        });
+    } else if webkit_input {
+        return Err("--webkit-input requires --webkit".into());
+    } else if webkit_fps.is_some() {
+        return Err("--webkit-fps requires --webkit".into());
+    } else if !webkit_pages.is_empty() {
+        return Err("--webkit-page requires --webkit".into());
+    }
+
     if let Some(mut setup) = cef {
         setup.pages = pages;
         host_services::set_cef(setup)?;
@@ -88,15 +151,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     host_services::set_read_sources(read_sources)?;
     ipp_server::diagnostics::install(ipp_server::diagnostics::level_from_env()?, 0);
-    ipp_server::websocket::serve_with::<host_services::MetalHostServices>(
+    ipp_server::websocket::serve_with_services::<host_services::MetalHostServices>(
         TcpListener::bind(bind)?,
         ipp_server::websocket::ServeOptions {
             http_prefixes,
             uncapped,
             ..Default::default()
         },
-        |address| {
-            println!("{{\"event\":\"ready\",\"url\":\"ws://{address}\"}}");
+        |address, services| {
+            let presentation = services.listen(address.ip())?;
+            println!(
+                "{{\"event\":\"ready\",\"url\":\"ws://{address}\",\"presentation\":\"ws://{presentation}\"}}"
+            );
             io::stdout().flush()
         },
     )?;

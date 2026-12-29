@@ -78,8 +78,15 @@ impl MetalRenderService {
             .output(publication, output)
             .and_then(|chunk| chunk.data::<CameraPublication>())
             .ok_or(MetalRenderError::InvalidCamera)?;
+        #[cfg(feature = "instrumentation")]
+        let stage = ipp_core::profiling::CpuTraceScope::new("MetalRenderService.lighting");
         let lights = LightCatalog::prepare(host, &mut self.traversal, output, publication, camera)?;
+        #[cfg(feature = "instrumentation")]
+        drop(stage);
+
         let lighting = lights.root();
+        #[cfg(feature = "instrumentation")]
+        let stage = ipp_core::profiling::CpuTraceScope::new("MetalRenderService.scene");
         let camera_pose = camera
             .pose
             .render_matrix()
@@ -87,9 +94,23 @@ impl MetalRenderService {
         let camera = camera
             .prepare_for_extent(extent)
             .map_err(|_| MetalRenderError::InvalidCamera)?;
-        let mut surfaces = self.surfaces(host, source)?;
+        let frustum = frustum_planes(camera.view_projection);
+        let mut surfaces = self.surfaces(host, source, &frustum, Some(draw))?;
+        #[cfg(feature = "instrumentation")]
+        drop(stage);
+
         let viewport = target.map_or(draw.viewport, Target::size);
-        for surface in &surfaces {
+        self.plan_surface_budget(
+            host,
+            &mut surfaces,
+            ipp_render_scene::surface_budget::SurfaceBudgetView {
+                projection: camera.view_projection,
+                camera: camera_pose,
+                viewport,
+            },
+            draw,
+        );
+        for surface in &mut surfaces {
             let selected =
                 if lights.over_capacity() && surface.child.output.kind() == OutputKind::Canvas {
                     Some(surface_lights(
@@ -107,7 +128,6 @@ impl MetalRenderService {
                 SurfaceView {
                     projection: camera.view_projection,
                     camera: camera_pose,
-                    viewport,
                     lighting: selected.as_ref().unwrap_or(&lighting),
                 },
                 draw,
@@ -207,6 +227,9 @@ impl MetalRenderService {
             .reset(host, publication, Some(output))
             .map_err(|_| MetalRenderError::InvalidCamera)?;
 
+        #[cfg(feature = "instrumentation")]
+        draw.frame
+            .gpu_scope(crate::MetalGpuScope::Camera, output.world(), None);
         if !draw.frame.render_pass(
             target,
             BACKGROUND,
@@ -225,7 +248,7 @@ impl MetalRenderService {
         let mut blended_meshes = Vec::new();
         let mut transparency = Transparency::new(camera.view_projection);
         let mut blended_plots = Vec::new();
-        let frustum = frustum_planes(camera.view_projection);
+
         let mut plots = Vec::new();
         let mut debug = Vec::new();
         self.instances.clear();

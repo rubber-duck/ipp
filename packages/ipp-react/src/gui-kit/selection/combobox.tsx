@@ -71,7 +71,7 @@ export function Combobox({
     updateQuery("");
   };
   return (
-    <Column {...layout} id={id}>
+    <Column gap="label" {...layout} id={id}>
       <Autocomplete
         id={`${id}/field`}
         label={label}

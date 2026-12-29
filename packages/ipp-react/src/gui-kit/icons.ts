@@ -39,6 +39,10 @@ export const GUI_KIT_ICONS = {
   previous: "\u{f0141}",
   /** nf-md-chevron_right: towards the end. */
   next: "\u{f0142}",
+  /** nf-md-star, nf-md-star_half_full and nf-md-star_outline. */
+  star: "\u{f04ce}",
+  starHalf: "\u{f04d0}",
+  starOutline: "\u{f04d2}",
   /** nf-md-magnify: a search field. */
   search: "\u{f0349}",
 } as const;

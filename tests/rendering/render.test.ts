@@ -7,11 +7,12 @@ import { invoke } from "../harness/page-calls.js";
 import { writeDataUrl, recordCapture } from "../harness/evidence.js";
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
-import test from "node:test";
+import test, { after, suite, type TestContext } from "node:test";
 import type { Page } from "playwright";
 import {
   assertLoopbackClosed,
   type BrowserBuildConfiguration,
+  SuiteBrowser,
   runBrowserEnvironment,
 } from "../harness/browser.js";
 import {
@@ -26,7 +27,25 @@ const render = browserBuild("render");
 // Only the recovery scenario simulates context loss, a testing control.
 const instrumented = browserBuild("render-instrumentation");
 
-for (const variant of ["development", "production"] as const) {
+const suiteBrowser = new SuiteBrowser();
+
+suite("WebGL rendering", { concurrency: 2 }, () => {
+  after(() => suiteBrowser.close());
+  registerScene("development");
+  registerScene("production");
+  test(
+    "render worker diagnostics honor levels, partial batch effects, and idle silence",
+    { timeout: 120_000 },
+    renderDiagnostics,
+  );
+  test(
+    "HTTP resources remain declarative across pending, failure, cancellation, and replacement",
+    { timeout: 60_000 },
+    httpResources,
+  );
+});
+
+function registerScene(variant: "development" | "production") {
   test(`${variant}: React scene preserves ownership cleanup and WebGL recovery`, {
     timeout: 60_000,
   }, async (context) => {
@@ -35,6 +54,7 @@ for (const variant of ["development", "production"] as const) {
       {
         workspace,
         build: instrumented,
+        suiteBrowser,
         operationTimeoutMs: 12_000,
         closeTimeoutMs: 5_000,
         evidenceParent: resolve(
@@ -549,15 +569,14 @@ for (const variant of ["development", "production"] as const) {
   });
 }
 
-test("render worker diagnostics honor levels, partial batch effects, and idle silence", {
-  timeout: 120_000,
-}, async (context) => {
+async function renderDiagnostics(context: TestContext) {
   for (const logLevel of ["debug", "info", "off"] as const) {
     const result = await runBrowserEnvironment(
       `${logLevel} render diagnostics`,
       {
         workspace,
         build: render,
+        suiteBrowser,
         operationTimeoutMs: 12_000,
         closeTimeoutMs: 5_000,
         evidenceParent: resolve(
@@ -722,7 +741,7 @@ test("render worker diagnostics honor levels, partial batch effects, and idle si
     );
     await assertLoopbackClosed(result.origin);
   }
-});
+}
 
 const DEBUG_DIAGNOSTIC_EVENTS = [
   "command.sent",
@@ -823,9 +842,7 @@ function assertCorrelationDetails(lines: readonly DiagnosticLine[]): void {
   }
 }
 
-test("HTTP resources remain declarative across pending, failure, cancellation, and replacement", {
-  timeout: 60_000,
-}, async (context) => {
+async function httpResources(context: TestContext) {
   const delayedGate = responseGate();
   const staleGate = responseGate();
   const sessionGate = responseGate();
@@ -839,6 +856,7 @@ test("HTTP resources remain declarative across pending, failure, cancellation, a
     {
       workspace,
       build: render,
+      suiteBrowser,
       operationTimeoutMs: 12_000,
       closeTimeoutMs: 5_000,
       evidenceParent: resolve(
@@ -1118,7 +1136,7 @@ test("HTTP resources remain declarative across pending, failure, cancellation, a
   );
   assert.equal(result.value.requests, 1);
   await assertLoopbackClosed(result.origin);
-});
+}
 
 function browserBuild(
   name: "render" | "render-instrumentation",

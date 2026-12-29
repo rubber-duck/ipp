@@ -38,10 +38,17 @@ import { useEntityId } from "../../scope/identity.js";
  * after the last column, and need a bounded height from `layout` or their
  * container. Without rows the body shows the empty state.
  */
-import { useCallback, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { PresentationGate, Children, Entity } from "../../components.js";
 import { Button, TextInput } from "../../gui/controls.js";
-import { Style, Behavior, Font, Layout } from "../../gui/components.js";
+import { Style, Behavior, Font, Layout, Text } from "../../gui/components.js";
 import { ScrollView, VirtualList } from "../../gui/scroll.js";
 import { Skin } from "../../gui/theme.js";
 import type { GuiContextMenuEvent } from "../../gui/callbacks.js";
@@ -51,7 +58,7 @@ import { usePanelSurface } from "./panel.js";
 import { useGuiKit, type GuiKitScope } from "../kit.js";
 
 import { Separator } from "../separator.js";
-import { Icon, TextLine } from "../text.js";
+import { Icon, TextLine, TextLineFrame } from "../text.js";
 
 export interface DataGridColumn {
   readonly key: string;
@@ -163,7 +170,7 @@ export function DataGrid(inputProps: DataGridProps) {
   const virtual = "rowCount" in props;
   const count = virtual ? props.rowCount : props.rows.length;
   const scrolling = count > 0 && (virtual || !!props.scroll);
-  const g = geometry(kit, scrolling);
+  const g = useMemo(() => geometry(kit, scrolling), [kit, scrolling]);
   // A body that holds its rows is as tall as they are, or as the empty state
   // in its inset, unless the grid flexes; a scrolling body takes the height
   // it is given.
@@ -173,7 +180,7 @@ export function DataGrid(inputProps: DataGridProps) {
       ? count * g.row
       : kit.unit(t.controlHeight + 2 * t.inset);
   const footerHeight = footer === undefined ? 0 : kit.unit(t.denseRow);
-  const rowProps = { grid: props, kit, g };
+
   return (
     <Entity id={id}>
       <PresentationGate open />
@@ -207,15 +214,12 @@ export function DataGrid(inputProps: DataGridProps) {
               <Children>
                 <Cells
                   id={`${id}/header`}
-                  row={{
-                    key: "",
-                    cells: Object.fromEntries(
-                      columns.map((column) => [column.key, column.title]),
-                    ),
-                  }}
+                  columns={columns}
                   header
+                  sort={props.sort}
                   trailing={g.bar}
-                  {...rowProps}
+                  kit={kit}
+                  g={g}
                 />
               </Children>
             </Entity>
@@ -223,7 +227,10 @@ export function DataGrid(inputProps: DataGridProps) {
               id={`${id}/body`}
               count={count}
               emptyText={emptyText}
-              {...rowProps}
+              grid={props}
+              gridId={id}
+              kit={kit}
+              g={g}
             />
             {g.line > 0 && (
               <Separator
@@ -256,7 +263,6 @@ export function DataGrid(inputProps: DataGridProps) {
 type Geometry = ReturnType<typeof geometry>;
 
 interface RowContext {
-  readonly grid: DataGridProps;
   readonly kit: GuiKitScope;
   readonly g: Geometry;
 }
@@ -266,7 +272,7 @@ interface RowContext {
  * whose every column ends in a quiet line centred on its boundary, except
  * the last unless a scroll bar's column follows.
  */
-function ColumnLines({
+const ColumnLines = memo(function ColumnLines({
   id: providedId,
   columns,
   g,
@@ -305,13 +311,14 @@ function ColumnLines({
       </Children>
     </Entity>
   );
-}
+});
 
 /** The body: every row, scrolled rows, a virtual list or the empty state. */
 function Body({
   id: providedId,
   count,
   emptyText,
+  gridId,
   grid,
   kit,
   g,
@@ -319,6 +326,8 @@ function Body({
   readonly id: string;
   readonly count: number;
   readonly emptyText: string;
+  readonly gridId: string;
+  readonly grid: DataGridProps;
 }) {
   const id = useEntityId(providedId);
   // The body keeps its entity as rows come and go, and a declaration writes
@@ -353,7 +362,33 @@ function Body({
     bar_inset: kit.unit(kit.tokens.bar),
     bar_end_inset: 0,
   };
-  const rowContext = { grid, kit, g };
+  // Pass only the state affecting this row. Keeping an old grid prop on a
+  // memoized row would retain the entire previous table and its callbacks.
+  const renderRow = (row: DataGridRow) => {
+    const editing =
+      grid.editingCell?.row === row.key ? grid.editingCell.column : undefined;
+    return (
+      <GridRow
+        key={row.key}
+        id={`${gridId}/row/${row.key}`}
+        row={row}
+        columns={grid.columns}
+        selected={grid.selected === row.key}
+        focused={
+          grid.focusedCell?.row === row.key
+            ? grid.focusedCell.column
+            : undefined
+        }
+        editing={editing}
+        onCellEdit={editing === undefined ? undefined : grid.onCellEdit}
+        focusable={grid.focusableRows ?? true}
+        onPress={grid.onRowPress}
+        onContextMenu={grid.onRowContextMenu}
+        kit={kit}
+        g={g}
+      />
+    );
+  };
   if ("rowCount" in grid)
     return (
       <Entity id={id}>
@@ -369,28 +404,14 @@ function Body({
             return (
               <>
                 <Layout kind={LAYOUT_STACK} padding_right={g.bar} />
-                <Children>
-                  <Entity id={`${grid.id}/row/${row.key}`}>
-                    <PresentationGate open />
-                    <GridRow
-                      id={`${grid.id}/row/${row.key}`}
-                      row={row}
-                      {...rowContext}
-                    />
-                  </Entity>
-                </Children>
+                <Children>{renderRow(row)}</Children>
               </>
             );
           }}
         />
       </Entity>
     );
-  const rows = grid.rows.map((row) => (
-    <Entity key={row.key} id={`${grid.id}/row/${row.key}`}>
-      <PresentationGate open />
-      <GridRow id={`${grid.id}/row/${row.key}`} row={row} {...rowContext} />
-    </Entity>
-  ));
+  const rows = grid.rows.map(renderRow);
   if (!grid.scroll)
     return (
       <Entity id={id}>
@@ -419,44 +440,81 @@ function Body({
   );
 }
 
-/**
- * The components of one data row's entity: a docked Button holding its cells
- * and the quiet line along its bottom.
- */
-function GridRow({
-  id: providedId,
-  row,
-  grid,
-  kit,
-  g,
-}: RowContext & { readonly id: string; readonly row: DataGridRow }) {
-  const id = useEntityId(providedId);
-  const { selected, onRowPress, onRowContextMenu, focusableRows = true } = grid;
+interface GridRowProps extends RowContext {
+  readonly id: string;
+  readonly row: DataGridRow;
+  readonly columns: readonly DataGridColumn[];
+  readonly selected: boolean;
+  readonly focused: string | undefined;
+  readonly editing: string | undefined;
+  readonly onCellEdit: DataGridProps["onCellEdit"];
+  readonly focusable: boolean;
+  readonly onPress: DataGridProps["onRowPress"];
+  readonly onContextMenu: DataGridProps["onRowContextMenu"];
+}
+
+/** Callers may reconstruct rows from fresh status snapshots on every render. */
+function sameRow(a: GridRowProps, b: GridRowProps) {
   return (
-    <>
+    a.id === b.id &&
+    a.kit === b.kit &&
+    a.g === b.g &&
+    a.columns === b.columns &&
+    a.selected === b.selected &&
+    a.focused === b.focused &&
+    a.editing === b.editing &&
+    a.onCellEdit === b.onCellEdit &&
+    a.focusable === b.focusable &&
+    a.onPress === b.onPress &&
+    a.onContextMenu === b.onContextMenu &&
+    (a.row === b.row ||
+      (a.row.key === b.row.key &&
+        a.columns.every(({ key }) => a.row.cells[key] === b.row.cells[key])))
+  );
+}
+
+// Values change much more often than the grid structure. Only the text and
+// editor leaves read this row's current values, in the same React commit.
+const RowValues = createContext<DataGridRow["cells"]>({});
+
+const GridRow = memo(function GridRow({ row, ...props }: GridRowProps) {
+  return (
+    <RowValues value={row.cells}>
+      <RowContent {...props} rowKey={row.key} />
+    </RowValues>
+  );
+}, sameRow);
+
+const RowContent = memo(function RowContent({
+  focusable,
+  onPress,
+  onContextMenu,
+  ...cells
+}: Omit<GridRowProps, "row"> & { readonly rowKey: string }) {
+  const { id, kit, g, rowKey, selected } = cells;
+  return (
+    <Entity id={id}>
+      <PresentationGate open />
       <Layout kind={LAYOUT_STACK} height={g.row} />
-      <VariantSkin
-        theme={kit.theme("gridRow")}
-        selected={row.key === selected}
-      />
-      {!focusableRows && <Behavior focusable={false} />}
+      <VariantSkin theme={kit.theme("gridRow")} selected={selected} />
+      {!focusable && <Behavior focusable={false} />}
       <Button
         label=""
-        selected={row.key === selected}
-        {...(onRowPress ? { onPress: () => onRowPress(row.key) } : {})}
-        {...(onRowContextMenu
+        selected={selected}
+        {...(onPress ? { onPress: () => onPress(rowKey) } : {})}
+        {...(onContextMenu
           ? {
               onContextMenu: (event: GuiContextMenuEvent) =>
-                onRowContextMenu(row.key, event),
+                onContextMenu(rowKey, event),
             }
           : {})}
       />
       <Children>
-        <Cells id={id} row={row} trailing={0} grid={grid} kit={kit} g={g} />
+        <Cells {...cells} trailing={0} />
       </Children>
-    </>
+    </Entity>
   );
-}
+});
 
 /**
  * A row's cells and its bottom line. Cells are as wide as their columns, the
@@ -466,25 +524,32 @@ function GridRow({
  * header cell adds the sort marker, a focused cell its focus edge, and an
  * editing cell holds the editor instead of its text.
  */
-function Cells({
-  id: providedId,
-  row,
+const Cells = memo(function Cells({
+  id,
+  rowKey = "",
   header = false,
   trailing,
-  grid,
+  columns,
+  selected = false,
+  focused,
+  editing,
+  sort,
+  onCellEdit,
   kit,
   g,
 }: RowContext & {
   readonly id: string;
-  readonly row: DataGridRow;
+  readonly rowKey?: string;
+  readonly columns: readonly DataGridColumn[];
   readonly header?: boolean;
+  readonly selected?: boolean;
+  readonly focused?: string | undefined;
+  readonly editing?: string | undefined;
+  readonly sort?: DataGridSort | undefined;
+  readonly onCellEdit?: DataGridProps["onCellEdit"];
   /** Space after the last column: the scroll bar's column, where the row spans it. */
   readonly trailing: number;
 }) {
-  const id = useEntityId(providedId);
-  const { columns, sort, focusedCell, editingCell } = grid;
-  const at = (cell: DataGridCell | undefined, column: DataGridColumn) =>
-    !header && cell?.row === row.key && cell.column === column.key;
   return (
     <>
       <Entity id={`${id}/cells`}>
@@ -496,83 +561,24 @@ function Cells({
           padding_bottom={g.line}
         />
         <Children>
-          {columns.map((column) => {
-            const cell = `${id}/${column.key}`;
-            const text = row.cells[column.key] ?? "";
-            const end = !header && column.align === "end";
-            const sorted = header && sort?.column === column.key;
-            return (
-              <Entity key={column.key} id={cell}>
-                <PresentationGate open />
-                <Layout kind={LAYOUT_STACK} {...columnSize(column)} />
-                <Children>
-                  {at(editingCell, column) ? (
-                    <CellEditor
-                      id={`${cell}/editor`}
-                      text={text}
-                      onSubmit={(value) =>
-                        grid.onCellEdit?.(
-                          { row: row.key, column: column.key },
-                          value,
-                        )
-                      }
-                    />
-                  ) : (
-                    <Entity id={`${cell}/label`}>
-                      <Layout
-                        kind={LAYOUT_ROW}
-                        fit_width
-                        align_y={0}
-                        {...(end
-                          ? { align_x: 1, margin_right: g.inset }
-                          : { align_x: -1, margin_left: g.inset })}
-                      />
-                      <Children>
-                        <TextLine
-                          id={`${cell}/text`}
-                          text={text}
-                          tone={
-                            header
-                              ? "accent"
-                              : grid.selected === row.key
-                                ? "selectedText"
-                                : "text"
-                          }
-                          size={header ? "small" : "body"}
-                        />
-                        {sorted && (
-                          <Icon
-                            id={`${cell}/sort`}
-                            icon={
-                              sort.direction === "ascending"
-                                ? "sortAscending"
-                                : "sortDescending"
-                            }
-                            size={kit.tokens.textBody}
-                            layout={{ margin_left: g.inset * SORT_GAP_INSETS }}
-                          />
-                        )}
-                      </Children>
-                    </Entity>
-                  )}
-                  {at(focusedCell, column) && (
-                    // The focus edge is centred on the cell's four lines.
-                    <Entity id={`${cell}/focus`}>
-                      <PresentationGate open />
-                      <Layout
-                        kind={LAYOUT_STACK}
-                        margin_left={-g.lit / 2}
-                        margin_right={-g.lit / 2}
-                        margin_top={-(g.line + g.lit) / 2}
-                        margin_bottom={-(g.line + g.lit) / 2}
-                      />
-                      <Skin theme={kit.theme("cellFocus")} />
-                    </Entity>
-                  )}
-                </Children>
-              </Entity>
-            );
-          })}
+          {columns.map((column) => (
+            <Cell
+              key={column.key}
+              cell={`${id}/${column.key}`}
+              rowKey={rowKey}
+              column={column}
+              header={header}
+              selected={selected}
+              focused={focused === column.key}
+              editing={editing === column.key}
+              direction={
+                sort?.column === column.key ? sort.direction : undefined
+              }
+              onCellEdit={editing === column.key ? onCellEdit : undefined}
+              kit={kit}
+              g={g}
+            />
+          ))}
         </Children>
       </Entity>
       {g.line > 0 && (
@@ -584,6 +590,120 @@ function Cells({
       )}
     </>
   );
+});
+
+/** Keep the other columns intact when focus, editing or sorting changes. */
+const Cell = memo(function Cell({
+  cell,
+  rowKey,
+  column,
+  header,
+  selected,
+  focused,
+  editing,
+  direction,
+  onCellEdit,
+  kit,
+  g,
+}: RowContext & {
+  readonly cell: string;
+  readonly rowKey: string;
+  readonly column: DataGridColumn;
+  readonly header: boolean;
+  readonly selected: boolean;
+  readonly focused: boolean;
+  readonly editing: boolean;
+  readonly direction: DataGridSort["direction"] | undefined;
+  readonly onCellEdit: DataGridProps["onCellEdit"];
+}) {
+  const end = !header && column.align === "end";
+  return (
+    <Entity id={cell}>
+      <PresentationGate open />
+      <Layout kind={LAYOUT_STACK} {...columnSize(column)} />
+      <Children>
+        {editing ? (
+          <CellEditor
+            id={`${cell}/editor`}
+            column={column.key}
+            onSubmit={(value) =>
+              onCellEdit?.({ row: rowKey, column: column.key }, value)
+            }
+          />
+        ) : (
+          <Entity id={`${cell}/label`}>
+            <Layout
+              kind={LAYOUT_ROW}
+              fit_width
+              align_y={0}
+              {...(end
+                ? { align_x: 1, margin_right: g.inset }
+                : { align_x: -1, margin_left: g.inset })}
+            />
+            <Children>
+              {header ? (
+                <TextLine
+                  id={`${cell}/text`}
+                  text={column.title}
+                  tone="accent"
+                  size="small"
+                />
+              ) : (
+                <TextLineFrame
+                  id={`${cell}/text`}
+                  tone={selected ? "selectedText" : "text"}
+                >
+                  <CellValue column={column.key} />
+                </TextLineFrame>
+              )}
+              {direction && (
+                <Icon
+                  id={`${cell}/sort`}
+                  icon={
+                    direction === "ascending"
+                      ? "sortAscending"
+                      : "sortDescending"
+                  }
+                  size={kit.tokens.textBody}
+                  layout={{ margin_left: g.inset * SORT_GAP_INSETS }}
+                />
+              )}
+            </Children>
+          </Entity>
+        )}
+        {focused && (
+          // The focus edge is centred on the cell's four lines.
+          <Entity id={`${cell}/focus`}>
+            <PresentationGate open />
+            <Layout
+              kind={LAYOUT_STACK}
+              margin_left={-g.lit / 2}
+              margin_right={-g.lit / 2}
+              margin_top={-(g.line + g.lit) / 2}
+              margin_bottom={-(g.line + g.lit) / 2}
+            />
+            <Skin theme={kit.theme("cellFocus")} />
+          </Entity>
+        )}
+      </Children>
+    </Entity>
+  );
+});
+
+// A sparse edit also wakes the other consumers in its row. Keep their
+// declarations untouched when their own text and typography still match.
+const CellText = memo(Text);
+
+function CellValue({ column }: { readonly column: string }) {
+  const kit = useGuiKit();
+  const values = useContext(RowValues);
+  return (
+    <CellText
+      text={values[column] ?? ""}
+      source={kit.font}
+      font_size={kit.typeSize("body")}
+    />
+  );
 }
 
 /**
@@ -592,15 +712,16 @@ function Cells({
  */
 function CellEditor({
   id: providedId,
-  text,
+  column,
   onSubmit,
 }: {
   readonly id: string;
-  readonly text: string;
+  readonly column: string;
   readonly onSubmit: (text: string) => void;
 }): ReactNode {
   const id = useEntityId(providedId);
   const kit = useGuiKit();
+  const values = useContext(RowValues);
   const focus = useCallback((handle: GuiControlHandle | null) => {
     void handle?.action({ kind: "focus" }).catch(() => {});
   }, []);
@@ -610,7 +731,7 @@ function CellEditor({
       <Layout kind={LAYOUT_STACK} />
       <Skin theme={kit.theme("cellEditor")} />
       <TextInput
-        text={text}
+        text={values[column] ?? ""}
         ref={focus}
         onSubmit={(event) => onSubmit(event.value)}
       />

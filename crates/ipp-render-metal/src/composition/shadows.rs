@@ -21,6 +21,7 @@ impl MetalRenderService {
         lights: &LightCatalog,
         draw: &mut DrawResources<'_>,
     ) -> Result<Option<Rc<Object>>, MetalRenderError> {
+        draw.frame.statistics.unshadowed_lights += lights.unshadowed_lights();
         let grid = lights.shadow_grid();
         if grid == 0 {
             return Ok(None);
@@ -46,6 +47,9 @@ impl MetalRenderService {
             }
         };
 
+        #[cfg(feature = "instrumentation")]
+        draw.frame
+            .gpu_scope(crate::MetalGpuScope::Shadow, source.output.world(), None);
         if !draw.frame.shadow(&atlas) {
             return Err(MetalRenderError::Device(
                 "could not encode shadow atlas".into(),
@@ -112,6 +116,8 @@ impl MetalRenderService {
                         bindings.custom.as_ref().map(CustomDraw::parameters),
                     ) {
                         draw.summary.fail();
+                    } else {
+                        draw.frame.statistics.shadow_draw_calls += 1;
                     }
                 }
             }

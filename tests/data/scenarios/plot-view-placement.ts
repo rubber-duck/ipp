@@ -406,11 +406,8 @@ async function offscreenLabels(
     await placeCamera(scene, eye);
     const name = `offscreen-${extent.width}-${index}`;
     await move([10000, 0, 0]);
-    const baseline = await capture.afterMotion(
-      `${name}-reference`,
-      binding,
-      chart.client,
-    );
+    // The first presentation initializes each axis at its selected station.
+    const baseline = await capture(`${name}-reference`, binding);
     // Positive control proves the new label fixture actually renders.
     await move([5, 7, 5]);
     const visible = await capture(`${name}-visible-control`, binding);
@@ -506,11 +503,13 @@ export async function exercisePlotViewPlacement(
       await readyPlot3d(scene);
       for (const name of families) {
         const chart = scene.charts.find((entry) => entry.name === name)!;
-        const frame = await capture.afterMotion(
-          `${view.name}-${name}`,
-          chart.binding,
-          chart.client,
-        );
+        // A fresh view starts at its chosen edges. Pie charts have no
+        // Cartesian axes. Only a subsequent Cartesian pose can transition.
+        const label = `${view.name}-${name}`;
+        const frame =
+          view.name === "baseline" || name === "variable-pie"
+            ? await capture(label, chart.binding)
+            : await capture.afterMotion(label, chart.binding, chart.client);
         const count = colors(frame);
         check(count.cyan > 100, `${view.name}/${name}: no data geometry`);
         if (name === "grid-bars") {

@@ -5,6 +5,7 @@ use std::{cell::RefCell, ffi::c_void};
 #[derive(Default)]
 struct Calls {
     flushes: usize,
+    finishes: usize,
     deletes: usize,
     polls: Vec<(u32, u64)>,
     status: u32,
@@ -46,6 +47,10 @@ unsafe extern "system" fn fence(condition: u32, flags: u32) -> *mut c_void {
     }
 }
 
+unsafe extern "system" fn finish() {
+    CALLS.with(|calls| calls.borrow_mut().finishes += 1);
+}
+
 unsafe extern "system" fn flush() {
     CALLS.with(|calls| calls.borrow_mut().flushes += 1);
 }
@@ -74,6 +79,7 @@ fn device() -> GlesRenderDevice {
             value if value == c"glGetString" => string as *const () as *const c_void,
             value if value == c"glGetIntegerv" => integer as *const () as *const c_void,
             value if value == c"glFenceSync" => fence as *const () as *const c_void,
+            value if value == c"glFinish" => finish as *const () as *const c_void,
             value if value == c"glFlush" => flush as *const () as *const c_void,
             value if value == c"glDeleteSync" => delete as *const () as *const c_void,
             value if value == c"glClientWaitSync" => poll as *const () as *const c_void,
@@ -157,4 +163,76 @@ fn failed_allocation_has_no_published_handle_or_leaked_sync() {
     assert_eq!(CALLS.with(|calls| calls.borrow().deletes), 1);
     drop(device);
     assert_eq!(CALLS.with(|calls| calls.borrow().deletes), 1);
+}
+
+#[test]
+fn offscreen_backpressure_retires_only_the_oldest_presentation_fence() {
+    CALLS.with(|calls| *calls.borrow_mut() = Calls::default());
+    let mut device = device();
+    let image = device.create_completion_fence().unwrap();
+    for _ in 0..2 {
+        assert!(device.offscreen_frame_ready().unwrap());
+        device.fence_offscreen_frame().unwrap();
+    }
+    let ids: Vec<_> = device.completion_fences.keys().copied().collect();
+
+    CALLS.with(|calls| calls.borrow_mut().status = 0x911B);
+    for _ in 0..8 {
+        assert!(!device.offscreen_frame_ready().unwrap());
+    }
+    CALLS.with(|calls| {
+        let calls = calls.borrow();
+        assert_eq!(calls.polls, vec![(0, 0); 8]);
+        assert_eq!((calls.flushes, calls.deletes, calls.finishes), (3, 0, 0));
+    });
+
+    CALLS.with(|calls| calls.borrow_mut().status = 0x911C);
+    assert!(device.offscreen_frame_ready().unwrap());
+    assert!(!device.completion_fences.contains_key(&ids[1]));
+    assert!(device.completion_fences.contains_key(&ids[2]));
+    device.fence_offscreen_frame().unwrap();
+    device.drain_offscreen_frames().unwrap();
+    assert!(device.poll_completion_fence(image).unwrap());
+    assert_eq!(device.completion_fences.len(), 1);
+    assert_eq!(CALLS.with(|calls| calls.borrow().finishes), 1);
+}
+
+#[test]
+fn failed_insertion_or_wait_requires_completion_before_reuse() {
+    CALLS.with(|calls| *calls.borrow_mut() = Calls::default());
+    let mut device = device();
+    CALLS.with(|calls| calls.borrow_mut().null_fence = true);
+    assert!(device.fence_offscreen_frame().is_err());
+    CALLS.with(|calls| calls.borrow_mut().error = 0x0505);
+    assert!(device.offscreen_frame_ready().is_err());
+    assert!(device.offscreen_frame_ready().unwrap());
+    assert_eq!(CALLS.with(|calls| calls.borrow().finishes), 2);
+
+    CALLS.with(|calls| calls.borrow_mut().null_fence = false);
+    device.fence_offscreen_frame().unwrap();
+    device.fence_offscreen_frame().unwrap();
+    CALLS.with(|calls| calls.borrow_mut().status = 0x911D);
+    assert!(device.offscreen_frame_ready().is_err());
+    assert!(device.offscreen_frame_ready().unwrap());
+    assert_eq!(CALLS.with(|calls| calls.borrow().finishes), 3);
+    assert!(device.completion_fences.is_empty());
+}
+
+#[test]
+fn context_loss_invalidates_presentation_without_a_wait_or_delete() {
+    CALLS.with(|calls| *calls.borrow_mut() = Calls::default());
+    let mut device = device();
+    device.fence_offscreen_frame().unwrap();
+    device.fence_offscreen_frame().unwrap();
+    CALLS.with(|calls| calls.borrow_mut().error = 0x0507);
+    assert!(matches!(
+        device.offscreen_frame_ready(),
+        Err(RenderError::ContextLost)
+    ));
+    assert!(device.completion_fences.is_empty());
+    drop(device);
+    CALLS.with(|calls| {
+        let calls = calls.borrow();
+        assert_eq!((calls.deletes, calls.finishes), (0, 0));
+    });
 }

@@ -1,7 +1,6 @@
 /**
- * Testing companion to the ordinary native Host WebSocket of the GLES test
- * host: renderer statistics and, in its `instrumentation` build, testing
- * controls. Frames and pixels use the ordinary Host protocol.
+ * Companion to the native presentation Hosts for renderer statistics and
+ * backend testing controls in `instrumentation` builds. Frames and pixels use the ordinary Host protocol.
  */
 import {
   PortRenderDiagnostics,

@@ -37,14 +37,11 @@ export async function exerciseGlassOverlays(
     name: string,
     frame: { width: number; height: number; pixels: Uint8Array },
   ) => {
-    let binary = "";
-    for (let i = 0; i < frame.pixels.length; i += 0x8000)
-      binary += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(binary),
+      rgba: frame.pixels.toBase64(),
     });
   };
   let client: Client;
@@ -79,7 +76,7 @@ export async function exerciseGlassOverlays(
       );
       await save("overlays-popover-open", image(popover));
       await interaction.input.send({ kind: "key", key: "escape" });
-      await interaction.capture();
+      await interaction.frame();
       check(
         (await read("glass-popover"))?.fields.selected === false,
         "Escape did not dismiss popover",
@@ -96,7 +93,7 @@ export async function exerciseGlassOverlays(
         !(await overlayVisible(client!, known.get("glass-tooltip")!)) &&
         Date.now() < deadline
       ) {
-        await interaction.capture();
+        await interaction.frame();
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       check(
@@ -124,7 +121,7 @@ export async function exerciseGlassOverlays(
       );
       await save("overlays-dialog-open", image(dialog));
       await interaction.input.send({ kind: "key", key: "escape" });
-      await interaction.capture();
+      await interaction.frame();
     });
     await session.interact(present, async (interaction) => {
       await click(interaction, "dialog-trigger");

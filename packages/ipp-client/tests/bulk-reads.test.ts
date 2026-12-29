@@ -51,19 +51,47 @@ test("shared reader pipelines only eight chunks and acknowledges EOF after the f
   let bytes = first.value!.length;
   for await (const chunk of iterator) bytes += chunk.length;
   assert.equal(bytes, Number(descriptor.length));
-  const final = sent.at(-1)!;
-  assert.equal(final[28], 1);
-  assert.equal(final[37], 1);
+  const operations = sent.map((request) => request[28]);
+  assert.deepEqual(operations, [...Array(8).fill(0), 1, 0, 0, 0, 1]);
+  const acknowledgements = sent
+    .filter((request) => request[28] === 1)
+    .map((request) => {
+      const reader = new HostWireReader(request);
+      reader.raw(29);
+      return [reader.u64(), reader.u8()];
+    });
+  assert.deepEqual(acknowledgements, [
+    [8n * 65536n, 0],
+    [descriptor.length, 1],
+  ]);
   assert.equal(sent.filter((request) => request[28] === 2).length, 0);
   client.close(new Error("done"));
 });
 
+test("aborting at the final yield cannot acknowledge EOF", async () => {
+  const { client, sent, descriptor } = reader(1);
+  const controller = new AbortController();
+  const iterator = client.chunks(descriptor, { signal: controller.signal });
+  await iterator.next();
+  controller.abort();
+  await assert.rejects(iterator.next(), { name: "AbortError" });
+  assert.deepEqual(
+    sent.map((request) => request[28]),
+    [0, 2],
+  );
+  client.close(new Error("done"));
+});
+
 test("returning a window iterator abandons unread content and rejects foreign connection references", async () => {
-  const { client, sent, descriptor } = reader(65537);
+  const { client, sent, descriptor } = reader(3 * 65536);
   const iterator = client.chunks(descriptor);
   await iterator.next();
+  await iterator.next();
   await iterator.return(undefined);
-  assert.equal(sent.at(-1)![28], 2);
+  assert.deepEqual(
+    sent.map((request) => request[28]),
+    [0, 0, 0, 2],
+  );
   await assert.rejects(
     client.release({ connection: 8n, read: 3n }),
     /another connection/,

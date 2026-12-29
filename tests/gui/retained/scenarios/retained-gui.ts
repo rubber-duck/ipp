@@ -890,7 +890,8 @@ async function exerciseRetainedControls(
  * GUI work counters over the real transport: an unchanged frame does no layout
  * work, a paint-only edit commits one component edit in one batch to the
  * panel's Canvas World and measures no text, and a local text edit commits one
- * component edit that remeasures only that leaf. Layout totals are whole-Host
+ * component edit that remeasures only that leaf. Only changing its intrinsic
+ * size should trigger reflow. Layout totals are whole-Host
  * ordinary-layout work, so differences between two captures measure the work
  * between them.
  */
@@ -956,6 +957,10 @@ async function exerciseLayoutWork(
     `a paint-only edit must commit one component edit without layout or text work: ${JSON.stringify(paint)}`,
   );
 
+  // "Gui" and "GUI" occupy the same space in the fixture font. The ink
+  // must still change when the placement can be reused.
+  const labelInk = (frame: RgbaFrame) =>
+    count(mask(frame, (r, g, b) => r > 180 && g < 150 && b > 180));
   const edited = await panel("mixed", "gui-work-text", 0, {
     text: "GUI",
     color: [1, 0.1, 0.9, 1],
@@ -963,17 +968,42 @@ async function exerciseLayoutWork(
   const text = {
     edits: edited.canvasEdits,
     since: since(edited.frame, painted.frame),
+    ink: labelInk(edited.pixels),
+    changed: compareFrames(painted.pixels, edited.pixels, 12).changedPixels,
   };
   assert.ok(
     text.edits.requests === 1 &&
       text.edits.components === 1 &&
       text.edits.fields === 1 &&
       text.edits.structural.length === 0 &&
-      text.since.reflows >= 1 &&
-      text.since.measurements === 1,
-    `a local text edit must commit one component edit that remeasures one leaf: ${JSON.stringify(text)}`,
+      text.since.reflows === 0 &&
+      text.since.measurements === 1 &&
+      text.ink > 200 &&
+      text.changed > 100,
+    `an equal-size edit must repaint and remeasure one leaf without reflow: ${JSON.stringify(text)}`,
   );
-  return { idle, paint, text };
+
+  const shorter = await panel("mixed", "gui-work-shorter", 0, {
+    text: "G",
+    color: [1, 0.1, 0.9, 1],
+  });
+  const resized = {
+    edits: shorter.canvasEdits,
+    since: since(shorter.frame, edited.frame),
+    ink: labelInk(shorter.pixels),
+  };
+  assert.ok(
+    resized.edits.requests === 1 &&
+      resized.edits.components === 1 &&
+      resized.edits.fields === 1 &&
+      resized.edits.structural.length === 0 &&
+      resized.since.reflows >= 1 &&
+      resized.since.measurements === 1 &&
+      resized.ink > 0 &&
+      resized.ink < text.ink,
+    `a narrower label must reflow and remove the old glyphs after one measurement: ${JSON.stringify(resized)}`,
+  );
+  return { idle, paint, text, resized };
 }
 
 /**

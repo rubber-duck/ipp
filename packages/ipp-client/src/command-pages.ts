@@ -25,6 +25,12 @@ export interface CommandPageLimits {
 
 export type CommandPageEncoder = (request: Request) => Uint8Array<ArrayBuffer>;
 
+/** Encode a command into owned bytes, excluding the target's page header. */
+export type CommandEncoder = (
+  operation: Command,
+  maxBytes: number,
+) => Uint8Array<ArrayBuffer>;
+
 /**
  * Connection-scoped batch identities: a wrapping u32 counter that skips
  * identities of batches whose final page has not been handed to the transport.
@@ -106,6 +112,7 @@ export class CommandPageCodec {
   constructor(
     private readonly encode: CommandPageEncoder,
     readonly limits: CommandPageLimits,
+    private readonly encodeCommand?: CommandEncoder,
   ) {
     this.header = encode(pageRequest([]));
   }
@@ -117,8 +124,23 @@ export class CommandPageCodec {
 
   /** One command's bytes within any page of this target. */
   command(operation: Command): Uint8Array {
-    const page = this.encode(pageRequest([operation]));
+    const maxBytes = this.limits.bytes - this.header.byteLength;
+    // Once the target layout has been checked, generated clients can use
+    // the same command writer directly, without a throwaway request header.
+    const bytes =
+      this.verified && this.encodeCommand
+        ? this.encodeCommand(operation, maxBytes)
+        : this.fromPage(operation);
+    if (bytes.byteLength > maxBytes)
+      throw new RangeError(
+        "An individual command exceeds the command page byte limit",
+      );
+    return bytes;
+  }
+
+  private fromPage(operation: Command): Uint8Array {
     const header = this.header.byteLength;
+    const page = this.encode(pageRequest([operation]));
     if (!this.verified) {
       const count = header - 4;
       if (
@@ -133,10 +155,6 @@ export class CommandPageCodec {
         );
       this.verified = true;
     }
-    if (page.byteLength > this.limits.bytes)
-      throw new RangeError(
-        "An individual command exceeds the command page byte limit",
-      );
     return page.subarray(header);
   }
 

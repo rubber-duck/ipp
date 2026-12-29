@@ -85,13 +85,6 @@ export interface GlassSkinEnvironment {
   record(value: object): Promise<void>;
 }
 
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(text);
-}
-
 export function glassSpecimen(
   contract: Contract,
   family: "actions" | "values" | "reference",
@@ -228,7 +221,7 @@ export async function glassSkin(
       name,
       width: frame.width,
       height: frame.height,
-      rgba: base64(frame.pixels),
+      rgba: frame.pixels.toBase64(),
     });
   if (region === "production-optics") {
     await exerciseProductionOptics(host, contract, font, present, environment);

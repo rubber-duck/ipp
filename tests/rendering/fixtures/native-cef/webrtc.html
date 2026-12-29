@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebRTC receive video</title>
+<style>
+  body { margin: 0; background: white; }
+  video { position: absolute; left: 16px; top: 16px; width: 144px; height: 96px; }
+  #marker { width: 10px; height: 10px; background: yellow; }
+</style>
+<div id="marker"></div>
+<video muted playsinline autoplay></video>
+<script>
+  const marker = document.querySelector("#marker");
+  const video = document.querySelector("video");
+
+  // Keep the synthetic source detached. Only the remote track can paint the page.
+  async function connect() {
+    const source = document.createElement("canvas");
+    source.width = 144;
+    source.height = 96;
+    const context = source.getContext("2d");
+    let color = "red";
+    const timer = setInterval(() => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 144, 48);
+      context.fillStyle = "blue";
+      context.fillRect(0, 48, 144, 48);
+    }, 100);
+    const stream = source.captureStream(10);
+    const sender = new RTCPeerConnection({ iceServers: [] });
+    const receiver = new RTCPeerConnection({ iceServers: [] });
+    addEventListener("pagehide", () => {
+      clearInterval(timer);
+      for (const track of stream.getTracks()) track.stop();
+      sender.close();
+      receiver.close();
+    });
+    sender.addTrack(stream.getVideoTracks()[0], stream);
+    receiver.ontrack = (event) => { video.srcObject = event.streams[0]; };
+    video.onplaying = () => { marker.style.background = "lime"; };
+    video.onclick = () => { color = "lime"; };
+
+    // Exchange complete descriptions locally without a signaling or STUN server.
+    async function signal(from, to, description) {
+      await from.setLocalDescription(description);
+      if (from.iceGatheringState !== "complete") {
+        await new Promise(resolve => {
+          from.onicegatheringstatechange = () => {
+            if (from.iceGatheringState === "complete") resolve();
+          };
+        });
+      }
+      await to.setRemoteDescription(from.localDescription);
+    }
+    await signal(sender, receiver, await sender.createOffer());
+    await signal(receiver, sender, await receiver.createAnswer());
+  }
+
+  connect().catch(error => { document.body.textContent = String(error); });
+</script>

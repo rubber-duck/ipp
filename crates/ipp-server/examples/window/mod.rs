@@ -13,8 +13,12 @@ pub(crate) use linux::Window;
 
 /// Fixed native-shim record; the development channel encodes fields explicitly.
 /// Kinds: move, down, up, wheel, key, text, blur, resize, close (1 through 9).
-/// Points are normalized, wheel deltas are logical pixels; resize uses physical
-/// width/height in x/y and device scale in dx. Key codes are platform-neutral.
+/// Kinds 10–12 update, commit and cancel the marked text. Text events carry
+/// the adapter's focus token in code, key events in x. A mark's x/y are the
+/// UTF-16 selection in the mark. Modifier bit 1 continues the UTF-8 string in
+/// the next record of the same batch. Bit 0 represents Shift.
+/// Pointer coordinates are normalized, wheel deltas are logical pixels and
+/// resize uses physical width/height in x/y and device scale in dx.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct WindowEvent {

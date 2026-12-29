@@ -1,6 +1,6 @@
 /** Versioned logical workload of the React GUI stress benchmark. */
 export const GUI_STRESS_WORKLOAD = {
-  version: 2,
+  version: 3,
   diagnosticPanelEntities: [51, 136, 1001],
   rawSurfaceCache: {
     direct_distance: 0,
@@ -9,7 +9,13 @@ export const GUI_STRESS_WORKLOAD = {
   },
   seed: 0x19770517,
   viewport: { width: 1280, height: 800, dpr: 1 },
-  camera: { projection: "orthographic", height: 9.4 },
+  camera: {
+    projection: "orthographic",
+    height: 9.4,
+    panFrames: 8,
+    panStart: 0.08,
+    panStep: 0.02,
+  },
   layout: {
     panelWidth: 2.2,
     panelHeight: 1.55,
@@ -35,6 +41,7 @@ export const GUI_STRESS_WORKLOAD = {
     "control-drag",
     "virtual-scroll",
     "camera-only",
+    "camera-panels",
     "animation",
     "cache-idle",
   ],
@@ -59,6 +66,7 @@ export const GUI_STRESS_WORKLOAD = {
     "control-drag",
     "virtual-scroll",
     "camera-only",
+    "camera-panels",
     "animation",
     "cache-idle",
     "churn",

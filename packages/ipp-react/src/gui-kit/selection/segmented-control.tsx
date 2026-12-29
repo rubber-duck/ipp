@@ -71,15 +71,15 @@ export function SegmentedControl(inputProps: SegmentedControlProps) {
   const id = useEntityId(providedId);
   const kit = useGuiKit();
   const choice = useChoice(props);
+  // A segment owns both its fill and its hit target. Let the row constrain
+  // all segments to its inner height, including explicit author sizing.
+  const controlHeight = kit.unit(kit.tokens.controlHeight);
+  const height = layout?.height ?? controlHeight;
   return (
     <Entity id={id}>
       <PresentationGate open />
       <Style layer={layer} />
-      <KitLayout
-        kind={LAYOUT_ROW}
-        height={kit.unit(kit.tokens.controlHeight)}
-        {...layout}
-      />
+      <KitLayout kind={LAYOUT_ROW} height={height} {...layout} />
       <Font source={kit.font} font_size={kit.fontSize} />
       <Skin theme={kit.theme("frame")} />
       <Group axis={GROUP_HORIZONTAL} selection={SELECT_FOLLOW} />
@@ -88,6 +88,7 @@ export function SegmentedControl(inputProps: SegmentedControlProps) {
           <Segment
             key={option.value}
             id={`${id}/${option.value}`}
+            height={height >= 0 ? height : controlHeight}
             option={option}
             choice={choice}
             theme={segmentTheme(index, options.length)}
@@ -100,11 +101,13 @@ export function SegmentedControl(inputProps: SegmentedControlProps) {
 
 function Segment({
   id: providedId,
+  height,
   option,
   choice,
   theme,
 }: {
   readonly id: string;
+  readonly height: number;
   readonly option: SegmentedOption;
   readonly choice: Choice;
   readonly theme: KitThemeName;
@@ -116,11 +119,7 @@ function Segment({
   return (
     <Entity id={id}>
       <PresentationGate open />
-      <Layout
-        kind={LAYOUT_LEAF}
-        flex={1}
-        height={kit.unit(kit.tokens.controlHeight)}
-      />
+      <Layout kind={LAYOUT_LEAF} flex={1} height={height} />
       <VariantSkin theme={kit.theme(theme)} selected={item.selected} />
       <Behavior enabled={!option.disabled} />
       <Button

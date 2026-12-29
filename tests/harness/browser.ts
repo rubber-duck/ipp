@@ -23,6 +23,7 @@ import {
   chromium,
   type Browser,
   type BrowserContext,
+  type LaunchOptions,
   type Page,
 } from "playwright";
 import type { HarnessDriver, ScenarioContext } from "./driver.js";
@@ -32,7 +33,13 @@ import { BrowserDriverFactory } from "./drivers/browser-worker.js";
 import { browserLaunchOptions } from "#ipp-browser-options";
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 5_000;
+// Long rendering scenarios can run for minutes. Bound the launch separately
+// so teardown can still collect a failed launch within the scenario budget.
+const MAX_LAUNCH_TIMEOUT_MS = 15_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
+// Chromium also has to reap its processes and remove the temporary profile.
+// Allow for build contention here without slowing failure detection on the page.
+const DEFAULT_PROCESS_CLOSE_TIMEOUT_MS = 10_000;
 
 export interface BrowserBuildConfiguration {
   readonly name:
@@ -40,6 +47,7 @@ export interface BrowserBuildConfiguration {
     | "render"
     | "webgpu"
     | "render-instrumentation"
+    | "webgpu-instrumentation"
     | "world-host"
     | "gles";
   readonly generatedModule: string;
@@ -50,6 +58,8 @@ export interface BrowserBuildConfiguration {
 export interface BrowserHarnessConfiguration {
   readonly workspace: string;
   readonly build: BrowserBuildConfiguration;
+  /** Opt in only for cases that do not test Chromium startup or termination. */
+  readonly suiteBrowser?: SuiteBrowser;
   readonly operationTimeoutMs?: number;
   readonly closeTimeoutMs?: number;
   readonly evidenceParent?: string;
@@ -332,6 +342,38 @@ class LoopbackArtifactServer {
   }
 }
 
+/** Own one process for a test file. Contexts and all scenario resources stay per case. */
+export class SuiteBrowser {
+  #launch: { options: LaunchOptions; browser: Promise<Browser> } | undefined;
+
+  launch(options: LaunchOptions, timeout: number): Promise<Browser> {
+    if (this.#launch) {
+      assert.deepEqual(options, this.#launch.options);
+      return this.#launch.browser;
+    }
+    const browser = chromium.launch({ ...options, timeout });
+    this.#launch = { options, browser };
+    const forget = () => {
+      if (this.#launch?.browser === browser) this.#launch = undefined;
+    };
+    void browser.then(
+      (instance) => instance.once("disconnected", forget),
+      forget,
+    );
+    return browser;
+  }
+
+  async close(): Promise<void> {
+    const browser = await this.#launch?.browser;
+    if (browser)
+      await withTimeout(
+        browser.close(),
+        DEFAULT_PROCESS_CLOSE_TIMEOUT_MS,
+        "suite browser close",
+      );
+  }
+}
+
 class BrowserEnvironment {
   readonly #configuration: BrowserHarnessConfiguration;
   readonly #rendering: boolean;
@@ -348,6 +390,13 @@ class BrowserEnvironment {
   origin = "";
   /** Set when Chromium disconnects before this environment stops. */
   browserLost: Error | undefined;
+
+  readonly #disconnected = () => {
+    this.#browserLog.push({ kind: "browser_disconnected" });
+    if (this.#stopped) return;
+    this.browserLost = new Error("Chromium disconnected during the scenario");
+    this.#onBrowserLost(this.browserLost);
+  };
 
   constructor(
     configuration: BrowserHarnessConfiguration,
@@ -385,25 +434,23 @@ class BrowserEnvironment {
     this.origin = origin;
     this.#configuration.onStartup?.("server-ready", origin);
     checkActive();
-    this.#launching = chromium.launch({
-      ...browserLaunchOptions(this.#rendering, {
-        webgpu: this.#configuration.build.name === "webgpu",
-        htmlInCanvas: this.#configuration.htmlInCanvas ?? true,
-        experimentalWebPlatformFeatures:
-          this.#configuration.experimentalWebPlatformFeatures ?? true,
-      }),
-      timeout:
-        this.#configuration.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+    const launchOptions = browserLaunchOptions(this.#rendering, {
+      webgpu: this.#configuration.build.name === "webgpu",
+      htmlInCanvas: this.#configuration.htmlInCanvas ?? true,
+      experimentalWebPlatformFeatures:
+        this.#configuration.experimentalWebPlatformFeatures ?? true,
     });
+    const timeout = Math.min(
+      MAX_LAUNCH_TIMEOUT_MS,
+      this.#configuration.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
+    );
+    this.#launching = this.#configuration.suiteBrowser
+      ? this.#configuration.suiteBrowser.launch(launchOptions, timeout)
+      : chromium.launch({ ...launchOptions, timeout });
     this.#configuration.onStartup?.("browser-launching", origin);
     const browser = await this.#launching;
     this.#browser = browser;
-    browser.on("disconnected", () => {
-      this.#browserLog.push({ kind: "browser_disconnected" });
-      if (this.#stopped) return;
-      this.browserLost = new Error("Chromium disconnected during the scenario");
-      this.#onBrowserLost(this.browserLost);
-    });
+    browser.on("disconnected", this.#disconnected);
     checkActive();
     const context = await browser.newContext({
       ...(this.#configuration.userAgent
@@ -445,12 +492,8 @@ class BrowserEnvironment {
     const urls = this.#urls(origin);
     await this.#evidence.record("browser_ready", {
       chromium: browser.version(),
-      launchOptions: browserLaunchOptions(this.#rendering, {
-        webgpu: this.#configuration.build.name === "webgpu",
-        htmlInCanvas: this.#configuration.htmlInCanvas ?? true,
-        experimentalWebPlatformFeatures:
-          this.#configuration.experimentalWebPlatformFeatures ?? true,
-      }),
+      launchOptions,
+      suiteBrowser: !!this.#configuration.suiteBrowser,
       page: page.url(),
       urls,
       deviceScaleFactor: await page.evaluate(() => window.devicePixelRatio),
@@ -494,21 +537,35 @@ class BrowserEnvironment {
         failures.push(error);
       }
     }
-    for (const [label, close] of [
+    for (const [label, close, timeout = closeTimeoutMs] of [
       ["page close", () => this.#page?.close()],
       ["browser context close", () => this.#context?.close()],
-      ["browser close", () => this.#browser?.close()],
+      // Discard a shared process if startup or teardown left its state uncertain.
+      [
+        "browser close",
+        () => {
+          if (
+            !this.#configuration.suiteBrowser ||
+            !this.#page ||
+            failures.length
+          )
+            return this.#browser?.close();
+          return undefined;
+        },
+        this.#configuration.closeTimeoutMs ?? DEFAULT_PROCESS_CLOSE_TIMEOUT_MS,
+      ],
     ] as const) {
       try {
         await withTimeout(
           Promise.resolve(close()).then(() => undefined),
-          closeTimeoutMs,
+          timeout,
           label,
         );
       } catch (error) {
         failures.push(error);
       }
     }
+    this.#browser?.off("disconnected", this.#disconnected);
     try {
       await this.#server.close(closeTimeoutMs);
     } catch (error) {

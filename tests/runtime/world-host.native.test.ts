@@ -3,7 +3,7 @@ import type { HostedWorldClient } from "../fixtures/commands.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import test from "node:test";
+import test, { suite, type TestContext } from "node:test";
 import { runNativeEnvironment } from "../harness/native.js";
 import {
   WORLD_HOST_SYSTEMS,
@@ -13,7 +13,22 @@ import { webSocketTransport } from "../../packages/ipp-client/src/transport.js";
 import { contractClientsServed } from "../harness/assertions.js";
 import { hostServesClientsWithAndWithoutItsContract } from "./scenarios/host-contract.js";
 
-for (const scenario of worldHostCases) {
+// Cases use fresh Hosts and connections. Keep operations on each Host in order.
+suite("Native World Host", { concurrency: 3 }, () => {
+  for (const scenario of worldHostCases) registerScenario(scenario);
+  test(
+    "native worlds share Host assets and isolate producer/session state",
+    { timeout: 30_000 },
+    sharedAssets,
+  );
+  test(
+    "native Host serves its contract and leaves compatibility to each client",
+    { timeout: 30_000 },
+    contractClients,
+  );
+});
+
+function registerScenario(scenario: (typeof worldHostCases)[number]) {
   test(`native ${scenario.name}`, { timeout: 30_000 }, async (context) => {
     const workspace = resolve(process.cwd());
     const profile = resolve(workspace, "target/world-host-build/native");
@@ -57,9 +72,7 @@ for (const scenario of worldHostCases) {
   });
 }
 
-test("native worlds share Host assets and isolate producer/session state", {
-  timeout: 30_000,
-}, async (context) => {
+async function sharedAssets(context: TestContext) {
   const workspace = resolve(process.cwd());
   const profile = resolve(workspace, "target/world-host-build/native");
   const contract = await import(
@@ -95,11 +108,9 @@ test("native worlds share Host assets and isolate producer/session state", {
         ),
       ),
   );
-});
+}
 
-test("native Host serves its contract and leaves compatibility to each client", {
-  timeout: 30_000,
-}, async (context) => {
+async function contractClients(context: TestContext) {
   const workspace = resolve(process.cwd());
   const profile = resolve(workspace, "target/world-host-build/native");
   const contract = await import(
@@ -145,4 +156,4 @@ test("native Host serves its contract and leaves compatibility to each client", 
       );
     },
   );
-});
+}

@@ -1,6 +1,9 @@
 use super::super::local::controls::identity::{component_incarnation, eligibility};
 use super::component::GuiLayout;
-use super::entity_layout::{GuiEntityLayout, GuiEntityLayoutDiagnostic, GuiEntityLayoutView};
+use super::entity_layout::{
+    GuiEntityLayout, GuiEntityLayoutDiagnostic, GuiEntityLayoutView, GuiGeometryChange,
+    GuiTextConstraint,
+};
 use super::geometry::{Constraints, align_factor, fill_or_fit};
 use super::overlay_placement::{GuiOverlayInputs, GuiOverlayLayout, GuiOverlayPlacement};
 use super::scroll_layout::{GuiScrollFieldPosition, GuiScrollLayout};
@@ -29,7 +32,7 @@ pub const MAX_LAYOUT_DEPTH: usize = 128;
 struct Evaluator<'context, 'world> {
     context: &'context SystemRuntimeAccess<'world>,
     previous: Option<&'context GuiEntityLayoutView>,
-    dirty: &'context BTreeSet<EntityId>,
+    dirty: &'context BTreeMap<EntityId, GuiGeometryChange>,
     resources_dirty: bool,
     gui: Option<&'context super::super::GuiSystem>,
     /// The newly focused control the scroll views containing it reveal.
@@ -59,7 +62,7 @@ pub(super) fn evaluate(
     extent: [f32; 2],
     density: f32,
     previous: Option<&GuiEntityLayoutView>,
-    dirty: &BTreeSet<EntityId>,
+    dirty: &BTreeMap<EntityId, GuiGeometryChange>,
     resources_dirty: bool,
     revision: u64,
     gui: Option<&super::super::GuiSystem>,
@@ -651,13 +654,18 @@ impl Evaluator<'_, '_> {
                 && self
                     .previous
                     .and_then(|view| view.text_constraints.get(&entity))
-                    != Some(&max_width);
+                    .map(|constraint| constraint.width)
+                    != Some(max_width);
+            let change = self.dirty.get(&entity);
             let geometry = if !self.resources_dirty
-                && !self.dirty.contains(&entity)
+                && change.is_none_or(|change| *change == GuiGeometryChange::MeasuredText)
                 && !constraint_changed
                 && let Some(retained) = retained
             {
-                if component == ComponentValue::CANVAS_TEXT && retained.is_some() {
+                if component == ComponentValue::CANVAS_TEXT
+                    && retained.is_some()
+                    && change.is_none()
+                {
                     self.view.work.reused_texts += 1;
                 }
                 retained.clone()
@@ -678,7 +686,17 @@ impl Evaluator<'_, '_> {
                 geometry
             };
             if component == ComponentValue::CANVAS_TEXT {
-                self.view.text_constraints.insert(entity, max_width);
+                self.view
+                    .text_constraints
+                    .entry(entity)
+                    .and_modify(|constraint| {
+                        constraint.repeated = true;
+                        constraint.width = max_width;
+                    })
+                    .or_insert(GuiTextConstraint {
+                        width: max_width,
+                        repeated: false,
+                    });
             }
             if let Some(geometry) = &geometry {
                 let extent = match geometry {

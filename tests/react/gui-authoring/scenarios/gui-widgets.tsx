@@ -1,3 +1,4 @@
+import type { PaintImage } from "../support/paint-types.js";
 import { createRef, useState } from "react";
 import {
   canvasOutput,
@@ -73,13 +74,7 @@ export async function guiWidgets(
   const selections: string[] = [];
   let selectionIntent = "flat";
   let selectionUpdates = Promise.resolve();
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   let binding: RootBinding | undefined;
 
   function Form({
@@ -294,7 +289,7 @@ export async function guiWidgets(
             label,
             width: EXTENT[0],
             height: EXTENT[1],
-            pixels: Array.from(bytes),
+            pixels: bytes,
             sequence,
           });
         return bytes;

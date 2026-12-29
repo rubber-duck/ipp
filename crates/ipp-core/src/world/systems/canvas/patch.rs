@@ -31,17 +31,22 @@ use crate::{EntityId, OutputRef};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// A changed entity whose subtree a patch re-walks, at its walk position, with
-/// the walk positions of its ancestors, root first.
+/// Disjoint changed subtrees in walk order. All roots share one buffer
+/// of ancestor positions so many small edits need no per-root allocation.
+struct CanvasPatchRoots {
+    roots: Vec<CanvasPatchRoot>,
+    ancestors: Vec<usize>,
+}
+
 struct CanvasPatchRoot {
     position: usize,
-    ancestors: Vec<usize>,
+    ancestors: std::ops::Range<usize>,
 }
 
 /// Replacements one patch stages before it publishes, by published index.
 #[derive(Default)]
 struct CanvasPatchOutput {
-    records: Vec<(usize, Vec<CanvasWalkRecord>)>,
+    records: Vec<(usize, CanvasWalkRecord)>,
     entries: Vec<(usize, Arc<CanvasPaintEntry>)>,
     hits: Vec<(usize, CanvasHit)>,
     controls: Vec<(usize, Arc<GuiControlObservation>)>,
@@ -71,7 +76,7 @@ impl CanvasSystem {
         density: f32,
     ) {
         let world = &*context.world;
-        let Some(roots) = self.patch_roots(world).filter(|_| self.paints_hold(world)) else {
+        let Some(plan) = self.patch_roots(world).filter(|_| self.paints_hold(world)) else {
             self.evaluate_canvas(context, selection, extent, density, false);
             return;
         };
@@ -82,7 +87,7 @@ impl CanvasSystem {
             .plot
             .and_then(|binding| context.dependency(binding))
             .is_some_and(|plot| {
-                roots.iter().any(|root| {
+                plan.roots.iter().any(|root| {
                     let records = &self.state.walk.records;
                     records[root.position..records[root.position].subtree_end]
                         .iter()
@@ -96,11 +101,12 @@ impl CanvasSystem {
         #[cfg(feature = "checked-invariants")]
         let whole = CanvasSystem {
             state: self.state.clone(),
+            entry_storage: Default::default(),
             layout: self.layout,
             gui: self.gui,
             plot: self.plot,
         };
-        let output = match self.patch_walk(context, &roots, extent, density) {
+        let output = match self.patch_walk(context, &plan, extent, density) {
             Ok(output) => output,
             Err(layout_changed) => {
                 self.evaluate_canvas(context, selection, extent, density, layout_changed);
@@ -114,39 +120,51 @@ impl CanvasSystem {
 
     /// The outermost changed entities on the walk, whose subtrees resolve to
     /// the layers they had; none when a layer changed.
-    fn patch_roots(&self, world: &WorldSimulationState) -> Option<Vec<CanvasPatchRoot>> {
+    fn patch_roots(&self, world: &WorldSimulationState) -> Option<CanvasPatchRoots> {
         let walk = &self.state.walk;
-        let mut positions: Vec<usize> = self
-            .state
-            .patch
-            .subtrees
-            .iter()
-            .filter_map(|entity| walk.positions.get(entity).copied())
-            .collect();
+        let mut positions = Vec::with_capacity(self.state.patch.subtrees.len());
+        positions.extend(
+            self.state
+                .patch
+                .subtrees
+                .iter()
+                .filter_map(|entity| walk.positions.get(entity).copied()),
+        );
         positions.sort_unstable();
-        let mut roots = Vec::new();
+
         let mut covered = 0;
-        for position in positions {
+        positions.retain(|&position| {
             if position < covered {
-                continue;
+                return false;
             }
             covered = walk.records[position].subtree_end;
-            let mut ancestors = Vec::new();
+            true
+        });
+
+        let mut roots = Vec::with_capacity(positions.len());
+        let mut ancestors = Vec::new();
+        for position in positions {
+            let first = ancestors.len();
             let mut parent = parent(world, walk.records[position].entity);
             while let Some(entity) = parent {
                 ancestors.push(*walk.positions.get(&entity)?);
                 parent = self::parent(world, entity);
             }
-            ancestors.reverse();
-            if !self.layers_hold(world, position, ancestors.last().copied()) {
+
+            // The nearest ancestor comes first. Seeding reverses this range.
+            if !self.layers_hold(world, position, ancestors.get(first).copied()) {
                 return None;
             }
             roots.push(CanvasPatchRoot {
                 position,
-                ancestors,
+                ancestors: first..ancestors.len(),
             });
         }
-        Some(roots)
+
+        Some(CanvasPatchRoots {
+            roots,
+            ancestors,
+        })
     }
 
     /// Whether every entity of the subtree at walk `root`, under the entity at
@@ -183,7 +201,11 @@ impl CanvasSystem {
                 let unchanged = keys
                     .get(position)
                     .map_or_else(|| key == Default::default(), |previous| *previous == key);
-                path.push((record.entity, key));
+
+                // A leaf cannot supply a layer to any later position.
+                if record.subtree_end > position + 1 {
+                    path.push((record.entity, key));
+                }
                 unchanged
             })
     }
@@ -208,19 +230,24 @@ impl CanvasSystem {
     fn patch_walk(
         &mut self,
         context: &SystemRuntimeAccess<'_>,
-        roots: &[CanvasPatchRoot],
+        plan: &CanvasPatchRoots,
         extent: [f32; 2],
         density: f32,
     ) -> Result<CanvasPatchOutput, bool> {
         let inputs = self.walk_inputs(context, extent, density);
-        let mut output = CanvasPatchOutput::default();
-        for root in roots {
+        let mut output = CanvasPatchOutput {
+            entries: Vec::with_capacity(plan.roots.len()),
+            ..Default::default()
+        };
+        let mut walk = CanvasWalk::default();
+
+        for root in &plan.roots {
             let (start, end, subtree_end) = {
                 let record = &self.state.walk.records[root.position];
                 (record.start, record.end, record.subtree_end)
             };
-            let mut walk = CanvasWalk::at(root.position, start);
-            for &ancestor in &root.ancestors {
+            walk.restart(root.position, start);
+            for &ancestor in plan.ancestors[root.ancestors.clone()].iter().rev() {
                 walk.seed(ancestor, &self.state.walk.records[ancestor]);
             }
             for position in root.position..subtree_end {
@@ -242,17 +269,24 @@ impl CanvasSystem {
             {
                 return Err(output.layout);
             }
+
+            // A new leaf payload often leaves every inherited placement
+            // unchanged. Stage only differences, and keep the old walk intact
+            // until every subtree has passed the fallback checks.
             let previous = &self.state.walk.records[root.position..subtree_end];
-            for (before, after) in previous.iter().zip(&walk.records) {
-                let before = interaction_counts(before.interaction);
-                let after = interaction_counts(after.interaction);
-                for flag in 0..4 {
-                    output.interaction[flag] += i64::from(after[flag]) - i64::from(before[flag]);
+            for (offset, (before, after)) in previous.iter().zip(walk.records.drain(..)).enumerate()
+            {
+                if *before == after {
+                    continue;
                 }
+
+                let old = interaction_counts(before.interaction);
+                let new = interaction_counts(after.interaction);
+                for flag in 0..4 {
+                    output.interaction[flag] += i64::from(new[flag]) - i64::from(old[flag]);
+                }
+                output.records.push((root.position + offset, after));
             }
-            output
-                .records
-                .push((root.position, std::mem::take(&mut walk.records)));
             output.bounds.append(&mut walk.bounds);
         }
         Ok(output)
@@ -275,15 +309,16 @@ impl CanvasSystem {
             if before.layer() != after.layer() {
                 return false;
             }
-            if let CanvasPaintEntry::Primitive {
-                primitive,
-                ..
-            } = before.as_ref()
-            {
-                parts.insert(primitive.style().identity);
-            }
             if Arc::ptr_eq(before, after) {
                 continue;
+            }
+
+            // Only identities displaced from their slot can disappear.
+            // A displaced part may still occur elsewhere in this subtree.
+            if let Some(id) = part(before)
+                && part(after) != Some(id)
+            {
+                parts.insert(id);
             }
             output.resources |= resource(before) != resource(after);
             output.web_images |=
@@ -291,16 +326,12 @@ impl CanvasSystem {
             output.paint_targets |= entry_paint(before) != entry_paint(after);
             output.entries.push((at, after.clone()));
         }
-        for after in &walk.entries {
-            if let CanvasPaintEntry::Primitive {
-                primitive,
-                ..
-            } = after.as_ref()
-            {
-                parts.remove(&primitive.style().identity);
+        if !parts.is_empty() {
+            for id in walk.entries.iter().filter_map(|entry| part(entry)) {
+                parts.remove(&id);
             }
+            output.forgotten_parts.extend(parts);
         }
-        output.forgotten_parts.extend(parts);
 
         for (index, after) in walk.hits.iter().enumerate() {
             let at = order.hit(start.hits as usize + index);
@@ -317,15 +348,19 @@ impl CanvasSystem {
         for (index, after) in walk.controls.iter().enumerate() {
             let at = start.controls as usize + index;
             let before = &view.controls[at];
-            controls.insert(before.hit.target);
+            if before.hit.target != after.hit.target {
+                controls.insert(before.hit.target);
+            }
             if before != after {
                 output.controls.push((at, after.clone()));
             }
         }
-        for after in &walk.controls {
-            controls.remove(&after.hit.target);
+        if !controls.is_empty() {
+            for after in &walk.controls {
+                controls.remove(&after.hit.target);
+            }
+            output.forgotten_controls.extend(controls);
         }
-        output.forgotten_controls.extend(controls);
 
         for (index, after) in walk.overlays.iter().enumerate() {
             let at = order.overlay(start.overlays as usize + index);
@@ -352,10 +387,8 @@ impl CanvasSystem {
         let world = &*context.world;
         let assets = context.asset_resources();
         let previous = self.state.publication.take().unwrap();
-        for (position, records) in output.records {
-            for (offset, record) in records.into_iter().enumerate() {
-                self.state.walk.records[position + offset] = record;
-            }
+        for (position, record) in output.records {
+            self.state.walk.records[position] = record;
         }
         for (count, delta) in self
             .state
@@ -373,15 +406,10 @@ impl CanvasSystem {
 
         let replaced = output.entries.len();
         let entries = (!output.entries.is_empty()).then(|| {
-            let mut entries = previous.entries.to_vec();
-            let mut indices = Vec::with_capacity(output.entries.len());
-            for (at, entry) in output.entries {
-                entries[at] = entry;
-                indices.push(at as u32);
-            }
+            let mut indices: Vec<_> = output.entries.iter().map(|(at, _)| *at as u32).collect();
             indices.sort_unstable();
             (
-                Arc::<[_]>::from(entries),
+                patched_slice(&previous.entries, output.entries),
                 CanvasPaintChanges {
                     base: previous.paint_revision,
                     entries: indices.into(),
@@ -431,24 +459,13 @@ impl CanvasSystem {
         let view = self.state.gui.view().expect("patched canvas view");
         let changed_input =
             !output.hits.is_empty() || !output.controls.is_empty() || !output.overlays.is_empty();
-        let replace = |published: &[CanvasHit], replacements: Vec<(usize, CanvasHit)>| {
-            let mut published = published.to_vec();
-            for (at, hit) in replacements {
-                published[at] = hit;
-            }
-            Arc::<[_]>::from(published)
-        };
-        let hits = changed_input.then(|| replace(&previous.hits, output.hits));
+        // A control-only edit still advances the shared input revision.
+        let hits = changed_input.then(|| patched_slice(&previous.hits, output.hits));
         let observations = changed_input.then(|| {
-            let mut controls = view.controls.to_vec();
-            for (at, control) in output.controls {
-                controls[at] = control;
-            }
-            let mut overlays = view.overlays.to_vec();
-            for (at, overlay) in output.overlays {
-                overlays[at] = overlay;
-            }
-            (Arc::<[_]>::from(controls), Arc::<[_]>::from(overlays))
+            (
+                patched_slice(&view.controls, output.controls),
+                patched_slice(&view.overlays, output.overlays),
+            )
         });
 
         self.state.work = CanvasWork {
@@ -545,6 +562,29 @@ impl CanvasSystem {
                 "checked invariant: a patched canvas writes the bounds the whole walk writes"
             );
         }
+    }
+}
+
+/// Clone changed slices once into their final storage. Readers holding
+/// older publications must continue to see the original elements.
+fn patched_slice<T: Clone>(previous: &Arc<[T]>, changes: Vec<(usize, T)>) -> Arc<[T]> {
+    let mut result = previous.clone();
+    if !changes.is_empty() {
+        let slots = Arc::make_mut(&mut result);
+        for (index, value) in changes {
+            slots[index] = value;
+        }
+    }
+    result
+}
+
+fn part(entry: &CanvasPaintEntry) -> Option<CanvasPrimitiveId> {
+    match entry {
+        CanvasPaintEntry::Primitive {
+            primitive,
+            ..
+        } => Some(primitive.style().identity),
+        CanvasPaintEntry::Attachment(_) => None,
     }
 }
 

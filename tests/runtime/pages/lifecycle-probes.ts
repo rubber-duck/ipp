@@ -418,7 +418,37 @@ export async function observeStalledReceiver(
   const contract = (await import(
     configuration.contractModuleUrl
   )) as typeof import("../../../target/integration-artifacts/client/generated.js");
-  const worker = new Worker(configuration.workerScriptUrl, { type: "module" });
+  // Only this worker's clock is controlled. Leave the production frame loop,
+  // connection, WASM and unacknowledged MessagePort deliveries intact.
+  const source = `
+    import ${JSON.stringify(configuration.workerScriptUrl)};
+    // Use a nonzero origin so an absolute deadline cannot pass as elapsed time.
+    const origin = 1_000;
+    let elapsed = 0;
+    Object.defineProperty(performance, "now", { value: () => origin + elapsed });
+    self.addEventListener("message", ({ data }) => {
+      data.port.addEventListener("message", ({ data }) => {
+        if (data.type !== "connect") return;
+        const { port, connection } = data;
+        // Mark completed frames on the same FIFO as any real timeout error.
+        // An early error precedes the first marker, a late one follows both.
+        const mark = () => port.postMessage({ type: "clock", connection, elapsed });
+        self.addEventListener("message", ({ data }) => {
+          if (data !== "advance to delivery deadline") throw new Error("Unexpected clock control");
+          elapsed = 29_999;
+          requestAnimationFrame(() => {
+            mark();
+            elapsed = 30_000;
+            requestAnimationFrame(mark);
+          });
+        }, { once: true });
+      });
+    }, { once: true });
+  `;
+  const workerUrl = URL.createObjectURL(
+    new Blob([source], { type: "text/javascript" }),
+  );
+  const worker = new Worker(workerUrl, { type: "module" });
   const channel = new MessageChannel();
   const hostControl = new MessageChannel();
   const endpoint = 1n;
@@ -428,6 +458,7 @@ export async function observeStalledReceiver(
   let world: WorldReference | undefined;
   let session: bigint | undefined;
   let lastDelivery = 0n;
+  let lastHealthyMs = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const send = (bytes: Uint8Array<ArrayBuffer>) =>
     channel.port1.postMessage(
@@ -438,6 +469,7 @@ export async function observeStalledReceiver(
     return await new Promise<{
       delivered: number;
       frames: number;
+      lastHealthyMs: number;
       error: string;
     }>((resolve, reject) => {
       timer = setTimeout(
@@ -555,9 +587,17 @@ export async function observeStalledReceiver(
                 );
               }
               frames++;
+              if (frames === 1)
+                worker.postMessage("advance to delivery deadline");
             }
+          } else if (data.type === "clock") {
+            lastHealthyMs = data.elapsed;
+            if (lastHealthyMs >= 30_000)
+              throw new Error(
+                "Stalled receiver remained connected at the deadline",
+              );
           } else if (data.type === "error") {
-            resolve({ delivered, frames, error: data.message });
+            resolve({ delivered, frames, lastHealthyMs, error: data.message });
           } else if (data.type !== "credit") {
             // This probe sends three messages, far within its ingress credit.
             throw new Error(`Unexpected worker envelope: ${data.type}`);
@@ -587,5 +627,6 @@ export async function observeStalledReceiver(
     hostControl.port1.postMessage({ type: "dispose", connection: endpoint });
     worker.terminate();
     hostControl.port1.close();
+    URL.revokeObjectURL(workerUrl);
   }
 }

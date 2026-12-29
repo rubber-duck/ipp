@@ -1,5 +1,6 @@
 //! Publication-fenced Canvas image planning, rasterization and lifetime.
 
+use super::super::canvas::draw::CanvasRedraw;
 use super::super::canvas::scene::{CanvasScene, OutputContentStamp};
 use super::super::retained::surface_paint::CANVAS_SURFACE;
 use super::super::statistics::RenderFrameWork;
@@ -380,7 +381,7 @@ impl<D: RenderDevice> RenderService<D> {
                         },
                         stats,
                         None,
-                        region.map(|rect| next_damage.logical_region(rect)),
+                        region.map(|rect| CanvasRedraw::cache(next_damage.logical_region(rect))),
                     )
                 });
 

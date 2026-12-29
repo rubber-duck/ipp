@@ -135,6 +135,7 @@ export interface SpecimenInteraction {
   readonly client: Client;
   readonly input: GuiPhysicalContext;
   control(name: string): GuiControlHandle;
+  frame(): Promise<void>;
   capture(): Promise<PresentedCapture>;
 }
 
@@ -352,7 +353,7 @@ export class SpecimenSession {
     section: (interaction: SpecimenInteraction) => Promise<T>,
   ): Promise<T> {
     return present(this.binding, async (view) => {
-      await this.settled(view);
+      await this.frame(view);
       const input = await this.options.host.input.open(view);
       try {
         return await section({
@@ -363,6 +364,7 @@ export class SpecimenSession {
             check(handle, `No declared control named ${name}`);
             return handle;
           },
+          frame: () => this.frame(view),
           capture: () => this.settled(view),
         });
       } finally {
@@ -472,6 +474,22 @@ export class SpecimenSession {
     }
   }
 
+  /** State-only barriers still require an evaluated canvas and completed draw.
+   * Keep the two matching pixel captures for visual assertions. */
+  private async frame(view: PresentationView): Promise<void> {
+    const deadline = performance.now() + 10_000;
+    do {
+      const started = this.batches.started;
+      const frame = await this.options.host.presentation.frame(view, {
+        afterOutputs: [this.output],
+      });
+      check(frame.failedDrawCalls === 0, "Specimen frame has a failed draw");
+      if (this.batches.started === started && this.batches.pending === 0)
+        return;
+    } while (performance.now() < deadline);
+    throw new Error("Specimen declarations did not settle");
+  }
+
   /**
    * Settled paint: two identical frames with none of this root's writes
    * started or pending between them, because a VirtualList declares its
@@ -501,8 +519,10 @@ export class SpecimenSession {
       } while (after !== 0n);
       return records;
     };
-    const focus = (await collection("guiFocus")) as GuiFocusRecord[];
-    const pointers = (await collection("guiPointers")) as GuiPointerRecord[];
+    const [focus, pointers] = await Promise.all([
+      collection("guiFocus") as Promise<GuiFocusRecord[]>,
+      collection("guiPointers") as Promise<GuiPointerRecord[]>,
+    ]);
     if (!focus.length && !pointers.length) return [];
     const { entities } = await this.client.inspect();
     const name = (entity: bigint) =>

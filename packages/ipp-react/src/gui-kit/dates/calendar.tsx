@@ -1,6 +1,7 @@
 import { Children, Entity, PresentationGate } from "../../components.js";
 import { Behavior, Group, Layout } from "../../gui/components.js";
 import { useEntityId } from "../../scope/identity.js";
+import { useGuiKit } from "../kit.js";
 import { Button } from "../button.js";
 import { Column, Row, type ContainerProps } from "../layout.js";
 import { TextLine } from "../text.js";
@@ -60,6 +61,7 @@ export function Calendar(props: CalendarProps) {
     ...layout
   } = props;
   const id = useEntityId(providedId);
+  const { spacing } = useGuiKit();
   const regional = new Intl.Locale(locale) as Intl.Locale & {
     getWeekInfo?: () => { firstDay: number };
     weekInfo?: { firstDay: number };
@@ -151,7 +153,7 @@ export function Calendar(props: CalendarProps) {
     });
   }
   return (
-    <Column {...layout} id={id}>
+    <Column gap="label" {...layout} id={id}>
       <Row>
         {monthButton(-12, "previous-year", "«", "Previous year")}
         {monthButton(-1, "previous", "‹", "Previous month")}
@@ -163,21 +165,21 @@ export function Calendar(props: CalendarProps) {
         {monthButton(1, "next", "›", "Next month")}
         {monthButton(12, "next-year", "»", "Next year")}
       </Row>
-      <Row gap={0}>
+      <Row gap="compact">
         {weekNames.map((name, index) => (
           <TextLine key={index} flex={1} text={name} />
         ))}
       </Row>
       <Entity id={`${id}/days`}>
         <PresentationGate open />
-        <Layout kind={2} fit_height />
+        <Layout kind={2} gap={spacing.compact} fit_height />
         <Behavior semantic_label={monthFormat.format(civilInstant(first))} />
         <Group axis={0} selection={0} />
         <Children>
           {Array.from(
             { length: Math.ceil((offset + length) / 7) },
             (_, week) => (
-              <Row key={week} gap={0}>
+              <Row key={week} gap="compact">
                 {Array.from({ length: 7 }, (_, column) => {
                   const n = week * 7 + column - offset + 1;
                   if (n < 1 || n > length)

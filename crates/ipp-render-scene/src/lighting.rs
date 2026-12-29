@@ -187,6 +187,16 @@ impl LightCatalog {
         Ok(catalog)
     }
 
+    /// Shadow requests omitted from the bounded shadow atlas.
+    pub fn unshadowed_lights(&self) -> u32 {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.light.cast_shadows && candidate.shadow.is_none())
+            .count()
+            .try_into()
+            .unwrap_or(u32::MAX)
+    }
+
     /// Whether receivers need their own light selection.
     pub fn over_capacity(&self) -> bool {
         self.candidates.len() > MAX_DOMAIN_LIGHTS

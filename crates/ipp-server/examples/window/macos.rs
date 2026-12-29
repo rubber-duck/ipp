@@ -13,6 +13,7 @@ pub(crate) struct Window {
     layer: Handle,
     pump: unsafe extern "C" fn(Handle, *mut WindowEvent, u32) -> u32,
     close: unsafe extern "C" fn(Handle),
+    text: unsafe extern "C" fn(Handle, u32, f64, f64, f64, f64),
     resize: unsafe extern "C" fn(Handle, u32, u32),
     #[cfg(feature = "instrumentation")]
     test: unsafe extern "C" fn(Handle, u32, f64, f64),
@@ -39,7 +40,7 @@ impl Window {
         // SAFETY: The bundled shim exports these exact C signatures. The library
         // is retained through window destruction, all calls are on the main
         // thread, and the opaque handle has one owner with no shared mutation.
-        let (open, layer, pump, close, resize) = unsafe {
+        let (open, layer, pump, close, resize, text) = unsafe {
             (
                 std::mem::transmute::<*const c_void, unsafe extern "C" fn() -> Handle>(symbol(
                     c"ipp_window_open",
@@ -57,6 +58,10 @@ impl Window {
                 std::mem::transmute::<*const c_void, unsafe extern "C" fn(Handle, u32, u32)>(
                     symbol(c"ipp_window_resize")?,
                 ),
+                std::mem::transmute::<
+                    *const c_void,
+                    unsafe extern "C" fn(Handle, u32, f64, f64, f64, f64),
+                >(symbol(c"ipp_window_text")?),
             )
         };
         #[cfg(feature = "instrumentation")]
@@ -80,6 +85,7 @@ impl Window {
             layer,
             pump,
             close,
+            text,
             resize,
             #[cfg(feature = "instrumentation")]
             test,
@@ -92,6 +98,12 @@ impl Window {
         // SAFETY: This exclusive main-thread window owns its layer. The shim
         // retains no borrowed pointers and EGL observes the next drawable size.
         unsafe { (self.resize)(self.handle, width, height) };
+    }
+
+    pub(crate) fn text_owner(&mut self, token: u32, [x, y, width, height]: [f64; 4]) {
+        // SAFETY: The exclusive main-thread handle is live and owns its view.
+        // All other arguments are scalars. No Rust memory is borrowed or retained.
+        unsafe { (self.text)(self.handle, token, x, y, width, height) };
     }
 
     pub(crate) fn layer(&self) -> Handle {

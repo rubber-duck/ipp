@@ -94,6 +94,9 @@ impl RenderProfileCapture {
                     }),
                     scope: match sample.scope {
                         Scope::Frame => ProfileGpuScope::Frame,
+                        Scope::Camera => ProfileGpuScope::Camera,
+                        Scope::Canvas => ProfileGpuScope::Canvas,
+                        Scope::Shadow => ProfileGpuScope::Shadow,
                         Scope::Surface => ProfileGpuScope::Surface,
                         Scope::Atlas => ProfileGpuScope::Atlas,
                         Scope::CacheRepaint => ProfileGpuScope::CacheRepaint,

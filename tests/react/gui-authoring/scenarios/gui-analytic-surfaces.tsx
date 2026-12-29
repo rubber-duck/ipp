@@ -1,4 +1,5 @@
 /** Analytic curved coverage against sampled images and independent headless-free rays. */
+import type { PaintImage } from "../support/paint-types.js";
 import type {
   Client,
   HostClientBase,
@@ -89,13 +90,7 @@ export async function guiAnalyticSurfaces(
   contract: Contract,
   assets: GuiPaintAssets,
 ) {
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const observations: unknown[] = [];
   const errors: Error[] = [];
   const world = (await host.createWorld({ selectedSystems: SYSTEMS }))
@@ -263,7 +258,7 @@ export async function guiAnalyticSurfaces(
       label,
       width: 400,
       height: 300,
-      pixels: [...new Uint8Array(frame.pixels)],
+      pixels: new Uint8Array(frame.pixels),
       sequence: frame.sequence,
     });
   };

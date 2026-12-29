@@ -109,6 +109,7 @@ pub(super) struct CameraScene<'a> {
     pub lighting: Lighting,
     pub camera_pose: [f32; 16],
     pub shadow_grid: u32,
+    pub unshadowed_lights: u32,
     pub shadow_views: Vec<(u32, [f32; 16])>,
     pub casters: Vec<Batch<'a>>,
     pub caster_instances: Vec<Instance>,
@@ -143,8 +144,13 @@ impl Scene {
             .output(publication, output)
             .and_then(|chunk| chunk.data::<CameraPublication>())
             .ok_or(RenderError::Draw("WebGPU requires a valid Camera output"))?;
+        #[cfg(feature = "instrumentation")]
+        let stage = ipp_core::profiling::CpuTraceScope::new("WebGpuRenderService.lighting");
         let lights = LightCatalog::prepare(host, &mut self.traversal, output, publication, camera)
             .map_err(|_| RenderError::Draw("Invalid Camera lighting domain"))?;
+        #[cfg(feature = "instrumentation")]
+        drop(stage);
+
         let shadow_views = lights.shadow_views().collect::<Vec<_>>();
         let mut casters = Vec::new();
         let mut caster_instances = Vec::new();
@@ -184,7 +190,7 @@ impl Scene {
                 .placement
                 .render_matrix()
                 .map_err(|_| RenderError::Draw("Invalid spatial placement"))?;
-            for surface in camera::surfaces(host, source, output, placement) {
+            for surface in camera::surfaces(host, &visit, &frustum, output, placement) {
                 transparency.push(
                     surface.model,
                     surface.entity,
@@ -487,6 +493,7 @@ impl Scene {
             camera_pose,
             plots,
             shadow_grid: lights.shadow_grid(),
+            unshadowed_lights: lights.unshadowed_lights(),
             shadow_views,
             casters,
             caster_instances,

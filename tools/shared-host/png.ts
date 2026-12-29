@@ -1,24 +1,15 @@
 /** Lossless 8-bit RGBA PNG output and 8-bit PNG input for captures and references. */
-import { deflateSync, inflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 import type { RgbaImage } from "./images.js";
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
-  let value = index;
-  for (let bit = 0; bit < 8; bit++)
-    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-  return value >>> 0;
-});
-
 function chunk(type: string, data: Uint8Array): Buffer {
-  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
-  let crc = 0xffffffff;
-  for (const byte of body) crc = CRC_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
-  const frame = Buffer.alloc(body.length + 8);
+  const frame = Buffer.allocUnsafe(data.length + 12);
   frame.writeUInt32BE(data.length, 0);
-  body.copy(frame, 4);
-  frame.writeUInt32BE((crc ^ 0xffffffff) >>> 0, body.length + 4);
+  frame.write(type, 4, 4, "ascii");
+  frame.set(data, 8);
+  frame.writeUInt32BE(crc32(frame.subarray(4, -4)), frame.length - 4);
   return frame;
 }
 
@@ -48,7 +39,7 @@ export function encodePng(image: RgbaImage): Buffer {
   return Buffer.concat([
     Buffer.from(SIGNATURE),
     chunk("IHDR", header),
-    chunk("IDAT", deflateSync(scanlines, { level: 6 })),
+    chunk("IDAT", deflateSync(scanlines, { level: 2 })),
     chunk("IEND", new Uint8Array()),
   ]);
 }

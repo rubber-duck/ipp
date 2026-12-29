@@ -1,6 +1,7 @@
 import {
   canvasOutput,
   outputProducer,
+  sameOutputReference,
   type AttachmentEffect,
   type AttachmentReceipt,
   type BatchOutcome,
@@ -268,8 +269,10 @@ class AttachmentRecord {
   private retirementEpoch = 0;
   private current: AttachmentReceipt | undefined;
   private currentIdentity: string | undefined;
-  /** The output last bound for the child's acknowledged output declaration. */
-  private boundOutput: { witness: string; output: OutputReference } | undefined;
+  /** Exact output references need no symbolic declaration witness. */
+  private boundOutput:
+    | { witness: string | undefined; output: OutputReference }
+    | undefined;
   /** Lifecycle watch on the bound output component in the child World. */
   private outputTracking: OutputTracking | undefined;
   /** Set once output tracking ended; later reconciles always bind again. */
@@ -714,46 +717,47 @@ class AttachmentRecord {
     if (description.attachment.mode === "surface-canvas")
       return canvasOutput(this.world!);
     const selector = description.attachment.output;
-    const kind = "camera";
-    if ("world" in selector) {
-      if (!sameWorld(selector.world, this.world!) || selector.kind !== kind)
-        throw new Error(
-          "Attached output must belong to the exact child World and mode",
-        );
-      this.releaseOutputTracking();
-      return this.parent.group.host.resolveOutput(selector);
-    }
-    // Binding resolves the output's current incarnation. A reused binding
-    // needs the same acknowledged output declaration in the child root and a
-    // lifecycle watch on the output component showing the bound incarnation
-    // is still current, so child commits that leave both alone need no Host
-    // round trip. Another writer's replacement or removal of the component
-    // changes the watched incarnation and schedules a rebind. When tracking is unavailable or has ended, every
-    // reconcile binds again.
+    const explicit = "world" in selector;
+    if (
+      explicit &&
+      (!sameWorld(selector.world, this.world!) || selector.kind !== "camera")
+    )
+      throw new Error(
+        "Attached output must belong to the exact child World and mode",
+      );
+
+    // Both selectors need a live watch on the producer incarnation. An exact
+    // reference must still name that same output. A symbolic selector also
+    // needs an unchanged acknowledged declaration and may bind a replacement.
     const commits = this.scope!.container.commits;
-    const entity = commits.resolveEntity(selector.entity);
-    const witness = commits.outputWitness(selector.entity);
-    const component = this.child!.components.Camera?.id;
+    const entity = explicit
+      ? selector.entity
+      : commits.resolveEntity(selector.entity);
+    const witness = explicit
+      ? undefined
+      : commits.outputWitness(selector.entity);
     const bound = this.boundOutput;
     if (
-      witness !== undefined &&
-      bound?.witness === witness &&
-      bound.output.kind === kind &&
-      outputProducer(bound.output)?.entity === entity &&
-      this.outputCurrent(bound.output)
+      bound &&
+      this.outputCurrent(bound.output) &&
+      (explicit
+        ? sameOutputReference(bound.output, selector)
+        : witness !== undefined &&
+          bound.witness === witness &&
+          outputProducer(bound.output)?.entity === entity)
     )
       return bound.output;
+
     this.boundOutput = undefined;
-    const output = await this.parent.group.host.bindOutput(
-      this.world!,
-      entity,
-      kind,
-    );
-    if (witness !== undefined && component !== undefined)
+    const host = this.parent.group.host;
+    const output = explicit
+      ? await host.resolveOutput(selector)
+      : await host.bindOutput(this.world!, entity, "camera");
+    const component = this.child!.components.Camera?.id;
+    if ((explicit || witness !== undefined) && component !== undefined)
       await this.trackOutput(entity, component);
     else this.releaseOutputTracking();
-    if (witness !== undefined && this.outputCurrent(output))
-      this.boundOutput = { witness, output };
+    if (this.outputCurrent(output)) this.boundOutput = { witness, output };
     return output;
   }
 
@@ -1117,6 +1121,10 @@ class AttachmentRecord {
     try {
       await this.preparing;
       await this.pending;
+      // An earlier anchor change can still be releasing its detached receipt
+      // through the shared writer. Leave the current attachment in place.
+      // The composition group already observes retirement errors.
+      await Promise.allSettled([...this.retirement.values()]);
       if (!this.completed) {
         const errors: unknown[] = [];
         if (this.scope) {

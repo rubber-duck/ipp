@@ -82,13 +82,6 @@ export interface DefaultSkinEnvironment {
   record(value: object): Promise<void>;
 }
 
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(text);
-}
-
 /**
  * Declare, capture and probe every specimen in its own temporary World, one
  * after another on the Host's surface, and fail with every unmet probe.
@@ -140,7 +133,7 @@ export async function defaultSkin(
         name,
         width: capture.image.width,
         height: capture.image.height,
-        rgba: base64(capture.image.pixels),
+        rgba: capture.image.pixels.toBase64(),
       });
       const results: ProbeResult[] = probe(name, capture.image);
       await environment.record({
@@ -184,7 +177,7 @@ export async function defaultSkin(
           name,
           width: image.width,
           height: image.height,
-          rgba: base64(image.pixels),
+          rgba: image.pixels.toBase64(),
         }),
     );
     await environment.record({
@@ -210,7 +203,7 @@ export async function defaultSkin(
           name,
           width: image.width,
           height: image.height,
-          rgba: base64(image.pixels),
+          rgba: image.pixels.toBase64(),
         }),
     );
     await environment.record({ specimen: "overlap", results: overlap });

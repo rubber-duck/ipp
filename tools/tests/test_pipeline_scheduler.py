@@ -1,6 +1,7 @@
 """Concurrent step scheduling and browser device ownership."""
 
 from contextlib import redirect_stderr
+from functools import cache
 import io
 import json
 import os
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline.artifacts import source_identity
 from pipeline.cli import main, make_plan, parser
 from pipeline.environment import Requirement, probe
 from pipeline.model import ROOT, Plan, Task
@@ -25,8 +27,27 @@ from pipeline.runner import (
     scheduler_widths,
 )
 
-# Records the wall-clock interval of a step for overlap assertions.
-TIMED = "import pathlib,time; s=time.time(); time.sleep({seconds}); pathlib.Path('times').mkdir(exist_ok=True); pathlib.Path('times/{id}').write_text(f'{{s}} {{time.time()}}')"
+# Measure real subprocess intervals. Where overlap matters, a child waits for
+# its peer to start. Others wait for the runner to publish a specific outcome.
+OBSERVE_STEP = """
+import json, os, sys, time
+from pathlib import Path
+
+name, peer, until = json.loads(sys.argv[1])
+start = time.monotonic_ns()
+summary = Path(os.environ["IPP_PIPELINE_RUN"]) / "summary.json"
+output = Path("target") / name
+output.with_suffix(".ready").touch()
+while peer and not (Path("target") / peer).with_suffix(".ready").exists():
+    time.sleep(0.005)
+while True:
+    steps = json.loads(summary.read_text())["steps"]
+    states = {step["id"]: step["status"] for step in steps}
+    if states[name] == "running" and (not until or states[until[0]] == until[1]):
+        break
+    time.sleep(0.005)
+output.write_text(json.dumps({"interval": [start, time.monotonic_ns()], "states": states}))
+"""
 
 
 class Fixture(unittest.TestCase):
@@ -57,13 +78,15 @@ class Fixture(unittest.TestCase):
     def command(self, id_, source, dependencies=(), **options):
         return Task(id_, id_, (sys.executable, "-c", source), dependencies, **options)
 
-    def timed(self, id_, seconds, dependencies=(), **options):
-        source = TIMED.format(seconds=seconds, id=id_)
-        return self.command(id_, source, dependencies, **options)
+    def observe(self, id_, dependencies=(), *, peer=None, until=None, **options):
+        command = (sys.executable, "-c", OBSERVE_STEP, json.dumps([id_, peer, until]))
+        return Task(id_, id_, command, dependencies, timeout=10, **options)
+
+    def observation(self, id_):
+        return json.loads((self.root / "target" / id_).read_text())
 
     def interval(self, id_):
-        start, end = (self.root / "times" / id_).read_text().split()
-        return float(start), float(end)
+        return self.observation(id_)["interval"]
 
     def overlap(self, first, second):
         a, b = self.interval(first), self.interval(second)
@@ -87,26 +110,51 @@ class SchedulerTests(Fixture):
         report = self.run_tasks([self.command("ok", "pass")])
         cores = os.process_cpu_count() or 1
         self.assertEqual(report["scheduler"]["availableCores"], cores)
-        self.assertEqual(report["scheduler"]["steps"], max(2, cores // 2))
+        self.assertEqual(report["scheduler"]["steps"], scheduler_widths()["steps"])
         self.assertGreaterEqual(report["scheduler"]["browser"], 1)
         self.assertEqual(report["scheduler"]["cargo"], 1)
         saved = json.loads((Path(report["directory"]) / "summary.json").read_text())
         self.assertEqual(saved["scheduler"], report["scheduler"])
         self.assertEqual(saved["version"], 2)
 
+    def test_browser_concurrency_is_bounded_and_leaves_capacity_for_other_steps(self):
+        for cores, steps, browsers in [
+            (1, 2, 1),
+            (2, 2, 1),
+            (4, 4, 2),
+            (8, 8, 4),
+            (9, 9, 5),
+            (10, 11, 6),
+            (12, 11, 6),
+            (32, 17, 6),
+        ]:
+            with (
+                self.subTest(cores=cores),
+                patch("os.process_cpu_count", return_value=cores),
+            ):
+                widths = scheduler_widths()
+                self.assertEqual(widths["steps"], steps)
+                self.assertEqual(widths["browser"], browsers)
+                self.assertGreater(widths["steps"], browsers)
+                self.assertEqual(widths["cargo"], 1)
+                self.assertEqual(scheduler_widths(serial=True)["browser"], 1)
+
     def test_live_runs_are_serial(self):
         report = self.run_tasks(
-            [self.timed("one", 0.3), self.timed("two", 0.3)], live=True
+            [self.observe("one"), self.observe("two"), self.observe("three", ("two",))],
+            live=True,
         )
+        self.assertEqual(report["status"], "passed")
         self.assertTrue(report["scheduler"]["serial"])
+        self.assertEqual(self.observation("one")["states"]["two"], "pending")
         self.assertFalse(self.overlap("one", "two"))
 
     def test_independent_steps_overlap_and_dependents_wait(self):
         tasks = [
-            self.timed("slow", 1.0),
-            self.timed("quick", 0.6),
-            self.timed("after-slow", 0.1, ("slow",)),
-            self.timed("after-both", 0.1, ("slow", "quick")),
+            self.observe("slow", until=("quick", "passed")),
+            self.observe("quick", peer="slow"),
+            self.observe("after-slow", ("slow",)),
+            self.observe("after-both", ("slow", "quick")),
         ]
         report = self.run_tasks(tasks)
         self.assertEqual(report["status"], "passed")
@@ -131,35 +179,54 @@ class SchedulerTests(Fixture):
     def test_cargo_steps_never_overlap(self):
         report = self.run_tasks(
             [
-                self.timed("cargo-a", 0.5, requirements=("rust",)),
-                self.timed("cargo-b", 0.5, requirements=("rust", "wasm")),
-                self.timed("node", 0.8, requirements=("node",)),
+                self.observe("cargo-a", peer="node", requirements=("rust",)),
+                self.observe("cargo-b", requirements=("rust", "wasm")),
+                self.observe("node", peer="cargo-a", requirements=("node",)),
             ]
         )
         self.assertEqual(report["status"], "passed")
+        self.assertEqual(self.observation("cargo-a")["states"]["cargo-b"], "pending")
         self.assertFalse(self.overlap("cargo-a", "cargo-b"))
         self.assertTrue(self.overlap("node", "cargo-a"))
+
+    def test_prerequisite_gets_cargo_before_a_leaf_and_unlocks_parallel_work(self):
+        tasks = [
+            self.observe("suite", peer="client", requirements=("rust",)),
+            self.observe("generator", requirements=("rust",)),
+            self.observe("client", ("generator",), peer="suite"),
+        ]
+        report = self.run_tasks(tasks)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(self.observation("generator")["states"]["suite"], "pending")
+        self.assertEqual(self.observation("suite")["states"]["generator"], "passed")
+        self.assertTrue(self.overlap("suite", "client"))
+        self.assertEqual(
+            [step["id"] for step in report["steps"]], [t.id for t in tasks]
+        )
 
     def test_browser_steps_respect_the_browser_width(self):
         widths = {**scheduler_widths(), "steps": 4, "browser": 1}
         with patch("pipeline.runner.scheduler_widths", return_value=widths):
             report = self.run_tasks(
                 [
-                    self.timed("browser-a", 0.5, requirements=("browser",)),
-                    self.timed("browser-b", 0.5, requirements=("browser",)),
-                    self.timed("other", 0.8),
+                    self.observe("browser-a", peer="other", requirements=("browser",)),
+                    self.observe("browser-b", requirements=("browser",)),
+                    self.observe("other", peer="browser-a"),
                 ]
             )
         self.assertEqual(report["status"], "passed")
+        self.assertEqual(
+            self.observation("browser-a")["states"]["browser-b"], "pending"
+        )
         self.assertFalse(self.overlap("browser-a", "browser-b"))
         self.assertTrue(self.overlap("other", "browser-a"))
 
     def test_failures_block_dependents_while_independent_work_continues(self):
         tasks = [
             self.command("failure", "import sys; sys.exit(3)"),
-            self.timed("independent", 0.8),
+            self.observe("independent", until=("failure", "failed")),
             self.command("blocked", "raise SystemExit('must not run')", ("failure",)),
-            self.timed("after-independent", 0.1, ("independent",)),
+            self.observe("after-independent", ("independent",)),
         ]
         report = self.run_tasks(tasks)
         self.assertEqual(
@@ -173,7 +240,7 @@ class SchedulerTests(Fixture):
     def test_fail_fast_stops_new_starts_and_lets_running_steps_finish(self):
         tasks = [
             self.command("timeout", "import time; time.sleep(60)", timeout=1),
-            self.timed("running", 2.0),
+            self.observe("running", until=("timeout", "failed")),
             self.command("blocked", "pass", ("timeout",)),
             self.command("later", "pass", ("running",)),
         ]
@@ -185,16 +252,11 @@ class SchedulerTests(Fixture):
         self.assertEqual(retry, ["timeout", "blocked", "later"])
 
     def test_summary_stays_valid_json_while_steps_run(self):
-        reader = "import json,os,pathlib,time; time.sleep(0.3); report=json.loads((pathlib.Path(os.environ['IPP_PIPELINE_RUN'])/'summary.json').read_text()); pathlib.Path('{id}').write_text(json.dumps([s['status'] for s in report['steps']]))"
-        tasks = [
-            self.command(f"reader-{index}", reader.format(id=f"reader-{index}"))
-            for index in range(4)
-        ]
+        tasks = [self.observe(f"reader-{index}") for index in range(4)]
         report = self.run_tasks(tasks)
         self.assertEqual(report["status"], "passed")
-        for index in range(4):
-            seen = json.loads((self.root / f"reader-{index}").read_text())
-            self.assertEqual(seen[index], "running")
+        for task in tasks:
+            self.assertEqual(self.observation(task.id)["states"][task.id], "running")
 
     @unittest.skipIf(
         os.name == "nt",
@@ -202,7 +264,14 @@ class SchedulerTests(Fixture):
     )
     def test_cancellation_terminates_every_running_tree(self):
         descendant = "from pathlib import Path; import os,signal,sys,time; signal.signal(signal.SIGTERM, lambda *_: (Path(f'stopped-{sys.argv[1]}').touch(), os._exit(0))); Path(f'ready-{sys.argv[1]}').touch(); time.sleep(60)"
-        parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{descendant!r},'NAME']); time.sleep(60)"
+        # Reap the descendant after group termination. An exiting parent can
+        # otherwise race the runner's final hard kill against the marker write.
+        parent = f"""
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: None)
+child = subprocess.Popen([sys.executable, "-c", {descendant!r}, "NAME"])
+sys.exit(child.wait())
+"""
         cancel = threading.Event()
 
         def stop_when_ready():
@@ -232,6 +301,7 @@ class SchedulerTests(Fixture):
         self.assertEqual(
             [step["status"] for step in report["steps"]],
             ["cancelled", "cancelled", "cancelled"],
+            [step.get("error") for step in report["steps"]],
         )
         self.assertEqual(report["status"], "cancelled")
 
@@ -347,6 +417,9 @@ class BrowserDeviceTests(Fixture):
         )
 
     def test_retry_inherits_the_device_unless_hardware_overrides_it(self):
+        # Only the report and CLI flags vary across these retries. Hash the
+        # real checkout once, keeping the snapshot local to this test.
+        self.enterContext(patch("pipeline.cli.source_identity", cache(source_identity)))
         report = self.root / "summary.json"
         for previous, extra, expected in (
             ("vulkan", [], "vulkan"),
@@ -486,24 +559,34 @@ class BrowserDeviceTests(Fixture):
         refused = ValueError(
             "Error: Hardware WebGL required; received renderer ANGLE (SwiftShader)"
         )
-        for results, expected, probes in (
-            ({"vulkan": self.hardware_probe("RADV NAVI48")}, "vulkan", ["vulkan"]),
+        metal = self.hardware_probe("ANGLE Metal Renderer: Apple M4")
+        vulkan = self.hardware_probe("RADV NAVI48")
+        for system, results, expected, probes in (
+            ("Darwin", {"metal": metal}, "metal", ["metal"]),
             (
+                "Darwin",
+                {"metal": refused, "vulkan": vulkan},
+                "vulkan",
+                ["metal", "vulkan"],
+            ),
+            ("Linux", {"vulkan": vulkan}, "vulkan", ["vulkan"]),
+            (
+                "Linux",
                 {"vulkan": refused, "gl-egl": self.hardware_probe("AMD radeonsi")},
                 "gl-egl",
                 ["vulkan", "gl-egl"],
             ),
             (
-                {
-                    "vulkan": refused,
-                    "gl-egl": refused,
-                    "metal": self.hardware_probe("ANGLE Metal Renderer: Apple M4"),
-                },
+                "Linux",
+                {"vulkan": refused, "gl-egl": refused, "metal": metal},
                 "metal",
                 ["vulkan", "gl-egl", "metal"],
             ),
         ):
-            with self.subTest(expected=expected):
+            with (
+                self.subTest(system=system, expected=expected),
+                patch("pipeline.environment.platform.system", return_value=system),
+            ):
                 report, probed, inspect, console = self.run_browser_plan(results)
                 self.assertEqual(probed, probes)
                 self.assertEqual(self.seen(), expected)
@@ -525,9 +608,10 @@ class BrowserDeviceTests(Fixture):
         refused = ValueError(
             "noise\nError: Hardware WebGL required; received renderer llvmpipe"
         )
-        report, probed, inspect, console = self.run_browser_plan(
-            {"vulkan": refused, "gl-egl": refused, "metal": refused}
-        )
+        with patch("pipeline.environment.platform.system", return_value="Linux"):
+            report, probed, inspect, console = self.run_browser_plan(
+                {"vulkan": refused, "gl-egl": refused, "metal": refused}
+            )
         self.assertEqual(probed, ["vulkan", "gl-egl", "metal"])
         self.assertIsNone(self.seen())
         self.assertEqual(report["browser"]["device"], "software")

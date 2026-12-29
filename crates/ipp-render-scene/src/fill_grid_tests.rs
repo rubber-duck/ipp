@@ -1,4 +1,8 @@
-use super::{cross, fill_grid};
+use super::fill_grid;
+
+fn cross(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
 
 #[test]
 fn certified_and_boundary_cells_preserve_the_triangle_union_and_its_hole() {
@@ -24,10 +28,16 @@ fn certified_and_boundary_cells_preserve_the_triangle_union_and_its_hole() {
     let ids = &grid[2 + cells.len()..];
     assert!(cells.iter().any(|c| c[1] == 0.0 && c[2] == 1.0));
     assert!(cells.iter().any(|c| c[1] == 0.0 && c[2] == 0.0));
+
+    // Both scans use the same vertices for every sample.
+    let triangles: Vec<_> = triangles
+        .iter()
+        .map(|t| t.map(|p| p.map(f64::from)))
+        .collect();
     for j in 0..128 {
         for i in 0..128 {
             let p = [f64::from(i) * 0.125, f64::from(j) * 0.125];
-            let inside = |&[a, b, c]: &[[f32; 2]; 3]| {
+            let inside = |&[a, b, c]: &[[f64; 2]; 3]| {
                 cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
             };
             let [first, n, base, _] = cells

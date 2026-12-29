@@ -15,13 +15,6 @@ import {
 } from "../optical-material/context-scene.js";
 import type { RgbaImage } from "../../../../tools/shared-host/images.js";
 
-function base64(bytes: Uint8Array) {
-  let value = "";
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    value += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(value);
-}
-
 function encoded(value: number) {
   return Math.round(
     255 *
@@ -62,7 +55,7 @@ export async function exerciseOpticalContext(
       name,
       width: frame.width,
       height: frame.height,
-      rgba: base64(frame.pixels),
+      rgba: frame.pixels.toBase64(),
     });
   try {
     await present(session.binding, async (view) => {

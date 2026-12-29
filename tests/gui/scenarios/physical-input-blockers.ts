@@ -354,7 +354,7 @@ export async function preparePhysicalBlockers(
         result,
         presses,
         blocker,
-        image: { width: 96, height: 64, pixels: [...pixels] },
+        image: { width: 96, height: 64, pixels },
       };
     },
     async close() {

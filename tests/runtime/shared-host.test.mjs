@@ -164,6 +164,20 @@ test("shared Host discovery and private font survive owner changes with two Reac
       0,
       "sessions release their Worlds",
     );
+    const input = JSON.parse(
+      await cli(
+        "run",
+        "tests/runtime/drivers/native-input.tsx",
+        "--out",
+        join(evidence, "input"),
+      ),
+    );
+    assert.equal(input.files.length, 3, "focus, marked and committed captures");
+    assert.equal(
+      (await observer.listWorlds()).length,
+      0,
+      "input client releases its World",
+    );
     await observer.close();
     observer = undefined;
     await stopHost(state);

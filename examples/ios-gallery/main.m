@@ -84,12 +84,21 @@ static void recordLaunch(NSURL *documents) {
         [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
                                              inDomains:NSUserDomainMask]
             .firstObject;
+    UIView *webContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    webContainer.clipsToBounds = YES;
+    webContainer.userInteractionEnabled = NO;
+    webContainer.accessibilityElementsHidden = YES;
+    [self.view insertSubview:webContainer atIndex:0];
+    NSString *pages = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"WebPages"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       @autoreleasepool {
         recordLaunch(documents);
+        const IPPIosWebPage browserPages[] = {{"gallery:signal", "signal.html"}};
+        const IPPIosWebContent web = {(__bridge void *)webContainer,
+                                       pages.fileSystemRepresentation, browserPages, 1};
         if (!ipp_ios_run(layer, assets.fileSystemRepresentation,
                          documents.fileSystemRepresentation, 47681,
-                         gallerySources, sizeof(gallerySources) / sizeof(gallerySources[0]))) {
+                         gallerySources, sizeof(gallerySources) / sizeof(gallerySources[0]), &web)) {
           dispatch_async(dispatch_get_main_queue(), ^{
             self.title = @"Metal Host failed";
             UILabel *error = [[UILabel alloc] initWithFrame:self.view.bounds];

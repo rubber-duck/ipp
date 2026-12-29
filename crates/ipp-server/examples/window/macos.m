@@ -29,12 +29,19 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
 }
 @end
 
-@interface IppView : NSView <NSWindowDelegate> {
+@interface IppView : NSView <NSWindowDelegate, NSTextInputClient> {
     IppWindowEvent events[256];
     NSUInteger count;
     NSSize lastSize;
     CGFloat lastScale;
+    uint32_t textOwner;
+    NSString *mark;
+    NSRange selection;
+    NSRect caret;
 }
+- (void)setTextOwner:(uint32_t)owner caret:(NSRect)bounds;
+- (void)cancelMark;
+- (void)key:(uint32_t)code shift:(BOOL)shift;
 - (void)enqueue:(IppWindowEvent)event;
 - (void)metrics;
 - (uint32_t)drain:(IppWindowEvent *)output capacity:(uint32_t)capacity;
@@ -46,16 +53,22 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
 - (BOOL)isFlipped { return YES; }
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 
+- (void)overflow {
+    // Drop the complete burst, including any partially queued UTF-8 string.
+    count = 0;
+    events[count++] = (IppWindowEvent){.kind = 7};
+    lastSize = NSZeroSize;
+    [self setTextOwner:0 caret:NSZeroRect];
+}
+
 - (void)enqueue:(IppWindowEvent)event {
     if (count && event.kind == 1 && events[count - 1].kind == 1) {
         events[count - 1] = event;
         return;
     }
     if (count == 256) {
-        // Lost transitions must release capture/focus before accepting more input.
-        count = 0;
-        events[count++] = (IppWindowEvent){.kind = 7};
-        lastSize = NSZeroSize;
+        [self overflow];
+        if (event.kind != 9) return;
     }
     events[count++] = event;
 }
@@ -64,6 +77,7 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
     CGFloat scale = self.window.backingScaleFactor;
     NSSize size = self.bounds.size;
     if (NSEqualSizes(size, lastSize) && scale == lastScale) return;
+    [self setTextOwner:0 caret:NSZeroRect];
     lastSize = size;
     lastScale = scale;
     self.layer.contentsScale = scale;
@@ -80,6 +94,7 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
 }
 
 - (void)pointer:(NSEvent *)event kind:(uint32_t)kind {
+    if (kind == 2) [self cancelMark];
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     [self enqueue:(IppWindowEvent){.kind = kind, .code = (uint32_t)event.buttonNumber,
         .modifiers = (event.modifierFlags & NSEventModifierFlagShift) != 0,
@@ -98,6 +113,122 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
 - (void)rightMouseUp:(NSEvent *)event { [self pointer:event kind:3]; }
 - (void)otherMouseUp:(NSEvent *)event { [self pointer:event kind:3]; }
 - (void)scrollWheel:(NSEvent *)event { [self pointer:event kind:4]; }
+
+// AppKit only needs the active marked range. Keep committed text, including
+// passwords, on the IPP side of the focus boundary. The local document starts
+// at the current insertion point and contains only provisional text.
+- (void)clearMark {
+    mark = nil;
+    selection = NSMakeRange(0, 0);
+}
+
+- (void)setTextOwner:(uint32_t)owner caret:(NSRect)bounds {
+    if (textOwner != owner) {
+        textOwner = 0;
+        [self clearMark];
+        [self.inputContext discardMarkedText];
+        textOwner = owner;
+    }
+    caret = bounds;
+    [self.inputContext invalidateCharacterCoordinates];
+}
+
+- (void)cancelMark {
+    if (!mark) return;
+    [self clearMark];
+    [self.inputContext discardMarkedText];
+    [self enqueue:(IppWindowEvent){.kind = 12, .code = textOwner}];
+}
+
+- (void)sendText:(NSString *)value kind:(uint32_t)kind {
+    NSData *utf8 = [value dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8.length) { [self cancelMark]; return; }
+    const uint8_t *bytes = utf8.bytes;
+    NSUInteger offset = 0;
+    while (offset < utf8.length) {
+        if (count == 256) { [self overflow]; return; }
+        IppWindowEvent item = {.kind = kind, .code = textOwner,
+            .x = selection.location, .y = NSMaxRange(selection)};
+        NSUInteger end = MIN(utf8.length, offset + sizeof(item.text));
+        if (end < utf8.length) {
+            // Every record is independently decodable. All records of this
+            // value are contiguous and the receiver reassembles them once.
+            while ((bytes[end] & 0xC0) == 0x80) --end;
+            item.modifiers = 2;
+        }
+        item.length = (uint32_t)(end - offset);
+        memcpy(item.text, bytes + offset, item.length);
+        events[count++] = item;
+        offset = end;
+    }
+}
+
+- (BOOL)hasMarkedText { return mark != nil; }
+- (NSRange)markedRange { return mark ? NSMakeRange(0, mark.length) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return selection; }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    if (!mark || range.location >= mark.length) return nil;
+    range.length = MIN(range.length, mark.length - range.location);
+    if (actual) *actual = range;
+    return [[NSAttributedString alloc] initWithString:[mark substringWithRange:range]];
+}
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    if (actual) *actual = selection;
+    NSSize size = self.bounds.size;
+    NSRect rect = NSMakeRect(caret.origin.x * size.width, caret.origin.y * size.height,
+        MAX(1, caret.size.width * size.width), MAX(1, caret.size.height * size.height));
+    return [self.window convertRectToScreen:[self convertRect:rect toView:nil]];
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    return NSPointInRect(point, [self firstRectForCharacterRange:selection actualRange:NULL])
+        ? selection.location : NSNotFound;
+}
+
+- (NSString *)replacement:(id)input range:(NSRange)range {
+    NSString *value = [input isKindOfClass:NSAttributedString.class] ? [input string] : input;
+    if (range.location == NSNotFound) return value;
+    if (range.location > mark.length || range.length > mark.length - range.location) return nil;
+    return mark ? [mark stringByReplacingCharactersInRange:range withString:value] : value;
+}
+
+- (void)setMarkedText:(id)input selectedRange:(NSRange)selected replacementRange:(NSRange)range {
+    if (!textOwner) return;
+    NSString *value = [self replacement:input range:range];
+    if (!value.length) { [self cancelMark]; return; }
+    mark = [value copy];
+    NSUInteger offset = range.location == NSNotFound ? 0 : range.location;
+    NSUInteger start = offset + MIN(selected.location, mark.length - offset);
+    selection = NSMakeRange(start, MIN(selected.length, mark.length - start));
+    [self sendText:mark kind:10];
+}
+
+- (void)insertText:(id)input replacementRange:(NSRange)range {
+    if (!textOwner) return;
+    NSString *value = [self replacement:input range:range];
+    if (!value.length) { [self cancelMark]; return; }
+    [self clearMark];
+    [self sendText:value kind:6];
+}
+
+- (void)unmarkText {
+    if (!mark) return;
+    [self clearMark];
+    [self enqueue:(IppWindowEvent){.kind = 11, .code = textOwner}];
+}
+
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector == @selector(cancelOperation:)) [self cancelMark];
+    else if (selector == @selector(insertNewline:)) [self unmarkText];
+    else [super doCommandBySelector:selector];
+}
+
+- (void)key:(uint32_t)code shift:(BOOL)shift {
+    [self enqueue:(IppWindowEvent){.kind = 5, .code = code, .modifiers = shift, .x = textOwner}];
+}
 
 - (void)keyDown:(NSEvent *)event {
     uint32_t code = 0;
@@ -118,20 +249,34 @@ _Static_assert(sizeof(IppWindowEvent) == 176, "Rust window event ABI");
         case 117: code = 15; break;
         case 0: if (command) code = 16; break;
     }
+    // The IME gets command keys (candidate navigation, Enter, Escape)
+    // while composing. Ordinary navigation remains an ordered physical key.
+    if (textOwner && (mark || (!code && !command))) {
+        if ([self.inputContext handleEvent:event]) return;
+        if (mark && code == 5) { [self cancelMark]; return; }
+        if (mark && code == 3) { [self unmarkText]; return; }
+    }
     if (code) {
-        [self enqueue:(IppWindowEvent){.kind = 5, .code = code, .modifiers = shift}];
+        [self key:code shift:shift];
     } else if (!command && !(event.modifierFlags & NSEventModifierFlagControl)) {
-        // Committed keyboard text; IME marked-text composition is a future adapter.
-        NSData *text = [event.characters dataUsingEncoding:NSUTF8StringEncoding];
-        if (text.length && text.length <= sizeof(((IppWindowEvent *)0)->text)) {
-            IppWindowEvent input = {.kind = 6, .length = (uint32_t)text.length};
-            memcpy(input.text, text.bytes, text.length);
-            [self enqueue:input];
-        }
+        if (textOwner) [self insertText:event.characters replacementRange:NSMakeRange(NSNotFound, 0)];
+        else if ([event.characters isEqualToString:@" "]) [self sendText:@" " kind:6];
     }
 }
 
-- (void)windowDidResignKey:(NSNotification *)note { [self enqueue:(IppWindowEvent){.kind = 7}]; }
+- (void)blur {
+    [self setTextOwner:0 caret:NSZeroRect];
+    [self enqueue:(IppWindowEvent){.kind = 7}];
+}
+
+- (BOOL)resignFirstResponder {
+    if (![super resignFirstResponder]) return NO;
+    [self blur];
+    return YES;
+}
+
+- (void)windowDidResignKey:(NSNotification *)note { [self blur]; }
+
 - (BOOL)windowShouldClose:(NSWindow *)sender { [self enqueue:(IppWindowEvent){.kind = 9}]; return NO; }
 @end
 
@@ -190,20 +335,41 @@ void ipp_window_resize(void *handle, uint32_t width, uint32_t height) {
     ((CAMetalLayer *)window.contentView.layer).drawableSize = NSMakeSize(width, height);
 }
 
+void ipp_window_text(void *handle, uint32_t token, double x, double y, double width, double height) {
+    @autoreleasepool {
+        IppView *view = (IppView *)((__bridge NSWindow *)handle).contentView;
+        [view setTextOwner:token caret:NSMakeRect(x, y, width, height)];
+    }
+}
+
 void ipp_window_close(void *handle) {
     @autoreleasepool {
         NSWindow *window = (__bridge_transfer NSWindow *)handle;
+        [(IppView *)window.contentView setTextOwner:0 caret:NSZeroRect];
         window.delegate = nil;
         [window close];
     }
 }
 
 #ifdef IPP_INSTRUMENTATION
-// Tests post real AppKit events without Accessibility permission. Coordinates
-// are normalized in the content view; resize uses logical points.
+// Tests post AppKit pointer events and invoke the same view callbacks as
+// the input method. Coordinates are normalized and resize uses logical points.
 void ipp_window_test(void *handle, uint32_t kind, double x, double y) {
     @autoreleasepool {
         NSWindow *window = (__bridge NSWindow *)handle;
+        IppView *view = (IppView *)window.contentView;
+        NSRange current = NSMakeRange(NSNotFound, 0);
+        if (kind == 5) { [view key:1 shift:NO]; return; }
+        if (kind == 6) { [view insertText:@"é🙂" replacementRange:current]; return; }
+        if (kind == 7) { [view blur]; return; }
+        if (kind == 10) {
+            NSString *text = @"漢🙂";
+            if (x == 1) text = [text stringByPaddingToLength:192 withString:text startingAtIndex:0];
+            [view setMarkedText:text selectedRange:NSMakeRange(text.length, 0) replacementRange:current];
+            return;
+        }
+        if (kind == 11) { [view unmarkText]; return; }
+        if (kind == 12) { [view cancelMark]; return; }
         if (kind == 8) { [window setContentSize:NSMakeSize(x, y)]; return; }
         if (kind == 9) { [window performClose:nil]; return; }
         NSEventType type = kind == 2 ? NSEventTypeLeftMouseDown : kind == 3 ? NSEventTypeLeftMouseUp : NSEventTypeMouseMoved;

@@ -1,4 +1,5 @@
 /** Sustained controlled drags through physical input on planar and curved surfaces. */
+import type { PaintImage } from "../support/paint-types.js";
 import {
   type Client,
   type HostClientBase,
@@ -78,13 +79,7 @@ export async function guiSliderDrags(
     onError: (error) => errors.push(error),
   });
   const skin = cybertronSkin(contract);
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const report: string[] = [];
   let binding: RootBinding | undefined;
   let intent = 0;
@@ -152,7 +147,7 @@ export async function guiSliderDrags(
       label,
       width: 400,
       height: 300,
-      pixels: Array.from(new Uint8Array(frame.pixels)),
+      pixels: new Uint8Array(frame.pixels),
       sequence: frame.sequence,
     });
   };
@@ -268,15 +263,19 @@ export async function guiSliderDrags(
                     pointer: 1n,
                     point: point(fraction),
                   });
-                  if (index % 4 === 0) await render(); // Unrelated parent rerenders retain stale intent.
-                  await host.presentation.frame(view, {
-                    afterOutputs: [{ kind: "canvas", world }],
-                  });
+                  // Each input is acknowledged. Present after each stale parent
+                  // render and use the held capture itself as the frame barrier.
+                  if (index % 4 !== 0) continue;
+                  await render();
+                  const options = {
+                    afterOutputs: [{ kind: "canvas" as const, world }],
+                  };
                   if (index === 8 && accept)
                     save(
                       `${label}-held`,
-                      await host.presentation.capture(view),
+                      await host.presentation.capture(view, options),
                     );
+                  else await host.presentation.frame(view, options);
                 }
                 await input.send({
                   kind: "pointerUp",
@@ -312,7 +311,13 @@ export async function guiSliderDrags(
                 for (let count = 0; count < 30; count++) {
                   await root.flush();
                   await host.presentation.frame(view);
-                  const fields = (await client.inspect()).entities
+                  const fields = (
+                    await client.inspectPage({
+                      collection: "entities",
+                      after: entity.id - 1n,
+                      limit: 1,
+                    })
+                  ).entities
                     .find((item) => item.id === entity.id)!
                     .components.find(
                       (component) =>

@@ -409,12 +409,14 @@ export async function rejectMalformed(
 
 export async function terminatedPendingRequestRejects(
   configuration: BrowserRuntimeConfiguration,
+  advanceTimers: (ms: number) => Promise<void>,
 ): Promise<{ readonly rejected: boolean; readonly detail: string }> {
   const contract = await loadContract(configuration.contractModuleUrl);
   // The dead worker cannot acknowledge graceful close. Keep teardown within the
   // probe's operation budget while leaving ordinary frame shutdown unchanged.
   const timeoutMs = Math.min(configuration.timeoutMs, 2_000);
-  const owner = await createWorkerTransport(configuration, 1_000);
+  const closeTimeoutMs = 1_000;
+  const owner = await createWorkerTransport(configuration, closeTimeoutMs);
   let client: Client | undefined;
   try {
     client = await contract.IppClient.connectTransport(owner.transport, {
@@ -422,16 +424,15 @@ export async function terminatedPendingRequestRejects(
       timeoutMs,
     });
     owner.worker.terminate();
-    const pending = client.inspect();
-    try {
-      await pending;
-      return {
+    const result = client.inspect().then(
+      () => ({
         rejected: false,
         detail: "request resolved after its worker was terminated",
-      };
-    } catch (error) {
-      return { rejected: true, detail: errorMessage(error) };
-    }
+      }),
+      (error: unknown) => ({ rejected: true, detail: errorMessage(error) }),
+    );
+    await advanceTimers(timeoutMs + closeTimeoutMs);
+    return await result;
   } finally {
     await client?.close().catch(() => undefined);
     await owner.close();

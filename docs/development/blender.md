@@ -6,7 +6,9 @@ This guide owns development prerequisites, local launchers and certificate setup
 
 ## Local Blender installation
 
-Use Blender 5.3. Pages CI and local Linux x64 builds share the [archive and checksum](../../tools/pipeline/toolchains.json) used by pipeline setup. [Addon wheels](../../integrations/blender/wheels-linux-x64.json) target Blender Python 3.13. General repository tools use the [build-guide toolchain](building.md). Set `BLENDER_BIN` to select a specific Blender 5.3 executable. Otherwise the pipeline prefers its checkout-local installation under `target/tools/`, then searches PATH.
+Use Blender 5.3. On Apple Silicon, install the native application first and set `BLENDER_BIN=/Applications/Blender.app/Contents/MacOS/Blender` if Blender is outside your PATH. Pages CI and local Linux x64 builds share the [archive and checksum](../../tools/pipeline/toolchains.json) used by pipeline setup. Without `BLENDER_BIN`, the pipeline prefers its checkout-local installation under `target/tools/`, then searches PATH.
+
+Run setup on the target machine to download and verify the addon wheels for Blender Python 3.13 using the [Linux x64](../../integrations/blender/wheels-linux-x64.json) or [macOS arm64](../../integrations/blender/wheels-macos-arm64.json) lock. General repository tools use the [build-guide toolchain](building.md).
 
 ```sh
 python tools/ipp.py setup blender

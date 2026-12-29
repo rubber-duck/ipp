@@ -1,10 +1,8 @@
 """Actual HTTP serving and publication boundaries, independent of graphics setup."""
 
-from contextlib import contextmanager
 import gzip
 import hashlib
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import random
@@ -17,24 +15,12 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from pipeline import blender_addon
 from pipeline.builds import product
 from pipeline.server import handler
-
-
-@contextmanager
-def serving(root, server_handler=None):
-    with ThreadingHTTPServer(
-        ("127.0.0.1", 0), server_handler or handler("gallery", root)
-    ) as server:
-        server.daemon_threads = True
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield server
-        finally:
-            server.shutdown()
-            thread.join(timeout=3)
+from support import serving
 
 
 def request_product(server, method, path, headers=None):
@@ -45,6 +31,47 @@ def request_product(server, method, path, headers=None):
         return response.status, response.headers, response.read()
     finally:
         connection.close()
+
+
+class BlenderProductTests(unittest.TestCase):
+    def test_platform_wheels_match_addon_requirements(self):
+        requirements = (blender_addon.SOURCE.parent / "requirements.txt").read_text()
+        for system, machine, target, tag in (
+            ("Linux", "x86_64", "linux-x64", "manylinux"),
+            ("Darwin", "arm64", "macos-arm64", "macosx_11_0_arm64"),
+        ):
+            with (
+                self.subTest(target=target),
+                patch.object(blender_addon.platform, "system", return_value=system),
+                patch.object(blender_addon.platform, "machine", return_value=machine),
+            ):
+                lock = blender_addon.wheel_lock()
+                self.assertTrue(
+                    blender_addon.archive_path().name.endswith(f"-{target}.zip")
+                )
+                self.assertCountEqual(
+                    ("==".join(name.split("-")[:2]) for name in lock),
+                    requirements.splitlines(),
+                )
+                for name, digest in lock.items():
+                    self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                    if not name.endswith("-any.whl"):
+                        self.assertIn(tag, name)
+
+    def test_unsupported_platform_rejects_packaging(self):
+        with patch.object(blender_addon.platform, "machine", return_value="unknown"):
+            with self.assertRaisesRegex(ValueError, "Blender packaging"):
+                blender_addon.wheel_lock()
+
+    def test_blender_rejects_corrupted_wheel(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            wheels = Path(temporary)
+            (wheels / "broken.whl").write_bytes(b"corrupted")
+            with patch.object(blender_addon, "WHEELS", wheels):
+                with self.assertRaisesRegex(
+                    ValueError, "checksum mismatch: broken.whl"
+                ):
+                    blender_addon.verify_wheels({"broken.whl": "0" * 64})
 
 
 class ProductTests(unittest.TestCase):
@@ -109,12 +136,7 @@ class ProductTests(unittest.TestCase):
             for name, (content, _) in terminal_assets.items():
                 (terminal / name).write_bytes(content)
             (root / "private.txt").write_text("not public")
-            with ThreadingHTTPServer(
-                ("127.0.0.1", 0), handler("gallery", root)
-            ) as server:
-                server.daemon_threads = True
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
-                thread.start()
+            with serving(handler("gallery", root)) as server:
                 connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
                 try:
                     connection.request("GET", "/")
@@ -163,8 +185,6 @@ class ProductTests(unittest.TestCase):
                     response.read()
                 finally:
                     connection.close()
-                    server.shutdown()
-                    thread.join(timeout=3)
 
     def test_static_server_negotiates_lossless_gzip_and_head_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -173,7 +193,7 @@ class ProductTests(unittest.TestCase):
             asset.parent.mkdir(parents=True)
             original = bytes(range(256)) * 1024
             asset.write_bytes(original)
-            with serving(root) as server:
+            with serving(handler("gallery", root)) as server:
                 identity_etag = None
                 gzip_etag = None
                 for accepted, compressed in (
@@ -282,7 +302,7 @@ class ProductTests(unittest.TestCase):
             }
             for name, body in fixtures.items():
                 (directory / name).write_bytes(body)
-            with serving(root) as server:
+            with serving(handler("gallery", root)) as server:
                 for name, original in fixtures.items():
                     status, metadata, body = request_product(
                         server,
@@ -301,7 +321,7 @@ class ProductTests(unittest.TestCase):
             font = root / "target/font-assets/font.ippf"
             font.parent.mkdir(parents=True)
             original = b"font fixture contours\x00" * 4096
-            with serving(root) as server:
+            with serving(handler("gallery", root)) as server:
                 for encoding in ("identity", "gzip"):
                     with self.subTest(encoding=encoding):
                         font.write_bytes(original)
@@ -382,7 +402,7 @@ class ProductTests(unittest.TestCase):
                     finally:
                         finished.set()
 
-            with serving(root, GatedHandler) as server:
+            with serving(GatedHandler) as server:
                 server.handle_error = lambda request, address: errors.append(
                     sys.exc_info()[1]
                 )

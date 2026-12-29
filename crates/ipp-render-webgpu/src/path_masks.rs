@@ -138,7 +138,7 @@ impl PathMasks {
     pub fn prepare(
         &mut self,
         gpu: &Graphics,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::device::FrameEncoder,
         target: &Target,
         vertices: &wgpu::Buffer,
         paints: &wgpu::BindGroup,
@@ -192,19 +192,23 @@ impl PathMasks {
 
         // Build without occluders. The presentation pass applies current scene
         // depth, tint, clipping and blending at the original triangle positions.
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Rasterize unobstructed path samples"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.),
-                    store: wgpu::StoreOp::Discard,
+        let mut pass = encoder.begin_render_pass(
+            &wgpu::RenderPassDescriptor {
+                label: Some("Rasterize unobstructed path samples"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
+                ..Default::default()
+            },
+            #[cfg(feature = "instrumentation")]
+            crate::GpuPass::PathMask,
+        );
         pass.set_pipeline(&pipelines.write);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_bind_group(0, paints, &[]);

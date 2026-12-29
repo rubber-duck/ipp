@@ -11,6 +11,7 @@
  * scroll view whose 80 x 40 viewport sits at (8, top), and the list is three
  * 16-unit rows two units from the trigger.
  */
+import type { PaintImage } from "../support/paint-types.js";
 import {
   canvasOutput,
   type Client,
@@ -34,14 +35,6 @@ import type { GuiContract } from "../pages/gui-authoring.js";
 import { check } from "../../../harness/page/checks.js";
 
 type Rgb = readonly [number, number, number];
-
-interface OverlayImage {
-  label: string;
-  width: number;
-  height: number;
-  pixels: number[];
-  sequence: bigint;
-}
 
 /** Systems of the overlay canvas World. */
 const SYSTEMS = [
@@ -81,7 +74,7 @@ export async function guiOverlays(
   host: HostClientBase<Client>,
   contract: GuiContract,
 ) {
-  const images: OverlayImage[] = [];
+  const images: PaintImage[] = [];
   const presses: string[] = [];
   const part = contract.guiPaintPartIndex({ part: "background" });
   const solid = (color: readonly [number, number, number]) =>
@@ -266,7 +259,7 @@ export async function guiOverlays(
           label: failed.length === 0 ? label : `failed-${label}`,
           width: frame.view.binding.viewport.width,
           height: frame.view.binding.viewport.height,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(

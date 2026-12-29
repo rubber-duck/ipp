@@ -37,6 +37,7 @@ pub enum GuiPhysicalRequest {
     },
     Open {
         view: PresentationView,
+        presented_pointer_edges: bool,
         blockers: Vec<GuiPickingBlocker>,
     },
     Close(u64),
@@ -110,7 +111,7 @@ wire_enum! {
         GUI_PHYSICAL_REQUEST_TEXT => Text {
             context: u64, target: physical_target, generation: u64, edit: native_edit,
         };
-        GUI_PHYSICAL_REQUEST_OPEN => Open { view: presentation_view, blockers: picking_blockers };
+        GUI_PHYSICAL_REQUEST_OPEN => Open { view: presentation_view, presented_pointer_edges: boolean, blockers: picking_blockers };
         GUI_PHYSICAL_REQUEST_CLOSE => Close(u64);
         GUI_PHYSICAL_REQUEST_EVENT => Event { context: u64, input: physical_input };
     }

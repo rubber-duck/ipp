@@ -102,7 +102,9 @@ pub fn generate_box_records(
     shape: &CanvasBoxShape,
     clip: CanvasClip,
 ) -> Vec<GuiShapeRecord> {
-    painted_box_records(
+    let mut records = Vec::new();
+    write_painted_box(
+        &mut records,
         style,
         size,
         corner_radius,
@@ -113,12 +115,14 @@ pub fn generate_box_records(
         shape,
         clip,
         None,
-    )
+    );
+    records
 }
 
 /// [`generate_box_records`] with the slot and block `paint` of a custom paint fill.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn painted_box_records(
+pub(crate) fn write_painted_box(
+    records: &mut Vec<GuiShapeRecord>,
     style: &CanvasPrimitiveStyle,
     size: &[f32; 2],
     corner_radius: &[f32; 2],
@@ -129,7 +133,8 @@ pub(crate) fn painted_box_records(
     shape: &CanvasBoxShape,
     clip: CanvasClip,
     paint: Option<GuiPaintLanes>,
-) -> Vec<GuiShapeRecord> {
+) {
+    records.clear();
     let pos = style.position;
     let scale = style.scale;
     let placed_size = [size[0] * scale[0], size[1] * scale[1]];
@@ -364,41 +369,42 @@ pub(crate) fn painted_box_records(
                     || (checker.is_none() && corner_accent.iter().any(|span| *span > 0.0)));
             let checker_visible = checker.is_some_and(|lanes| lanes[3] > 0.0);
             if !(fill_visible || glow_visible || border_visible || checker_visible) {
-                return Vec::new();
+                return;
             }
 
             let transparent = checker.is_none()
                 && matches!(fill, CanvasShapeFill::Solid(color) if color[3] <= 0.0 || style.opacity <= 0.0);
-            section_records(outline_records(&record, transparent), section, pos, scale)
+            outline_records(records, &record, transparent);
+            section_records(records, section, pos, scale);
         }
         CanvasBoxShape::Stroke {
             ..
         }
         | CanvasBoxShape::Arc {
             ..
-        } if !fill_visible && !glow_visible => Vec::new(),
+        } if !fill_visible && !glow_visible => {}
         CanvasBoxShape::Stroke {
             segments,
-        } => stroke_records(&record, &segments),
+        } => stroke_records(records, &record, &segments),
         CanvasBoxShape::Arc {
             start,
             sweep,
             dashes,
             dash_duty,
-        } => arc_records(&record, start, sweep, dashes, dash_duty),
+        } => arc_records(records, &record, start, sweep, dashes, dash_duty),
     }
 }
 
 /// Trim coverage geometry, not the contour or its ordinary clip. Adjacent
 /// sections share exact raster edges, so translucency is composited once there.
 fn section_records(
-    mut records: Vec<GuiShapeRecord>,
+    records: &mut Vec<GuiShapeRecord>,
     section: Option<CanvasBoxSection>,
     position: [f32; 2],
     scale: [f32; 2],
-) -> Vec<GuiShapeRecord> {
+) {
     let Some(section) = section else {
-        return records;
+        return;
     };
     let local_edge = section.edge as usize;
     let axis = local_edge % 2;
@@ -429,7 +435,14 @@ fn section_records(
         record.material_params[0] += flags as f32 * GUI_SECTION_FLAGS;
         true
     });
-    records
+}
+
+// Most boxes need just one record. Reserve the exact initial size and reuse
+// it across paint changes. Even with corner and edge strips, a box takes
+// at most eight quads.
+fn write_quads(records: &mut Vec<GuiShapeRecord>, quads: &[GuiShapeRecord]) {
+    records.reserve_exact(quads.len());
+    records.extend_from_slice(quads);
 }
 
 /// The record `lanes` covering the axis-aligned rectangle from `[x0, y0]` to
@@ -451,7 +464,7 @@ fn quad(lanes: &GuiShapeRecord, x0: f32, y0: f32, x1: f32, y1: f32) -> GuiShapeR
 /// and accent paint, joined by edge strips as deep as the border and the inner glow,
 /// which are omitted when nothing paints along the edges, as for corner brackets
 /// alone. Every rectangle is one record with the box's lanes.
-fn outline_records(record: &GuiShapeRecord, transparent: bool) -> Vec<GuiShapeRecord> {
+fn outline_records(records: &mut Vec<GuiShapeRecord>, record: &GuiShapeRecord, transparent: bool) {
     let [x, y, width, height] = record.placement;
     let [rx, ry, border_width, accent_width] = record.shape;
     let [_, glow_inner_radius, glow_radius, _] = record.material_params;
@@ -489,30 +502,35 @@ fn outline_records(record: &GuiShapeRecord, transparent: bool) -> Vec<GuiShapeRe
         && height.abs() >= 3.0 * strip_thickness;
 
     if !can_use_strips {
-        return vec![quad(x0, y0, x1, y1)];
+        write_quads(records, &[quad(x0, y0, x1, y1)]);
+        return;
     }
 
     if reach.iter().all(|corner| *corner == base_reach) {
-        return vec![
-            // Top strip: covers top-left, top edge, top-right
-            quad(x0, y0, x1, y0 + strip_thickness),
-            // Bottom strip: covers bottom-left, bottom edge, bottom-right
-            quad(x0, y1 - strip_thickness, x1, y1),
-            // Left strip: between top and bottom strips
-            quad(
-                x0,
-                y0 + strip_thickness,
-                x0 + strip_thickness,
-                y1 - strip_thickness,
-            ),
-            // Right strip: between top and bottom strips
-            quad(
-                x1 - strip_thickness,
-                y0 + strip_thickness,
-                x1,
-                y1 - strip_thickness,
-            ),
-        ];
+        write_quads(
+            records,
+            &[
+                // Top strip: covers top-left, top edge, top-right
+                quad(x0, y0, x1, y0 + strip_thickness),
+                // Bottom strip: covers bottom-left, bottom edge, bottom-right
+                quad(x0, y1 - strip_thickness, x1, y1),
+                // Left strip: between top and bottom strips
+                quad(
+                    x0,
+                    y0 + strip_thickness,
+                    x0 + strip_thickness,
+                    y1 - strip_thickness,
+                ),
+                // Right strip: between top and bottom strips
+                quad(
+                    x1 - strip_thickness,
+                    y0 + strip_thickness,
+                    x1,
+                    y1 - strip_thickness,
+                ),
+            ],
+        );
+        return;
     }
 
     // Corner squares in screen order; a mirrored axis swaps the box's own corners.
@@ -531,7 +549,7 @@ fn outline_records(record: &GuiShapeRecord, transparent: bool) -> Vec<GuiShapeRe
         side(true, true),
         side(false, true),
     ];
-    let mut records = Vec::with_capacity(8);
+    records.reserve_exact(8);
     records.push(quad(x0, y0, x0 + tl, y0 + tl));
     records.push(quad(x1 - tr, y0, x1, y0 + tr));
     records.push(quad(x1 - br, y1 - br, x1, y1));
@@ -546,7 +564,6 @@ fn outline_records(record: &GuiShapeRecord, transparent: bool) -> Vec<GuiShapeRe
         records.push(quad(x0, y0 + tl, x0 + depth, y1 - bl));
         records.push(quad(x1 - depth, y0 + tr, x1, y1 - br));
     }
-    records
 }
 
 /// Geometry of a stroke over the part rectangle of `record`: one quad over its
@@ -556,7 +573,11 @@ fn outline_records(record: &GuiShapeRecord, transparent: bool) -> Vec<GuiShapeRe
 /// outward; segments are stored from that origin and gradients stay anchored to the
 /// part rectangle. Without a segment of length the stroke keeps its slot with an
 /// empty record.
-fn stroke_records(record: &GuiShapeRecord, segments: &[[f32; 4]; 2]) -> Vec<GuiShapeRecord> {
+fn stroke_records(
+    records: &mut Vec<GuiShapeRecord>,
+    record: &GuiShapeRecord,
+    segments: &[[f32; 4]; 2],
+) {
     let [x, y, width, height] = record.placement;
     let [fill_type, _, glow_radius, _] = record.material_params;
     let thickness = finite_length(record.shape[2]);
@@ -602,7 +623,8 @@ fn stroke_records(record: &GuiShapeRecord, segments: &[[f32; 4]; 2]) -> Vec<GuiS
 
     // Bounds grow only from finite segments, so they stay inverted without one.
     if bounds[0] > bounds[2] {
-        return vec![GuiShapeRecord::EMPTY];
+        write_quads(records, &[GuiShapeRecord::EMPTY]);
+        return;
     }
 
     let origin = [bounds[0], bounds[1]];
@@ -630,13 +652,16 @@ fn stroke_records(record: &GuiShapeRecord, segments: &[[f32; 4]; 2]) -> Vec<GuiS
         ..*record
     };
     let pad = glow_radius + GUI_BOX_ANTIALIAS_PAD;
-    vec![quad(
-        &stroke,
-        bounds[0] - pad,
-        bounds[1] - pad,
-        bounds[2] + pad,
-        bounds[3] + pad,
-    )]
+    write_quads(
+        records,
+        &[quad(
+            &stroke,
+            bounds[0] - pad,
+            bounds[1] - pad,
+            bounds[2] + pad,
+            bounds[3] + pad,
+        )],
+    );
 }
 
 /// Gradient coordinates of `record` measured from `origin` instead of its placement
@@ -675,12 +700,13 @@ fn reanchored_gradient(record: &GuiShapeRecord, origin: [f32; 2]) -> [f32; 4] {
 /// zero sweep, a dash pattern of zero duty, or a sweep too short to reach the first
 /// dash.
 fn arc_records(
+    records: &mut Vec<GuiShapeRecord>,
     record: &GuiShapeRecord,
     start: f32,
     sweep: f32,
     dashes: f32,
     dash_duty: f32,
-) -> Vec<GuiShapeRecord> {
+) {
     use std::f64::consts::{PI, TAU};
 
     let [x, y, width, height] = record.placement;
@@ -692,7 +718,8 @@ fn arc_records(
         0.0
     };
     if !(outer.is_finite() && outer > 0.0 && start.is_finite() && turns > 0.0) {
-        return vec![GuiShapeRecord::EMPTY];
+        write_quads(records, &[GuiShapeRecord::EMPTY]);
+        return;
     }
 
     // Dashes need cells and a duty short of solid; the first dash starts half a gap
@@ -704,7 +731,8 @@ fn arc_records(
         (0.0, 1.0)
     };
     if dashed && (duty <= 0.0 || turns * cells <= (1.0 - duty) * 0.5) {
-        return vec![GuiShapeRecord::EMPTY];
+        write_quads(records, &[GuiShapeRecord::EMPTY]);
+        return;
     }
 
     let thickness = finite_length(record.shape[2]).min(outer);
@@ -825,15 +853,19 @@ fn arc_records(
         && (h0..=h2).contains(&mid[0])
         && (h1..=h3).contains(&mid[1]);
     if !hollow {
-        return vec![quad(&arc, x0, y0, x1, y1)];
+        write_quads(records, &[quad(&arc, x0, y0, x1, y1)]);
+        return;
     }
 
-    vec![
-        quad(&arc, x0, y0, x1, h1),
-        quad(&arc, x0, h3, x1, y1),
-        quad(&arc, x0, h1, h0, h3),
-        quad(&arc, h2, h1, x1, h3),
-    ]
+    write_quads(
+        records,
+        &[
+            quad(&arc, x0, y0, x1, h1),
+            quad(&arc, x0, h3, x1, y1),
+            quad(&arc, x0, h1, h0, h3),
+            quad(&arc, h2, h1, x1, h3),
+        ],
+    );
 }
 
 /// Accent lanes of a box's checker, `[cell side, first colour, second colour,
@@ -957,7 +989,7 @@ pub fn hash_box_inputs(
     )
 }
 
-/// Hash every input [`painted_box_records`] reads: a paint's slot and block, but
+/// Hash every input [`write_painted_box`] reads: a paint's slot and block, but
 /// not its property values, which live in the canvas's parameter blocks, so a
 /// property write changes no record.
 #[allow(clippy::too_many_arguments)]

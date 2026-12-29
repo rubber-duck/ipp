@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
+import type { Browser } from "playwright";
 import { contractRefused, protocolRejected } from "../harness/assertions.js";
 import {
   malformedRequestsFailExplicitly,
@@ -22,6 +23,7 @@ import {
   type BrowserBuildConfiguration,
   type BrowserHarnessConfiguration,
   BrowserHarnessRunError,
+  SuiteBrowser,
   runBrowserEnvironment,
   runBrowserScenario,
   runtimeConfigurationFor,
@@ -39,6 +41,8 @@ if (
 }
 
 const headless = browserBuild("headless");
+const suiteBrowser = new SuiteBrowser();
+after(() => suiteBrowser.close());
 const cancellation = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () =>
@@ -313,12 +317,14 @@ test("accepted client hash and cleanup evidence survive scenario failure", {
   timeout: 30_000,
 }, async (context) => {
   let failure: BrowserHarnessRunError | undefined;
+  let browserBeforeFailure: Browser | undefined;
   await assert.rejects(
     runBrowserScenario(
       "expected browser scenario failure",
       configuration(headless),
       AbortSignal.any([cancellation.signal, context.signal]),
       async (scenarioContext) => {
+        browserBeforeFailure = scenarioContext.page.context().browser()!;
         await scenarioContext.driver.waitForFrame(undefined, {
           signal: scenarioContext.signal,
         });
@@ -332,6 +338,9 @@ test("accepted client hash and cleanup evidence survive scenario failure", {
     },
   );
   assert.ok(failure);
+  assert.ok(browserBeforeFailure);
+  assert.ok(browserBeforeFailure.isConnected());
+  assert.equal(browserBeforeFailure.contexts().length, 0);
   await assertLoopbackClosed(failure.origin);
   const events = await readFile(
     resolve(failure.evidenceDirectory, "events.jsonl"),
@@ -362,6 +371,7 @@ function configuration(
   return {
     workspace,
     build,
+    suiteBrowser,
     evidenceParent: resolve(workspace, "target/integration-artifacts/browser"),
   };
 }
@@ -378,7 +388,8 @@ for (const abortStage of ["server-ready", "browser-launching"] as const) {
       runBrowserScenario(
         `cancel ${abortStage}`,
         {
-          ...configuration(headless),
+          workspace,
+          build: headless,
           onStartup(stage, endpoint) {
             if (stage === abortStage) {
               origin = endpoint;
@@ -424,7 +435,7 @@ test("a Chromium that dies fails the running scenario promptly and clearly", {
   await assert.rejects(
     runBrowserEnvironment(
       "browser dies during scenario",
-      { ...configuration(headless), operationTimeoutMs: 20_000 },
+      { workspace, build: headless, operationTimeoutMs: 20_000 },
       AbortSignal.any([cancellation.signal, context.signal]),
       async (environment) => {
         const cdp = await environment.page

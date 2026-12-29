@@ -6,3 +6,7 @@
 @fragment fn fragment()->@location(0) vec4f {
     return vec4f(0.003095975,0.004400849,0.007194409,1);
 }
+
+@fragment fn transparent()->@location(0) vec4f {
+    return vec4f(0.);
+}

@@ -189,10 +189,13 @@ impl ArcPart {
     /// Brute-force signed distance: the nearest of dense samples along every
     /// interval's two circles and two radial ends, negative inside.
     fn reference_distance(&self, samples: &[[f64; 2]], point: [f64; 2]) -> f64 {
-        let nearest = samples
-            .iter()
-            .map(|sample| (sample[0] - point[0]).hypot(sample[1] - point[1]))
-            .fold(f64::INFINITY, f64::min);
+        let mut nearest_squared = f64::INFINITY;
+        for &[x, y] in samples {
+            let dx = x - point[0];
+            let dy = y - point[1];
+            nearest_squared = nearest_squared.min(dx * dx + dy * dy);
+        }
+        let nearest = nearest_squared.sqrt();
         if self.contains(point) {
             -nearest
         } else {

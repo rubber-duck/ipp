@@ -809,6 +809,31 @@ pub trait RenderDevice: 'static {
     fn begin_frame(&mut self, width: u32, height: u32, clear: &[f32; 4])
     -> Result<(), RenderError>;
 
+    /// A partial clear uses a top-left pixel scissor and preserves the
+    /// context-owned target beyond it, through the last Canvas draw.
+    fn begin_frame_region(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: &[f32; 4],
+        region: Option<[u32; 4]>,
+    ) -> Result<(), RenderError> {
+        if region.is_some() {
+            return Err(RenderError::RenderDevice(
+                "Partial frame unsupported".into(),
+            ));
+        }
+        self.begin_frame(width, height, clear)
+    }
+
+    /// Abandon a partial clear before painting when preparation discovers
+    /// that unchanged glyphs or paint may also change their appearance.
+    fn expand_frame_region(&mut self, _clear: &[f32; 4]) -> Result<(), RenderError> {
+        Err(RenderError::RenderDevice(
+            "Partial frame unsupported".into(),
+        ))
+    }
+
     /// Upload one validated mesh-local joint palette before drawing its instance.
     fn set_skin_palette(
         &mut self,

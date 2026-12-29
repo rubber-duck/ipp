@@ -28,6 +28,7 @@ async function current() {
         return false;
     }
     await stat(resolve(product, "cli.mjs"));
+    await stat(resolve(product, "input-worker.mjs"));
     return true;
   } catch {
     return false;

@@ -131,16 +131,11 @@ export async function exerciseGlassMaterialSharing(
         `Material ${index} lost its shader to the uniform budget`,
       );
     }
-    let bytes = "";
-    for (let offset = 0; offset < after.pixels.length; offset += 0x8000)
-      bytes += String.fromCharCode(
-        ...after.pixels.subarray(offset, offset + 0x8000),
-      );
     await environment.capture({
       name: "glass-material-sharing",
       width: after.width,
       height: after.height,
-      rgba: btoa(bytes),
+      rgba: after.pixels.toBase64(),
     });
     await environment.record({
       independentPaintOwners: 40,

@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Full HD browser surface</title>
+<style>
+  body { margin: 0; background: black; }
+  /* The marker requires the exact browser viewport, independent of the IPP toolbar. */
+  @media (width: 1920px) and (height: 1080px) {
+    body::after { content: ""; position: fixed; right: 0; bottom: 0; width: 32px; height: 32px; background: yellow; }
+  }
+</style>
+<body>
+<script>
+  function draw(time) {
+    document.body.style.background = Math.floor(time / 250) % 2 ? "cyan" : "magenta";
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+</script>

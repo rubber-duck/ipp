@@ -21,9 +21,11 @@ test("macOS CEF frames and input reach immutable CanvasHtml publications", {
     packages: "external",
     sourcemap: true,
   });
-  const { withNativeCef } = await import(
+  const { withNativeHtml } = await import(
     pathToFileURL(join(evidence, "driver.mjs")).href
   );
-  const { nativeCefScenario } = await import("./scenarios/native-cef.mjs");
-  await withNativeCef(evidence, nativeCefScenario);
+  const { nativeHtmlScenario } = await import("./scenarios/native-cef.mjs");
+  await withNativeHtml("cef", evidence, (driver) =>
+    nativeHtmlScenario(driver, "cef"),
+  );
 });

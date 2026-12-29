@@ -1,7 +1,7 @@
 """Real shared-cache publication, concurrent setup, and offline Chrome reuse."""
 
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
@@ -16,7 +16,9 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pipeline import browser
+from support import serving
 
 
 def chrome_archive(version="155.0.8059.84"):
@@ -55,7 +57,7 @@ def installation_fixture(archive=None, gate=None):
 
     with (
         tempfile.TemporaryDirectory() as temporary,
-        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
+        serving(Handler) as server,
     ):
         root = Path(temporary)
         tools = root / "tools/pipeline"
@@ -70,8 +72,6 @@ def installation_fixture(archive=None, gate=None):
             },
         }
         (tools / "toolchains.json").write_text(json.dumps({"chromeForTesting": pin}))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         try:
             with (
                 patch.object(browser, "ROOT", root),
@@ -82,8 +82,6 @@ def installation_fixture(archive=None, gate=None):
         finally:
             if gate is not None:
                 gate.set()
-            server.shutdown()
-            thread.join(3)
 
 
 @unittest.skipUnless(

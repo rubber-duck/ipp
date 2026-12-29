@@ -146,12 +146,24 @@ export class BrowserDriverFactory implements HarnessDriverFactory {
     signal: AbortSignal,
   ): Promise<{ readonly rejected: boolean; readonly detail: string }> {
     signal.throwIfAborted();
+    // The real worker still boots and handshakes normally. Only advance page
+    // timers after termination and after the request has been submitted.
+    await this.#page.clock.install();
+    await this.#page.exposeFunction("advanceDeadWorkerTimers", (ms: number) =>
+      this.#page.clock.runFor(ms),
+    );
     return await this.#page.evaluate(
       async ({ runtimeModuleUrl, configuration }) => {
         const runtime = (await import(
           runtimeModuleUrl
         )) as typeof import("./browser-runtime.js");
-        return await runtime.terminatedPendingRequestRejects(configuration);
+        const { advanceDeadWorkerTimers } = globalThis as unknown as {
+          advanceDeadWorkerTimers(ms: number): Promise<void>;
+        };
+        return await runtime.terminatedPendingRequestRejects(
+          configuration,
+          advanceDeadWorkerTimers,
+        );
       },
       {
         runtimeModuleUrl: this.#runtimeModuleUrl,

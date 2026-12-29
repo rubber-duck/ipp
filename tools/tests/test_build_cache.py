@@ -14,7 +14,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pipeline.artifacts import digest
 from pipeline.build_cache import BuildCache, identity
+from pipeline.catalog import catalog
+from pipeline.environment import device_environment
 from pipeline.model import Plan, Task
 from pipeline.runner import run_plan
 
@@ -53,7 +56,7 @@ class BuildReuseTests(unittest.TestCase):
             "p.write_text(str(int(p.read_text())+1) if p.exists() else '1'); "
             "assert not Path('target/fail').exists(); "
             + (
-                "Path('target/product').write_text(Path('source').read_text()); "
+                f"Path({outputs[0]!r}).write_text(Path('source').read_text()); "
                 if outputs
                 else ""
             )
@@ -63,11 +66,13 @@ class BuildReuseTests(unittest.TestCase):
             name, name, (sys.executable, "-c", command), dependencies, outputs=outputs
         )
 
-    def run_tasks(self, *tasks, **options):
-        tasks = tasks or (self.build, self.check)
+    def run_tasks(self, *tasks, command="test", **options):
+        # Invalidation cases only need the real build. Select its consumer
+        # explicitly when checking test execution or changes to its inputs.
+        tasks = tasks or (self.build,)
         with redirect_stderr(io.StringIO()):
             return run_plan(
-                Plan("test", tuple(t.id for t in tasks), tuple(tasks)),
+                Plan(command, tuple(t.id for t in tasks), tuple(tasks)),
                 root=self.root,
                 preflight=False,
                 **options,
@@ -78,8 +83,10 @@ class BuildReuseTests(unittest.TestCase):
         self.assertEqual(bool(report["steps"][0].get("reusedFrom")), expected)
 
     def test_warm_build_reuses_but_test_executes_and_provenance_is_retained(self):
-        first = self.run_tasks()
-        second = self.run_tasks()
+        with patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "first"}):
+            first = self.run_tasks(self.build, self.check)
+        with patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "second"}):
+            second = self.run_tasks(self.build, self.check)
         self.assert_reused(first, False)
         self.assert_reused(second)
         self.assertEqual((self.root / "target/build-fixture-runs").read_text(), "1")
@@ -97,6 +104,132 @@ class BuildReuseTests(unittest.TestCase):
         with patch.dict(os.environ, {"SANDCASTLE_DIST": str(self.root / "dist")}):
             self.assert_reused(self.run_tasks(site), False)
             self.assert_reused(self.run_tasks(site), False)
+
+    def test_verified_hit_reads_each_snapshot_and_output_once(self):
+        first = self.run_tasks()
+        with patch("pipeline.artifacts.digest", wraps=digest) as hashed:
+            warm = self.run_tasks()
+        self.assert_reused(warm)
+        paths = [call.args[0] for call in hashed.call_args_list]
+        self.assertEqual(paths.count(self.root / "source"), 2)
+        self.assertEqual(paths.count(self.root / self.build.outputs[0]), 1)
+        self.assertEqual(
+            json.loads(Path(first["steps"][0]["manifest"]).read_text())["artifacts"],
+            json.loads(Path(warm["steps"][0]["manifest"]).read_text())["artifacts"],
+        )
+
+    def test_gallery_and_host_products_track_authoring_inputs_independently_of_tests(
+        self,
+    ):
+        products = catalog()
+        gallery = replace(
+            self.build,
+            source_roots=products["build:gallery-assets"].source_roots,
+        )
+        self.assert_reused(self.run_tasks(gallery), False)
+        for name, reused in (
+            ("tests/runtime/host.ts", True),
+            ("integrations/blender/client/disk-import.ts", False),
+            ("examples/demos/scenes/cockpit/browser-screen.tsx", False),
+            ("tools/assets/import-blender-scene.mjs", False),
+            ("packages/ipp-client/src/worker.ts", False),
+            ("licences/fonts/notice.txt", False),
+        ):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("changed")
+            self.assert_reused(self.run_tasks(gallery), reused)
+        host = replace(
+            self.build, source_roots=products["build:world-hosts"].source_roots
+        )
+        self.assert_reused(self.run_tasks(host), False)
+        (self.root / "tests/runtime/host.ts").write_text("second")
+        self.assert_reused(self.run_tasks(host))
+        source = self.root / "crates/ipp-core/src/lib.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text("changed")
+        self.assert_reused(self.run_tasks(host), False)
+
+    def test_fnm_shell_links_preserve_installation_and_search_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("node-a", "node-b"):
+                (root / name / "bin").mkdir(parents=True)
+
+            def run(shell, installation, *, first=True):
+                link = root / shell
+                link.symlink_to(root / installation, target_is_directory=True)
+                paths = [str(link / "bin"), os.environ["PATH"]]
+                env = {
+                    "FNM_MULTISHELL_PATH": str(link),
+                    "PATH": os.pathsep.join(paths if first else reversed(paths)),
+                }
+                with patch.dict(os.environ, env):
+                    return self.run_tasks()
+
+            self.assert_reused(run("one", "node-a"), False)
+            self.assert_reused(run("two", "node-a"))
+            self.assert_reused(run("three", "node-b"), False)
+            self.assert_reused(run("four", "node-b", first=False), False)
+
+    def test_device_selection_only_invalidates_browser_consumers(self):
+        report = {
+            "platform": {},
+            "source": {"revision": "fixture"},
+            "environment": [{"name": "browser", "ready": True}],
+        }
+        software = BuildCache(
+            self.root, report, device_environment("software"), sources={}, enabled=True
+        )
+        hardware = BuildCache(
+            self.root, report, device_environment("metal"), sources={}, enabled=True
+        )
+        consumer = replace(self.build, requirements=("browser",))
+        self.assertEqual(software.key(self.build, {}), hardware.key(self.build, {}))
+        self.assertNotEqual(software.key(consumer, {}), hardware.key(consumer, {}))
+
+    def test_browser_build_reuse_preserves_source_for_timing(self):
+        tasks = catalog()
+        client = replace(
+            self.task("build:client", outputs=("target/client",)),
+            source_roots=tasks["build:client"].source_roots,
+        )
+        browser = replace(
+            self.build,
+            id="build:browser:render",
+            dependencies=(client.id,),
+            source_roots=tasks["build:browser:render"].source_roots,
+        )
+
+        def run(expected, *, command="test"):
+            report = self.run_tasks(client, browser, command=command)
+            self.assertEqual(report["status"], "passed", report)
+            self.assertEqual(
+                tuple(bool(step.get("reusedFrom")) for step in report["steps"]),
+                expected,
+            )
+            return report
+
+        original = run((False, False))
+        edit = self.root / "packages/ipp-react/src/view.tsx"
+        edit.parent.mkdir(parents=True)
+        edit.write_text("changed")
+        reused = run((True, True))
+        manifest = json.loads(Path(reused["steps"][1]["manifest"]).read_text())
+        self.assertEqual(manifest["source"], original["source"])
+        self.assertNotEqual(manifest["source"], reused["source"])
+        run((False, False), command="benchmark")
+        run((True, True), command="benchmark")
+        for name, reuse_client in (
+            ("crates/ipp-wasm/src/lib.rs", True),
+            ("packages/ipp-client/src/worker.ts", False),
+            ("tools/build/target.mjs", False),
+            ("Cargo.lock", False),
+        ):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("changed")
+            run((reuse_client, False))
 
     def test_changed_added_deleted_and_mode_changed_source_rebuild(self):
         self.run_tasks()
@@ -252,7 +385,7 @@ class BuildReuseTests(unittest.TestCase):
             "environment": [{"name": "node", "ready": True, "detail": "22"}],
         }
         task = replace(self.build, requirements=("node",))
-        one = BuildCache(self.root, report, {}, enabled=True).key(task, {})
+        one = BuildCache(self.root, report, {}, sources={}, enabled=True).key(task, {})
         report["environment"][0]["detail"] = "23"
-        two = BuildCache(self.root, report, {}, enabled=True).key(task, {})
+        two = BuildCache(self.root, report, {}, sources={}, enabled=True).key(task, {})
         self.assertNotEqual(one, two)

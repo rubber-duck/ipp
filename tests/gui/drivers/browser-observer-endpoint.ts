@@ -194,8 +194,14 @@ if (parameters.has("runtime")) {
       }
       stalledAt = performance.now();
       globalThis.postMessage({ type: "stalled" });
+      // Termination must interrupt JS itself. Cancelling a synchronous fetch
+      // can briefly let the receiver acknowledge a queued delivery.
       if (input.crash) while (true) {}
-      while (performance.now() - stalledAt < 10_000) {}
+      // Hold MessagePort callbacks until the healthy observer finishes.
+      const gate = new XMLHttpRequest();
+      gate.open("GET", "/?observer=block", false);
+      gate.send();
+      if (gate.status !== 200) throw new Error("Unexpected observer release");
       resumedAt = performance.now();
       globalThis.postMessage({
         type: "resumed",

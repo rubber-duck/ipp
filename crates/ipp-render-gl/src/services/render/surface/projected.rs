@@ -9,6 +9,7 @@
 //! cache's context-wide budget; root presentation targets remain Host-owned.
 //! sampled mesh storage additionally stays below 16 MiB. Exhaustion is unavailable.
 
+use super::super::canvas::draw::CanvasRedraw;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use super::super::{
@@ -880,7 +881,8 @@ impl<D: RenderDevice> RenderService<D> {
                             },
                             stats,
                             None,
-                            region.map(|rect| next_damage.logical_region(rect)),
+                            region
+                                .map(|rect| CanvasRedraw::cache(next_damage.logical_region(rect))),
                         );
                         let end = self.device.borrow_mut().end_surface_cache_target();
                         result.and(end)?;

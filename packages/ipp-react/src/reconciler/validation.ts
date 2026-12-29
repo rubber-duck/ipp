@@ -1,3 +1,4 @@
+import { Signal } from "../signals.js";
 import { RESOURCES_HOST_TYPE } from "../resources.js";
 import { DATA_SOURCE_HOST_TYPE } from "../data/declarations.js";
 import { declarationFields } from "./field-values.js";
@@ -31,6 +32,7 @@ import {
 } from "@ipp/client";
 import {
   componentNames,
+  reactiveComponents,
   ENTITY_HOST_TYPE,
   CHILDREN_HOST_TYPE,
   ENTITY_LINK_HOST_TYPE,
@@ -51,6 +53,8 @@ export const skinFallbackHosts: ReadonlySet<string> = new Set([
   "ipp-plot-axis-paint",
   "ipp-plot-callout-paint",
 ]);
+
+const bindable: ReadonlySet<string> = new Set(reactiveComponents);
 
 const declarationFieldKinds: ReadonlySet<FieldKindValue> = new Set([
   FieldKind.F32,
@@ -336,7 +340,19 @@ export class DeclarationValidation {
           inferDynamicValue(props[key]);
         continue;
       }
-      const value = props[key];
+      let value = props[key];
+      if (value instanceof Signal) {
+        if (
+          !bindable.has(name) ||
+          key === "source" ||
+          field.kind === FieldKind.U64 ||
+          field.kind === FieldKind.Entity ||
+          field.kind === FieldKind.Bytes ||
+          field.kind === FieldKind.Rows
+        )
+          throw new Error(`${name}.${key} does not accept field bindings`);
+        value = value.value;
+      }
       const valid =
         value === undefined ||
         (key === "source" && isAssetReference(value)) ||

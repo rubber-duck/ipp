@@ -40,15 +40,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     host_services::set_read_sources(read_sources)?;
     ipp_server::diagnostics::install(ipp_server::diagnostics::level_from_env()?, 0);
-    ipp_server::websocket::serve_with::<host_services::WebGpuHostServices>(
+    ipp_server::websocket::serve_with_services::<host_services::WebGpuHostServices>(
         TcpListener::bind(bind)?,
         ipp_server::websocket::ServeOptions {
             uncapped,
             http_prefixes,
             ..Default::default()
         },
-        |address| {
-            println!("{{\"event\":\"ready\",\"url\":\"ws://{address}\"}}");
+        |address, services| {
+            let presentation = services.listen(address.ip())?;
+            println!(
+                "{{\"event\":\"ready\",\"url\":\"ws://{address}\",\"presentation\":\"ws://{presentation}\"}}"
+            );
             io::stdout().flush()
         },
     )?;

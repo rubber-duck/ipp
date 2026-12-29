@@ -82,7 +82,7 @@ export interface MotionImage {
   name: string;
   width: number;
   height: number;
-  pixels: number[];
+  rgba: string;
   sequence: bigint;
   publication: PresentedCapture["publication"];
 }
@@ -181,7 +181,7 @@ async function themedSkinMotion(
   });
   const child = await host.openWorld(childWorld.reference);
   const parent = await host.openWorld(parentWorld.reference);
-  const images: Omit<MotionImage, "pixels">[] = [];
+  const images: Omit<MotionImage, "rgba">[] = [];
   const evidence: object[] = [];
   let completed = false;
 
@@ -429,7 +429,7 @@ async function themedSkinMotion(
         name,
         width,
         height,
-        pixels: [...new Uint8Array(capture.pixels)],
+        rgba: new Uint8Array(capture.pixels).toBase64(),
         sequence: capture.sequence,
         publication: capture.publication,
       };
@@ -1194,7 +1194,7 @@ async function presentMotionProbe(
       name,
       width: DEFAULT_WIDTH,
       height: DEFAULT_HEIGHT,
-      pixels: [...new Uint8Array(sample.capture.pixels)],
+      rgba: new Uint8Array(sample.capture.pixels).toBase64(),
       sequence: sample.capture.sequence,
       publication: sample.capture.publication,
       ...{

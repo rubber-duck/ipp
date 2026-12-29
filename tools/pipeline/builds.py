@@ -206,6 +206,32 @@ def native_contract(output: Path, *, release: bool = False) -> None:
     )
 
 
+def protocol_client_tools(directory: Path) -> None:
+    """Pin the exporter result and generator outside Cargo's mutable output tree."""
+    native_contract(directory / "native.contract")
+    messages = directory / "cargo.jsonl"
+    cargo(
+        "build",
+        "-p",
+        "ipp-schema-gen",
+        "--bin",
+        "ipp-schema-gen",
+        "--message-format=json-render-diagnostics",
+        output=messages,
+    )
+    for line in messages.read_text().splitlines():
+        artifact = json.loads(line)
+        if (
+            artifact["reason"] == "compiler-artifact"
+            and artifact["target"]["name"] == "ipp-schema-gen"
+            and artifact["executable"]
+        ):
+            shutil.copy2(artifact["executable"], directory)
+            messages.unlink()
+            return
+    raise RuntimeError("Cargo did not report the ipp-schema-gen executable")
+
+
 def native_host(directory: Path, features: list[str], *, release: bool = False) -> None:
     flags = ["--release"] if release else []
     cargo(
@@ -229,21 +255,20 @@ def gles_host(directory: Path, instrumentation: bool, *, release: bool = False) 
     The instrumentation build honours the testing controls; the normal one is the
     build timing runs measure.
     """
+    profile = "release" if release else "gles-test"
     cargo(
         "build",
         "-p",
         "ipp-server",
         "--example",
         "gles_host",
-        *(["--release"] if release else []),
+        "--profile",
+        profile,
         *(["--features", "instrumentation"] if instrumentation else []),
     )
     suffix = ".exe" if os.name == "nt" else ""
     shutil.copy2(
-        ROOT
-        / "target"
-        / ("release" if release else "debug")
-        / f"examples/gles_host{suffix}",
+        ROOT / "target" / profile / f"examples/gles_host{suffix}",
         directory / f"gles_host{suffix}",
     )
     if sys.platform == "darwin":
@@ -380,6 +405,9 @@ def build(name: str) -> None:
             cef_engine(directory)
     elif name == "native":
         baseline_native()
+    elif name == "protocol-client-tools":
+        with product(ROOT / "target" / name) as directory:
+            protocol_client_tools(directory)
     elif name in ("gles-host", "gles-host-instrumentation"):
         with product(ROOT / "target" / name) as directory:
             gles_host(directory, name == "gles-host-instrumentation")

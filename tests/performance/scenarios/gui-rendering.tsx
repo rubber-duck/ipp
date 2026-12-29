@@ -16,6 +16,8 @@ import {
   openPlot3d,
   readyPlot3d,
 } from "../../../examples/demos/scenes/charts3d/content.js";
+import { waitUntil } from "../../../tools/shared-host/input-time.js";
+import type { NativeInput } from "../../../tools/shared-host/native-input.js";
 import type { ClientContext } from "../../../tools/shared-host/client.js";
 import { chartRows, chartSchema } from "./gui-charts.js";
 import {
@@ -23,8 +25,15 @@ import {
   projectPixel,
   boardWidthMetres,
 } from "./gui-projection.js";
+import { clickSchedule, inputBox } from "../fixtures/gui-input.js";
+import { hasGridInput, isReactGrid, reactGrid } from "./gui-react-updates.js";
 import { chartUpdates } from "./gui-chart-updates.js";
-import { chartCaseName, isSpatialCase, type BoardCase } from "./gui-cases.js";
+import {
+  chartCaseName,
+  isScheduledInput,
+  isSpatialCase,
+  type BoardCase,
+} from "./gui-cases.js";
 import {
   boardSkins,
   bodyTop,
@@ -33,16 +42,13 @@ import {
   viewport,
 } from "./gui-board.js";
 
-export async function openGuiCase(
-  context: ClientContext,
-  { name, theme, projection }: BoardCase,
-  font: Uint8Array<ArrayBuffer>,
+export function benchmarkSkin(
+  theme: BoardCase["theme"],
+  contract: typeof Generated,
 ) {
-  const { host } = context;
-  const contract = context.contract as unknown as typeof Generated;
   const authored = boardSkins[theme](contract);
   // Fresh Hosts must mount the same Cartoon notification, tab and segment tilts.
-  const skin = {
+  return {
     ...authored,
     ...(authored.notificationAngles?.length && {
       notificationAngles: authored.notificationAngles.slice(0, 1),
@@ -56,6 +62,103 @@ export async function openGuiCase(
       ),
     }),
   };
+}
+
+export const boardSystems = [
+  "ipp.animation",
+  "ipp.gui",
+  "ipp.gui-layout",
+  "ipp.canvas",
+  "ipp.plot",
+  "ipp.data-bindings",
+  "ipp.asset-dependencies",
+  "ipp.lifecycle-publisher",
+];
+
+export async function publishCharts(
+  host: ClientContext["host"],
+  name: string,
+  selected: ReturnType<typeof selectSlots>,
+  producers: DatasetProducer[],
+  sources: Map<string, string>,
+) {
+  for (const { id } of selected.filter((s) => s.family === "charts")) {
+    const source = "datasets://gui-rendering/" + name + "/" + id;
+    const producer = await host.datasets.create(source, "buffer", chartSchema);
+    producers.push(producer);
+    sources.set(id, source);
+    const count =
+      id === "pie"
+        ? 9
+        : id === "bars"
+          ? 24
+          : chartCaseName(name).endsWith("-1k")
+            ? 1024
+            : 128;
+    const result = await host.datasets.update(producer, [
+      { operation: "append", rows: chartRows(count) },
+    ]);
+    assert.ok(!result.failure, "Dataset ingestion failed for " + id);
+  }
+}
+
+export async function readyBoard(
+  host: ClientContext["host"],
+  client: Awaited<ReturnType<ClientContext["host"]["openWorld"]>>,
+  root: ReturnType<typeof createRoot>,
+  errors: Error[],
+  sources: Map<string, string>,
+  name: string,
+) {
+  let charts: bigint[] = [];
+  const deadline = performance.now() + 30000;
+  for (;;) {
+    await root.flush();
+    if (errors.length) throw errors[0];
+    if (charts.length < sources.size) {
+      const snapshot = await client.inspect();
+      charts = snapshot.entities
+        .filter((e) =>
+          [...sources.keys()].some(
+            (id) => e.metadata.symbolicId === "chart-" + id,
+          ),
+        )
+        .map((e) => e.id);
+    }
+    const resources = (
+      await client.inspectPage({ collection: "resources", limit: 256 })
+    ).resources;
+    const failed = resources.find((r) => r.status === "failed");
+    assert.ok(!failed, failed?.error);
+    const views = await Promise.all(
+      charts.map((e) =>
+        host.datasets.bindingView(client.session, e, { limit: 1 }),
+      ),
+    );
+    if (
+      charts.length === sources.size &&
+      views.every((v) => v.availability.reason === "Ready" && !v.dirty) &&
+      resources.some((r) => r.kind === 17 && r.status === "loaded") &&
+      resources.every((r) => r.status !== "progress" && r.status !== "start")
+    )
+      break;
+    assert.ok(
+      performance.now() < deadline,
+      "Resource or chart binding timed out in " + name,
+    );
+    await delay(16);
+  }
+}
+
+export async function openGuiCase(
+  context: ClientContext,
+  { name, theme, projection }: BoardCase,
+  font: Uint8Array<ArrayBuffer>,
+  presentedPointerEdges = false,
+) {
+  const { host } = context;
+  const contract = context.contract as unknown as typeof Generated;
+  const skin = benchmarkSkin(theme, contract);
   const live = name.endsWith("-live");
   if (isSpatialCase(name)) {
     const chartScene = await openPlot3d(
@@ -115,20 +218,12 @@ export async function openGuiCase(
       extent: [viewport.width, viewport.height],
       unitsPerMetre: viewport.width / boardWidthMetres,
     },
-    selectedSystems: [
-      "ipp.animation",
-      "ipp.gui",
-      "ipp.gui-layout",
-      "ipp.canvas",
-      "ipp.plot",
-      "ipp.data-bindings",
-      "ipp.asset-dependencies",
-      "ipp.lifecycle-publisher",
-    ],
+    selectedSystems: boardSystems,
   });
   const client = await host.openWorld(world.reference);
   const errors: Error[] = [];
-  const root = createRoot(client as unknown as ReactWorldClient, {
+  const worldClient = client as unknown as ReactWorldClient;
+  const root = createRoot(worldClient, {
     onError: (e) => errors.push(e),
   });
   const producers: DatasetProducer[] = [];
@@ -136,7 +231,80 @@ export async function openGuiCase(
   let binding: RootBinding | undefined;
   let parent: Awaited<ReturnType<typeof projectBoard>> | undefined;
   let input: GuiPhysicalContext | undefined;
-  const draw = () =>
+  let worker: NativeInput | undefined;
+  async function sendClick(scheduled?: number) {
+    const [x, y] = projectPixel(
+      inputBox.x + inputBox.width / 2,
+      inputBox.y + inputBox.height / 2,
+      viewport,
+      projection,
+    );
+    const point = [x / viewport.width, y / viewport.height] as const;
+    const edge = async (
+      kind: "pointerDown" | "pointerUp",
+      deadline?: number,
+    ) => {
+      const command = { kind, point, pointer: 1n } as const;
+      let reply;
+      if (worker) {
+        reply = await worker.dispatch(command, deadline);
+      } else {
+        assert.ok(input);
+        const armedAt = performance.now();
+        if (deadline !== undefined) await waitUntil(deadline);
+        const dispatchedAt = performance.now();
+        reply = { armedAt, dispatchedAt, outcome: await input.send(command) };
+      }
+      const { outcome } = reply;
+      assert.equal(outcome.disposition, "routed", kind);
+      assert.equal(outcome.rejected, 0, kind);
+      assert.equal(outcome.cancelled, 0, kind);
+      assert.ok(outcome.applied > 0, kind);
+      if (deadline !== undefined)
+        assert.ok(reply.dispatchedAt >= deadline, "Early dispatch");
+      return reply;
+    };
+
+    let down, up;
+    if (isScheduledInput(name)) {
+      // Both owners receive the pair ahead of time. Neither release waits
+      // for an acknowledgement or for React to finish the current render.
+      assert.ok(scheduled !== undefined);
+      [down, up] = await Promise.all([
+        edge("pointerDown", scheduled),
+        edge("pointerUp", scheduled + clickSchedule.holdMs),
+      ]);
+      assert.ok(
+        Math.max(down.armedAt, up.armedAt) <= scheduled,
+        "Late input arming",
+      );
+    } else if (name === "react-input-load") {
+      // The original load case times its hold from actual press dispatch.
+      [down, up] = await Promise.all([
+        edge("pointerDown"),
+        delay(clickSchedule.holdMs).then(() => edge("pointerUp")),
+      ]);
+    } else {
+      down = await edge("pointerDown");
+      up = await edge("pointerUp");
+    }
+    assert.ok(down.dispatchedAt <= up.dispatchedAt, "Unordered input");
+    return {
+      down: down.dispatchedAt,
+      up: up.dispatchedAt,
+      armedAt: Math.max(down.armedAt, up.armedAt),
+    };
+  }
+  const grid = isReactGrid(name)
+    ? reactGrid(
+        name,
+        skin.tokens,
+        worldClient,
+        context.reactCommitStatistics,
+        hasGridInput(name) ? sendClick : undefined,
+      )
+    : undefined;
+  const draw = (cycle = 0) =>
     root.render(
       <GuiBoard
         skin={skin}
@@ -145,6 +313,7 @@ export async function openGuiCase(
         font={font}
         wave={wave}
         sources={sources}
+        grid={grid?.render(cycle)}
         {...(input ? { input } : {})}
       />,
     );
@@ -212,6 +381,7 @@ export async function openGuiCase(
   const close = async () => {
     const failures: unknown[] = [];
     for (const release of [
+      () => worker?.close(),
       () => input?.close(),
       () => binding && host.clearRootOutput(binding),
       () => root.unmount(),
@@ -230,28 +400,7 @@ export async function openGuiCase(
       throw new AggregateError(failures, "GUI case cleanup failed");
   };
   try {
-    for (const { id } of selected.filter((s) => s.family === "charts")) {
-      const source = "datasets://gui-rendering/" + name + "/" + id;
-      const producer = await host.datasets.create(
-        source,
-        "buffer",
-        chartSchema,
-      );
-      producers.push(producer);
-      sources.set(id, source);
-      const count =
-        id === "pie"
-          ? 9
-          : id === "bars"
-            ? 24
-            : chartCaseName(name).endsWith("-1k")
-              ? 1024
-              : 128;
-      const result = await host.datasets.update(producer, [
-        { operation: "append", rows: chartRows(count) },
-      ]);
-      assert.ok(!result.failure, "Dataset ingestion failed for " + id);
-    }
+    await publishCharts(host, name, selected, producers, sources);
     await draw();
     if (errors.length) throw errors[0];
     parent =
@@ -265,6 +414,12 @@ export async function openGuiCase(
     return {
       binding,
       close,
+      ...(grid
+        ? {
+            gridOutput: canvasOutput(world.reference),
+            updates: async () => grid.updates(draw),
+          }
+        : {}),
       ...(live
         ? {
             updates: async () => {
@@ -290,46 +445,13 @@ export async function openGuiCase(
         : {}),
       ...(name === "data-grid-scroll" ? { scrollGrid } : {}),
       async ready(view: PresentationView) {
-        let charts: bigint[] = [];
-        const deadline = performance.now() + 30000;
-        for (;;) {
-          await root.flush();
-          if (errors.length) throw errors[0];
-          if (charts.length < sources.size) {
-            const snapshot = await client.inspect();
-            charts = snapshot.entities
-              .filter((e) =>
-                [...sources.keys()].some(
-                  (id) => e.metadata.symbolicId === "chart-" + id,
-                ),
-              )
-              .map((e) => e.id);
-          }
-          const resources = (
-            await client.inspectPage({ collection: "resources", limit: 256 })
-          ).resources;
-          const failed = resources.find((r) => r.status === "failed");
-          assert.ok(!failed, failed?.error);
-          const views = await Promise.all(
-            charts.map((e) =>
-              host.datasets.bindingView(client.session, e, { limit: 1 }),
-            ),
-          );
-          if (
-            charts.length === sources.size &&
-            views.every((v) => v.availability.reason === "Ready" && !v.dirty) &&
-            resources.some((r) => r.kind === 17 && r.status === "loaded") &&
-            resources.every(
-              (r) => r.status !== "progress" && r.status !== "start",
-            )
-          )
-            break;
-          assert.ok(
-            performance.now() < deadline,
-            "Resource or chart binding timed out in " + name,
-          );
-          await delay(16);
-        }
+        await readyBoard(host, client, root, errors, sources, name);
+        if (name === "react-input-worker")
+          worker = await context.openNativeInput(view, {
+            presentedPointerEdges,
+          });
+        else if (hasGridInput(name))
+          input = await host.input.open(view, { presentedPointerEdges });
         const popup = new Map([
           ["tooltip-open", "signal-tip"],
           ["hover-card-open", "station-card"],

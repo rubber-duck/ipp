@@ -41,18 +41,24 @@ impl Uploads {
     }
 }
 
-// Only called on fresh recording storage or disjoint frame reservations that have retired on the GPU.
-pub(super) fn write(buffer: &Buffer, offset: usize, data: &[u8]) {
-    assert!(offset <= buffer.length() && data.len() <= buffer.length() - offset);
-    // SAFETY: Callers own this unused range of the shared buffer. Its contents and the source are disjoint and live for the copy.
-    unsafe {
-        buffer
-            .contents()
-            .cast::<u8>()
-            .as_ptr()
-            .add(offset)
-            .copy_from_nonoverlapping(data.as_ptr(), data.len())
-    };
+impl Backend {
+    // Count the payload copied, including inline bindings Metal copies on
+    // every encode. Aligned reservations, pool capacity and readbacks are
+    // not uploads. Resource loaders share this device across submissions.
+    // Only called on fresh recording storage or disjoint frame reservations that have retired on the GPU.
+    pub(super) fn write(&self, buffer: &Buffer, offset: usize, data: &[u8]) {
+        assert!(offset <= buffer.length() && data.len() <= buffer.length() - offset);
+        // SAFETY: Callers own this unused range of the shared buffer. Its contents and the source are disjoint and live for the copy.
+        unsafe {
+            buffer
+                .contents()
+                .cast::<u8>()
+                .as_ptr()
+                .add(offset)
+                .copy_from_nonoverlapping(data.as_ptr(), data.len())
+        };
+        self.uploaded.add(data.len());
+    }
 }
 
 pub(super) fn vertex(e: &Encoder, slot: usize, b: &Buffer, offset: usize) {
@@ -65,16 +71,19 @@ pub(super) fn fragment(e: &Encoder, slot: usize, b: &Buffer, offset: usize) {
     unsafe { e.setFragmentBuffer_offset_atIndex(Some(b), offset, slot) };
 }
 
-pub(super) fn inline(e: &Encoder, vertex: bool, slot: usize, bytes: &[u8]) {
-    assert!(bytes.len() <= INLINE_LIMIT);
-    let ptr = NonNull::from_ref(bytes.first().expect("nonempty shader binding")).cast();
-    // SAFETY: Metal copies this initialized slice during encoding. The slot and size match the active shader.
-    unsafe {
-        if vertex {
-            e.setVertexBytes_length_atIndex(ptr, bytes.len(), slot)
-        } else {
-            e.setFragmentBytes_length_atIndex(ptr, bytes.len(), slot)
+impl Backend {
+    pub(super) fn inline(&self, e: &Encoder, vertex: bool, slot: usize, bytes: &[u8]) {
+        assert!(bytes.len() <= INLINE_LIMIT);
+        let ptr = NonNull::from_ref(bytes.first().expect("nonempty shader binding")).cast();
+        // SAFETY: Metal copies this initialized slice during encoding. The slot and size match the active shader.
+        unsafe {
+            if vertex {
+                e.setVertexBytes_length_atIndex(ptr, bytes.len(), slot)
+            } else {
+                e.setFragmentBytes_length_atIndex(ptr, bytes.len(), slot)
+            }
         }
+        self.uploaded.add(bytes.len());
     }
 }
 

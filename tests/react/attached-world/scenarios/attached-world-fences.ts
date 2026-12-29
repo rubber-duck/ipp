@@ -56,6 +56,7 @@ export async function exerciseAttachedWorldFences(
       const arrived = gate();
       const release = gate();
       const writes: bigint[] = [];
+      let retirementReleased = false;
       const errors: Error[] = [];
       const adapter: ReactCompositionHost = {
         get sessions() {
@@ -97,6 +98,11 @@ export async function exerciseAttachedWorldFences(
                   arrived.release();
                   await release.promise;
                   return result;
+                };
+              if (property === "releaseAttachmentReceipt")
+                return async (receipt: bigint) => {
+                  await target.releaseAttachmentReceipt(receipt);
+                  retirementReleased = true;
                 };
               const member: unknown = Reflect.get(target, property, target);
               return typeof member === "function"
@@ -159,8 +165,13 @@ export async function exerciseAttachedWorldFences(
         );
         check(
           errors.length === 0,
-          `Fenced operation reported an error: ${errors.map((error) => error.message).join("; ")}`,
+          `${phase}/${replacement} reported an error: ${errors.map((error) => error.message).join("; ")}`,
         );
+        if (phase === "anchor-retirement")
+          check(
+            retirementReleased,
+            `${replacement} finished before the previous attachment receipt was released`,
+          );
         report.push(
           `${phase}/${replacement} fences unsent attachments across real delayed delivery`,
         );

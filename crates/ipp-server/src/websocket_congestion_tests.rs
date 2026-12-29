@@ -123,7 +123,7 @@ impl Peers {
                     let owner = owner.clone();
                     io.spawn(async move {
                         if let Err(reason) =
-                            connection(server, index as u64 + 1, &events, owner).await
+                            connection(server, index as u64 + 1, &events, owner, true).await
                         {
                             failures.lock().unwrap().insert(index as u64 + 1, reason);
                         }
@@ -168,8 +168,12 @@ impl Peers {
                 }
                 std::thread::sleep(IO_POLL_INTERVAL);
             }
+
+            // A throttled reader can be waiting solely for a Host wakeup.
+            // No more ticks will arrive. Cancel and drain each owned task
+            // before the Host releases its output leases.
             for transport in transports {
-                async_io::block_on(transport).unwrap();
+                async_io::block_on(transport.cancel());
             }
         });
         let sockets = clients

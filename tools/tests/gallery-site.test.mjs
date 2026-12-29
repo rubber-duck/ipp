@@ -4,11 +4,13 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import test from "node:test";
 import { chromium } from "playwright";
 import { browserLaunchOptions } from "../build/browser-options.mjs";
 
+const compress = promisify(gzip);
 const site = resolve("target/gallery-site");
 const evidenceRoot = resolve("target/integration-artifacts/gallery-site");
 const mime = {
@@ -39,7 +41,7 @@ async function serveSite(prefix) {
       const compressed =
         bytes.length > 256 &&
         request.headers["accept-encoding"]?.includes("gzip");
-      const body = compressed ? gzipSync(bytes) : bytes;
+      const body = compressed ? await compress(bytes) : bytes;
       response.writeHead(200, {
         "Content-Type": mime[extname(file)] ?? "application/octet-stream",
         "Content-Length": body.length,
@@ -430,8 +432,23 @@ test("the release gallery is complete and renders at root and project URLs", {
     browserLaunchOptions(true, { webgpu: true }),
   );
   try {
-    for (const prefix of ["/", "/preview/ipp/"]) {
-      const server = await serveSite(prefix);
+    // Each URL layout has its own server, browser context and evidence.
+    // Wait for both to finish before closing the shared browser, even on failure.
+    const results = await Promise.allSettled(
+      ["/", "/preview/ipp/"].map(async (prefix) => {
+        const server = await serveSite(prefix);
+        try {
+          await checkLayout(prefix, server);
+        } finally {
+          await server.close();
+        }
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
+
+    async function checkLayout(prefix, server) {
       const context = await browser.newContext({
         viewport: { width: 800, height: 600 },
       });
@@ -708,7 +725,6 @@ test("the release gallery is complete and renders at root and project URLs", {
           JSON.stringify({ errors, logs }, null, 2),
         );
         await context.close();
-        await server.close();
       }
     }
   } finally {

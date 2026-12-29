@@ -120,6 +120,12 @@ pub trait HostServices {
         }
     }
 
+    /// Return false to defer this presentation without consuming a sequence
+    /// number or completing a request. Host clocks and input continue normally.
+    fn presentation_ready(&mut self) -> Result<bool, HostPresentationFailure> {
+        Ok(true)
+    }
+
     /// Prepare renderer demand without borrowing live World component values.
     fn prepare_presentation(
         &mut self,
@@ -144,6 +150,10 @@ pub trait HostServices {
             message: "presentation is unsupported".into(),
         })
     }
+
+    /// Optional local diagnostic observer after draw and authority validation.
+    /// No client frame request or readback is implied by this notification.
+    fn observe_presentation(&mut self, _frame: &ipp_protocol::host::presentation::PresentedFrame) {}
 
     /// Actual surface/context identity and device bounds, independent of World sessions.
     fn presentation_surface(

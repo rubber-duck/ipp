@@ -94,6 +94,43 @@ A camera is an Entity with a `Transform` and a `Camera`; `CameraRig` declares bo
 
 `unmount()` permanently fences authoring and refs and releases the root's subscriptions and sessions; it sends no deletes, removes no animation controller or asset and neither detaches nor destroys attached Worlds. Concurrent calls share the current cleanup attempt, and a completed successful attempt is reused. After rejection, calling `unmount()` again explicitly retries only retained cleanup; it does not render, recommit declarations or close the shared client. Each returned promise preserves its own outcome, including the original failure. Keep the root until cleanup succeeds or retain the appropriate composition recovery owner when exact remote effects remain unresolved.
 
+### Signals and reactive field bindings
+
+A [signal](src/signals.ts) is a writable string, number or boolean. Use `signal(initial)` for application-owned values and `useSignal(initial)` for a stable signal scoped to one mounted component. Set `.value` from events or a producer outside render.
+
+```tsx
+import { signal, Entity, useSignal } from "@ipp/react";
+import { Text } from "@ipp/react/gui";
+
+const speed = signal("0 m/s");
+
+function Gauge() {
+  const size = useSignal(18);
+  return (
+    <Entity id="speed">
+      <Text text={speed} font_size={size} />
+    </Entity>
+  );
+}
+
+await root.render(<Gauge />);
+speed.value = "12 m/s";
+await root.flushBindings();
+```
+
+| Expression | Behavior |
+| --- | --- |
+| `<Text text={speed} />` | Binds the field directly. Updates skip React rendering. |
+| `useSignalValue(speed)` | Subscribes the component through React’s external store API for derived JSX. |
+| `speed.value` | Reads the current snapshot without subscribing. |
+| `speed.subscribe(listener)` | Calls the listener synchronously on changes and returns an unsubscribe function. |
+
+The signal holds the application's last input. Peer edits do not update it. An assignment of an equal value does nothing. Roots sample the latest values together in a microtask. `root.flushBindings()` immediately publishes pending field changes and awaits their World acknowledgement. Pending writes can coalesce while a batch is in flight. Use `root.flush()` if you also need to include React updates. Ordinary JSX can keep using literal props and React state.
+
+The [component types](src/components.ts) opt direct scalar fields into binding. This includes `TextLine.text`, `Text`, `Style`, `Box`, `Measurement`, `Scalar`, individual `Transform` fields, `Camera`, `Light` and the unlit and PBR materials. Keep asset references, derived props such as Euler angles, raw writes and editable control values on their existing APIs.
+
+Subscriptions follow committed, visible declarations. Replacing a signal at the same value switches subscriptions without a write. Hiding or removing the declaration, unmounting or closing the session detaches it. A reveal or a fresh root samples the current value again. Off-camera panels stay mounted and continue receiving updates.
+
 ## Receiving World services
 
 Pass the receiving target's generated module once with `createRoot(client, { contract })`. Plot rows, data windows and skin providers resolve their encoders from that World scope; explicit overrides remain available. Optional mesh codecs are installed in the same root options with a matching schema hash. Attached Worlds resolve a separate scope against their own client.
@@ -295,6 +332,8 @@ return (
 Kit widgets own ordinary entities and native controls. Their common layout props use World logical units; spacing props also accept skin-scaled roles such as `gap="compact"`, `gap="field"` and `padding="inset"`. Explicit raw `layout` fields take precedence. See the shared [layout interface](src/gui-kit/layout.tsx) for sizing and alignment, and [spacing roles](src/gui-kit/spacing.ts) for the token vocabulary.
 
 `Row` and `Column` fit their content height and supply compact and field spacing respectively. Row centers its children without imposing a control height; Toolbar adds control-row sizing and label spacing. ActionRow places its spaced controls at the trailing edge; its `leading` slot holds status or descriptive content at the opposite edge. PanelFooter uses the same slots with compact vertical padding. OverlayStack overlaps children in one box. Explicit dimensions, flex, zero gaps and `fitWidth`/`fitHeight` express intentional sizing and connected surfaces.
+
+Inside a single control, related parts such as rating marks and their label, a combobox and its selection, or a date and its actions use the smaller label gap. A surrounding Column still separates independent fields with the field gap. Supply the shared [icon font](src/gui-kit/icons.ts) via `iconFont` when the text font lacks the kit glyphs.
 
 Panel is an unpadded frame. PanelHeader, PanelBody, PanelFooter and ScrollArea own their content insets; use `padding="inset"` on a Panel holding direct content. Fields fill available form width unless explicitly sized. Form, Field and FormSection compose labels, descriptions, errors and groups with shared presentation; TextField uses that same Field presentation. Dialog sections accept the shared layout props, and its actions use trailing placement. Popover's `contentWidth` sizes its floating content independently of the trigger's root `width`. Explicit dialog and popover widths and DataGrid column widths use logical units; only omitted defaults scale with the skin. TextField's `gap` controls spacing between its label, input, description and error; raw `layout.gap` takes precedence. Raw component declarations retain their last authored values when props are omitted; kit layout roots explicitly restore their own defaults.
 

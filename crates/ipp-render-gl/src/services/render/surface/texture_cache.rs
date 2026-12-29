@@ -98,97 +98,12 @@ pub const SURFACE_CACHE_IDLE_SECONDS: f64 = 10.0;
 /// Host seconds a Surface presents directly after a recoverable cache failure.
 pub const SURFACE_CACHE_RETRY_SECONDS: f64 = 1.0;
 
-/// Consecutive planned frames whose paint changed and were each repainted at the
-/// refresh cap, after which a cached Surface presents directly as
-/// [`SurfaceCachePresentation::Animated`]. A repaint then costs more than drawing the
-/// Surface directly, since every such frame also composites the new image.
-pub const SURFACE_CACHE_ANIMATED_FRAMES: u32 = 4;
+use ipp_render_scene::surface_cache::SurfaceRefresh;
+pub use ipp_render_scene::surface_cache::{
+    SURFACE_CACHE_ANIMATED_FRAMES, SURFACE_CACHE_SETTLE_FRAMES,
+};
 
-/// Consecutive planned frames without a paint change after which an animated
-/// Surface returns to cached presentation, repainting its stale image first.
-pub const SURFACE_CACHE_SETTLE_FRAMES: u32 = 8;
-
-/// How an opted-in Surface was presented by the last completed frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SurfaceCachePresentation {
-    /// Direct presentation because the Surface is inside its direct distance.
-    Near,
-    /// Direct presentation because its GUI content has live focus, hover, press or capture.
-    Interaction,
-    /// Direct presentation after budget pressure or a recoverable allocation or
-    /// repaint failure.
-    Fallback,
-    /// No usable image. Affine geometry presents directly; required projected
-    /// presentation remains unavailable without substituting affine geometry.
-    Unavailable,
-    /// Direct presentation because the Surface's paint changed and was repainted at
-    /// its refresh cap on [`SURFACE_CACHE_ANIMATED_FRAMES`] consecutive frames; it
-    /// returns to its image once the paint holds for [`SURFACE_CACHE_SETTLE_FRAMES`].
-    Animated,
-    /// Outside the view; neither drawn nor repainted.
-    Culled,
-    /// Composited from the existing image without repainting.
-    Reused,
-    /// Repainted into its image, then composited.
-    Repainted,
-    /// Direct presentation because the Surface separates its canvas's layers
-    /// along its normal, which one flat image cannot show.
-    Layered,
-}
-
-impl SurfaceCachePresentation {
-    /// Stable numeric code used by diagnostic exports, in declaration order.
-    pub const fn code(self) -> u32 {
-        match self {
-            Self::Near => 0,
-            Self::Interaction => 1,
-            Self::Fallback => 2,
-            Self::Unavailable => 3,
-            Self::Culled => 4,
-            Self::Reused => 5,
-            Self::Repainted => 6,
-            Self::Animated => 7,
-            Self::Layered => 8,
-        }
-    }
-
-    /// Whether the Surface was drawn directly rather than from its image.
-    pub const fn is_direct(self) -> bool {
-        matches!(
-            self,
-            Self::Near
-                | Self::Interaction
-                | Self::Fallback
-                | Self::Unavailable
-                | Self::Animated
-                | Self::Layered
-        )
-    }
-}
-
-/// Read-only state of one Surface's optional or required presentation images.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SurfaceCacheDiagnostic {
-    /// Live generational entity identity within its World.
-    pub entity: EntityId,
-    /// Presentation selected by the last completed frame.
-    pub presentation: SurfaceCachePresentation,
-    /// Selected distance/quality band; 0 selects near quality. Affine optional
-    /// caching presents directly in band 0; projected geometry still uses images.
-    pub band: u8,
-    /// Common resident image dimensions in texels; zero without an image.
-    pub size: [u32; 2],
-    /// Allocated texture capacity, including growth headroom; zero without an image.
-    pub capacity: [u32; 2],
-    /// Image repaints since the entry was created, summed over separated layers.
-    pub repaints: u32,
-    /// Image reuses since the entry was created, summed over separated layers.
-    pub reuses: u32,
-    /// Host presentation time in seconds of the last repaint.
-    pub painted_at: f64,
-    /// Aggregate resident image bytes, four per texel across separated layers.
-    pub resident_bytes: u32,
-}
+pub use ipp_render_scene::statistics::{SurfaceCacheDiagnostic, SurfaceCachePresentation};
 
 /// Device operations the store needs to own cache images.
 pub(crate) trait SurfaceCacheTargets {
@@ -297,12 +212,7 @@ struct SurfaceCacheEntry<T> {
     retry_at: f64,
     /// Composited by the previous planned frame of this World.
     shown: bool,
-    /// Consecutive planned frames repainted for a paint change at the refresh cap.
-    repaint_streak: u32,
-    /// Presenting directly while the paint keeps changing every frame.
-    animated: bool,
-    /// Consecutive planned frames without a paint change while animated.
-    settled: u32,
+    refresh: SurfaceRefresh,
     /// Paint revision seen by the previous planned frame.
     seen_paint: u64,
     /// Plan stamp of the last frame that listed this Surface as live and opted in.
@@ -330,9 +240,7 @@ impl<T> SurfaceCacheEntry<T> {
             used: 0,
             retry_at: f64::NEG_INFINITY,
             shown: false,
-            repaint_streak: 0,
-            animated: false,
-            settled: 0,
+            refresh: SurfaceRefresh::default(),
             seen_paint: 0,
             live: 0,
             presentation: SurfaceCachePresentation::Near,
@@ -524,31 +432,17 @@ impl<T> SurfaceTextureCache<T> {
         let (Some(desired), None) = (desired, direct) else {
             entry.action = SurfaceCacheAction::Direct;
             entry.presentation = direct.unwrap_or(P::Unavailable);
-            entry.repaint_streak = 0;
-            entry.animated = false;
+            entry.refresh = SurfaceRefresh::default();
             return;
         };
 
-        // An animated Surface draws directly until its paint holds, then repaints
-        // its stale image through the ordinary rules below.
-        if input.policy.force_cache {
-            entry.animated = false;
-            entry.repaint_streak = 0;
-        }
-        if entry.animated {
-            entry.settled = if paint_changed {
-                0
-            } else {
-                entry.settled + 1
-            };
-            if entry.settled < SURFACE_CACHE_SETTLE_FRAMES {
-                entry.action = SurfaceCacheAction::Direct;
-                entry.presentation = P::Animated;
-                return;
-            }
-
-            entry.animated = false;
-            entry.repaint_streak = 0;
+        if entry
+            .refresh
+            .direct_while_animated(input.policy.force_cache, paint_changed)
+        {
+            entry.action = SurfaceCacheAction::Direct;
+            entry.presentation = P::Animated;
+            return;
         }
 
         entry.desired = desired;
@@ -595,26 +489,14 @@ impl<T> SurfaceTextureCache<T> {
             }
         };
 
-        // Paint that changes and is repainted at the refresh cap on consecutive frames
-        // costs more cached than direct: after that many repaints, the next one
-        // presents directly instead until the paint settles.
-        let capped_repaint = capped && paint_changed;
-        if !input.policy.force_cache
-            && capped_repaint
-            && entry.repaint_streak >= SURFACE_CACHE_ANIMATED_FRAMES
+        if entry
+            .refresh
+            .capped_repaint(input.policy.force_cache, capped && paint_changed)
         {
-            entry.animated = true;
-            entry.settled = 0;
             entry.action = SurfaceCacheAction::Direct;
             entry.presentation = P::Animated;
             return;
         }
-
-        entry.repaint_streak = if capped_repaint {
-            entry.repaint_streak + 1
-        } else {
-            0
-        };
 
         if repaint {
             entry.action = SurfaceCacheAction::Repaint;

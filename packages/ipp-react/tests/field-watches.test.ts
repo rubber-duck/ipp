@@ -148,10 +148,12 @@ test("healthy watch survives failed commit and restores latest native report aft
         ),
       ),
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Let React commit the failed observation. The invalid description is
+    // still the latest commit, so its checkpoint must continue to reject.
+    await assert.rejects(root.flush());
     assert.equal(state?.status, "failed");
     listener(valueEvent(14));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await assert.rejects(root.flush());
     assert.equal(state?.status, "failed");
     await root.render(createElement(Reader));
     await settle(root);

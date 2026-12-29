@@ -56,36 +56,36 @@ fn resource_requests(
     host.world_mut(world).unwrap().take_resource_requests()
 }
 
+fn mesh_commands(alias: u32, uri: &str) -> [Command; 4] {
+    [
+        Command::Create {
+            alias,
+            metadata: Default::default(),
+            adopt: false,
+        },
+        Command::InsertComponent {
+            entity: EntityRef::Alias(alias),
+            component: ComponentValue::TRANSFORM,
+            fields: vec![],
+            adopt: false,
+        },
+        Command::InsertComponent {
+            entity: EntityRef::Alias(alias),
+            component: ComponentValue::UNLIT_MATERIAL,
+            fields: vec![],
+            adopt: false,
+        },
+        Command::InsertComponent {
+            entity: EntityRef::Alias(alias),
+            component: ComponentValue::MESH_INSTANCE,
+            fields: vec![source(uri)],
+            adopt: false,
+        },
+    ]
+}
+
 fn create(host: &mut ipp_core::HostRuntime, world: ipp_core::WorldId, uri: &str) -> EntityId {
-    let report = apply(
-        host,
-        world,
-        vec![
-            Command::Create {
-                alias: 0,
-                metadata: Default::default(),
-                adopt: false,
-            },
-            Command::InsertComponent {
-                entity: EntityRef::Alias(0),
-                component: ComponentValue::TRANSFORM,
-                fields: vec![],
-                adopt: false,
-            },
-            Command::InsertComponent {
-                entity: EntityRef::Alias(0),
-                component: ComponentValue::UNLIT_MATERIAL,
-                fields: vec![],
-                adopt: false,
-            },
-            Command::InsertComponent {
-                entity: EntityRef::Alias(0),
-                component: ComponentValue::MESH_INSTANCE,
-                fields: vec![source(uri)],
-                adopt: false,
-            },
-        ],
-    );
+    let report = apply(host, world, mesh_commands(0, uri).into());
     report.outcomes[0].result.as_ref().unwrap()[0].1
 }
 
@@ -1141,9 +1141,13 @@ fn replacing_the_only_resource_waits_for_its_host_release_barrier() {
 fn completion_queue_and_world_demand_grow_past_former_quotas() {
     let mut host = crate::support::task_scheduler::host();
     let world = source_world(&mut host);
-    for n in 0..300 {
-        create(&mut host, world, &format!("ipp://mesh/{n}"));
-    }
+    // Admit the entire demand together, before draining any requests.
+    let commands = (0..300)
+        .flat_map(|n| mesh_commands(n, &format!("ipp://mesh/{n}")))
+        .collect();
+    let report = apply(&mut host, world, commands);
+    assert_eq!(report.outcomes[0].result.as_ref().unwrap().len(), 300);
+
     let requests = resource_requests(&mut host, world);
     assert_eq!(requests.len(), 300);
     for request in requests {

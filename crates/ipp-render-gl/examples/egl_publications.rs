@@ -10,6 +10,7 @@ mod smoke {
     pub mod gui_control_publications;
     pub mod gui_publications;
     pub mod publications;
+    pub mod root_canvas;
     #[allow(dead_code)]
     pub mod selection;
     pub mod surface_visibility;
@@ -67,6 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &output,
         &PathBuf::from(&arguments[3]),
     )?;
+    smoke::root_canvas::run(&mut renderer, &context, &output)?;
     println!("PASS: publication-backed rendering scenarios");
     Ok(())
 }

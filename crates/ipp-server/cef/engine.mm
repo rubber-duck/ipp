@@ -214,7 +214,8 @@ int ipp_cef_create(uint64_t id, const char *url, uint32_t width, uint32_t height
     window.shared_texture_enabled = true;
     window.external_begin_frame_enabled = true;
     CefBrowserSettings settings;
-    settings.windowless_frame_rate = 30;
+    // The Host paces external BeginFrame independently of message pumping.
+    settings.windowless_frame_rate = 60;
     settings.background_color = 0;
     CefRefPtr<CefBrowser> browser = CefBrowserHost::CreateBrowserSync(window, page, url, settings, nullptr, nullptr);
     if (!browser) { pages.erase(id); return 0; }

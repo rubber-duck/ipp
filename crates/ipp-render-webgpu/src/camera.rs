@@ -69,8 +69,7 @@ impl CameraBuffers {
             }
             self.previous_instances.clear();
             self.previous_instances.extend_from_slice(instances);
-            gpu.queue
-                .write_buffer(self.instances.as_ref().unwrap(), 0, instances);
+            gpu.write_buffer(self.instances.as_ref().unwrap(), 0, instances);
         }
 
         self.slots.resize_with(batches.len(), || UniformSlot {
@@ -84,8 +83,7 @@ impl CameraBuffers {
             if (i == 0 || batches[i - 1].camera != batch.camera)
                 && slot.last_camera.as_ref() != Some(&batch.camera)
             {
-                gpu.queue
-                    .write_buffer(&slot.camera.0, 0, bytemuck::bytes_of(&batch.camera));
+                gpu.write_buffer(&slot.camera.0, 0, bytemuck::bytes_of(&batch.camera));
                 slot.last_camera = Some(batch.camera);
             }
             if let Some(custom) = &batch.custom {
@@ -133,7 +131,7 @@ impl CameraBuffers {
                 }
                 let binding = slot.material.as_mut().unwrap();
                 if binding.values != custom.values {
-                    gpu.queue.write_buffer(&binding.buffer, 0, bytes);
+                    gpu.write_buffer(&binding.buffer, 0, bytes);
                     binding.values.clone_from(&custom.values);
                 }
             }
@@ -143,8 +141,7 @@ impl CameraBuffers {
                 let (buffer, _) = slot
                     .palette
                     .get_or_insert_with(|| gpu.uniform(2, PALETTE_BYTES));
-                gpu.queue
-                    .write_buffer(buffer, 0, bytemuck::cast_slice(batch.palette));
+                gpu.write_buffer(buffer, 0, bytemuck::cast_slice(batch.palette));
             }
         }
 
@@ -212,6 +209,9 @@ impl CameraBuffers {
                     indices: batch.mesh.count,
                     instances: batch.count as u32,
                 });
+            if shadow {
+                summary.work.statistics.shadow_draw_calls += 1;
+            }
             summary.draws += 1;
             summary.triangles = summary
                 .triangles
@@ -227,41 +227,45 @@ impl CameraBuffers {
 }
 
 pub(super) fn draw_shadow(
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::device::FrameEncoder,
     atlas: &crate::device::ShadowAtlas,
     tile: u32,
     grid: u32,
     bundles: &crate::camera_commands::CameraBundles,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Spotlight shadow"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &atlas.color,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: if tile == 0 {
-                    wgpu::LoadOp::Clear(wgpu::Color::WHITE)
-                } else {
-                    wgpu::LoadOp::Load
+    let mut pass = encoder.begin_render_pass(
+        &wgpu::RenderPassDescriptor {
+            label: Some("Spotlight shadow"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &atlas.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if tile == 0 {
+                        wgpu::LoadOp::Clear(wgpu::Color::WHITE)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
                 },
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &atlas.view,
-            depth_ops: Some(wgpu::Operations {
-                load: if tile == 0 {
-                    wgpu::LoadOp::Clear(1.)
-                } else {
-                    wgpu::LoadOp::Load
-                },
-                store: wgpu::StoreOp::Store,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &atlas.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: if tile == 0 {
+                        wgpu::LoadOp::Clear(1.)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
             }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
-    });
+            ..Default::default()
+        },
+        #[cfg(feature = "instrumentation")]
+        crate::GpuPass::Shadow,
+    );
     let size = ipp_render_scene::lighting::SHADOW_TILE;
     pass.set_viewport(
         ((tile % grid) * size) as f32,

@@ -31,6 +31,7 @@ export const geometryScene: GallerySceneDefinition = {
       "camera",
     );
     return mountGalleryScene(context, {
+      shellOnlyAppearance: true,
       options: { ...INITIAL_CONTROLS, ...options },
       output,
       render(options) {

@@ -70,7 +70,10 @@ pub extern "C" fn ipp_render_statistics_ptr() -> *const u32 {
         boundary
             .presentation()
             .map_or(std::ptr::null(), |presentation| {
-                presentation.statistics_words().as_ptr()
+                presentation
+                    .statistics
+                    .fill(presentation.renderer.statistics())
+                    .as_ptr()
             })
     })
 }
@@ -116,7 +119,9 @@ pub extern "C" fn ipp_render_surface_cache_records_ptr() -> *const u32 {
         boundary
             .presentation()
             .map_or(std::ptr::null(), |presentation| {
-                let records = presentation.surface_cache_records();
+                let records = presentation.statistics.surface_cache_records(|world, out| {
+                    presentation.renderer.surface_cache_diagnostics(world, out)
+                });
                 if records.is_empty() {
                     std::ptr::null()
                 } else {
@@ -131,5 +136,27 @@ pub extern "C" fn ipp_render_surface_cache_records_ptr() -> *const u32 {
 // SAFETY: Unique symbol; returns a length without retaining a reference.
 #[unsafe(no_mangle)]
 pub extern "C" fn ipp_render_surface_cache_records_len() -> u32 {
-    read(|presentation| presentation.surface_record_count() as u32)
+    read(|presentation| presentation.statistics.surface_record_words() as u32)
+}
+
+/// Shadow submissions for the opt-in benchmark, separate from main-pass draws.
+// SAFETY: Unique diagnostic symbol; owned scalar under exclusive Host access.
+#[cfg(feature = "instrumentation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn ipp_profile_shadow_draw_calls() -> u32 {
+    read(|presentation| presentation.renderer.statistics().shadow_draw_calls)
+}
+
+/// Testing override of the renderer-owned Surface cache image budget on this
+/// context. Zero disables caching; the budget survives context loss.
+// SAFETY: Unique symbol; scalar argument and exclusive access to owned renderer state.
+#[cfg(feature = "instrumentation")]
+#[unsafe(no_mangle)]
+pub extern "C" fn ipp_render_set_surface_cache_budget(bytes: u32) -> u32 {
+    update(|presentation, _host| {
+        presentation
+            .renderer
+            .set_surface_cache_budget(bytes as usize);
+        Ok(())
+    })
 }

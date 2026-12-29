@@ -263,6 +263,7 @@ impl<D: RenderDevice> RenderService<D> {
                         primitive,
                         clip,
                         paint,
+                        |_| None,
                         &mvp,
                         stats,
                         instances,

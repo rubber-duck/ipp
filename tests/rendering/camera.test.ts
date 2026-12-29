@@ -3,7 +3,7 @@ import { outputProducer } from "../../packages/ipp-client/src/references.js";
 import assert from "node:assert/strict";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { pathToFileURL } from "node:url";
 import type {
   GeometryPickResultEvent,
@@ -13,6 +13,7 @@ import type {
 import { PICKING_RING } from "../fixtures/cameras.js";
 import {
   runBrowserEnvironment,
+  SuiteBrowser,
   type BrowserBuildConfiguration,
 } from "../harness/browser.js";
 import { invoke } from "../harness/page-calls.js";
@@ -49,6 +50,9 @@ interface CaptureReport {
   statistics: RenderStatisticsSnapshot;
   summary: ImageSummary;
 }
+
+const suiteBrowser = new SuiteBrowser();
+after(() => suiteBrowser.close());
 
 for (const scenario of [
   "camera views",
@@ -125,6 +129,7 @@ export function createWebGlDevice(canvas) {
       {
         workspace,
         build,
+        suiteBrowser,
         operationTimeoutMs: 20_000,
         closeTimeoutMs: 5_000,
         beforeArtifactResponse: async (url) => {

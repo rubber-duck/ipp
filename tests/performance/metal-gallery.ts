@@ -1,7 +1,7 @@
 /** Run paired gallery windows on independently owned native Hosts. */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { cpus, loadavg, release } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,7 +10,12 @@ import {
   galleryReadSources,
   galleryAssetProducts,
 } from "../../tools/shared-host/gallery-assets.js";
-import { guiCases } from "./scenarios/gui-cases.js";
+import { inputBox } from "./fixtures/gui-input.js";
+import {
+  guiCases,
+  isPacedInput,
+  isScheduledInput,
+} from "./scenarios/gui-cases.js";
 import { runNativeEnvironment } from "../harness/native.js";
 import {
   compareGuiRuns,
@@ -93,6 +98,27 @@ try {
         const schemaArtifact = join(product, "contract.bin");
         const finish = join(output, `${backend}-${repeat}`);
         await mkdir(finish, { recursive: true });
+        const paced = !!boardCase && isPacedInput(boardCase.name);
+        const production = paced || boardCase?.name === "world-orbit";
+        const scheduled = !!boardCase && isScheduledInput(boardCase.name);
+        const skipTrace =
+          scheduled && process.env.IPP_GUI_SKIP_INPUT_TRACE === "1";
+        const reactEdits =
+          scheduled && process.env.IPP_GUI_INPUT_CLICKS
+            ? Number(process.env.IPP_GUI_INPUT_CLICKS)
+            : undefined;
+        const inputTrace =
+          paced && !skipTrace && boardCase?.projection === "canvas"
+            ? join(
+                finish,
+                boardCase.theme +
+                  "-" +
+                  boardCase.name +
+                  "-" +
+                  randomUUID() +
+                  "-pixels.csv",
+              )
+            : undefined;
         const identity = {
           executable: await hash(executable),
           contract: await hash(schemaArtifact),
@@ -112,9 +138,17 @@ try {
               ...(gui ? { closeTimeoutMs: 15000 } : {}),
               environment: {
                 IPP_LOG: "info",
+                ...(inputTrace
+                  ? {
+                      IPP_PIXEL_TRACE: inputTrace,
+                      IPP_PIXEL_ORIGIN: [inputBox.x + 6, inputBox.y + 6].join(
+                        ",",
+                      ),
+                    }
+                  : {}),
               },
               extraArguments: [
-                "--uncapped",
+                ...(paced ? [] : ["--uncapped"]),
                 ...(backend === "gles"
                   ? ["--egl-dir", config.eglDirectory]
                   : []),
@@ -155,7 +189,9 @@ try {
               const { stdout, stderr } = await promisify(execFile)(
                 process.execPath,
                 [
-                  resolve("tools/shared-host/shared-host.mjs"),
+                  production
+                    ? import.meta.filename + ".client.mjs"
+                    : resolve("tools/shared-host/shared-host.mjs"),
                   "run",
                   gui
                     ? "tests/performance/drivers/native-gui-rendering.ts"
@@ -163,6 +199,9 @@ try {
                   JSON.stringify({
                     ...config,
                     boardCase,
+                    inputTrace,
+                    reactEdits,
+                    presentedPointerEdges: paced,
                     backend,
                     repeat,
                     output: finish,
@@ -188,18 +227,7 @@ try {
               );
               const result = JSON.parse(stdout).report;
               const device =
-                backend !== "gles"
-                  ? (
-                      await readFile(
-                        join(
-                          environment.evidence.directory,
-                          "server-stderr.log",
-                        ),
-                        "utf8",
-                      )
-                    ).match(/\[IPP (?:Metal|WebGPU)\] device=([^\r\n]+)/)?.[1]
-                  : (result.device?.renderer ??
-                    result.device?.unmaskedRenderer);
+                result.device?.renderer ?? result.device?.unmaskedRenderer;
               if (result.failures?.length && !device)
                 throw new Error(JSON.stringify(result.failures));
               assert.ok(device, "No hardware renderer identity");
@@ -214,6 +242,7 @@ try {
                 before,
                 after: loadavg(),
                 identity,
+                ...(production && { reactMode: "production", inputTrace }),
                 device,
                 result,
                 evidence: environment.evidence.directory,

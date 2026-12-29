@@ -150,19 +150,20 @@ def rust_path_errors(root: Path, rust: set[Path]) -> list[str]:
             source = (root / path).read_text(encoding="utf-8")
         except OSError:
             continue
-        # Match against the raw source (blanking erases string contents),
-        # then keep only attributes that sit in real code rather than in a
-        # comment or string literal.
-        code = rust_code(source)
+        # Only a disallowed target needs the full-file scan to tell whether
+        # the attribute is in code, a comment or a literal.
+        code = None
         for match in RUST_PATH_ATTRIBUTE.finditer(source):
-            if code[match.start() : match.start() + 2] != "#[":
-                continue
             target = match.group(1)
             if (
-                not target
-                or "\\" in target
-                or PurePosixPath(target).parent != PurePosixPath(".")
+                target
+                and "\\" not in target
+                and PurePosixPath(target).parent == PurePosixPath(".")
             ):
+                continue
+            if code is None:
+                code = rust_code(source)
+            if code.startswith("#[", match.start()):
                 errors.append(
                     f"{path}: production #[path] {target!r} leaves its module "
                     "directory; keep the implementation adjacent instead of "
@@ -197,6 +198,36 @@ def rust_role_name_errors(rust: set[Path]) -> list[str]:
     return errors
 
 
+def rust_module_errors(rust: set[Path]) -> list[str]:
+    """Check module layout using direct children and all occupied ancestors."""
+    by_parent: dict[Path, list[Path]] = {}
+    for path in rust:
+        by_parent.setdefault(path.parent, []).append(path)
+
+    # A nested mod.rs counts even if intermediate directories have no files.
+    # As with is_relative_to(), include the exact path as well as its parents.
+    with_subdirectories = {
+        ancestor for directory in by_parent for ancestor in directory.parents
+    }
+    occupied = rust | by_parent.keys() | with_subdirectories
+    errors = []
+    for path in sorted(rust):
+        if path.stem not in ("lib", "main", "mod") and path.with_suffix("") in occupied:
+            errors.append(
+                f"{path}: use {path.with_suffix('')}/mod.rs for a module with children"
+            )
+
+    for directory, files in sorted(by_parent.items()):
+        if directory.name == "src" or directory in with_subdirectories:
+            continue
+        children = [path for path in files if path.name != "mod.rs"]
+        if len(children) == 1 and children[0].name.endswith("_tests.rs"):
+            errors.append(
+                f"{directory}: keep a standalone module and its sole test file adjacent"
+            )
+    return errors
+
+
 def structure_errors(root: Path, names: list[str]) -> list[str]:
     root = root.resolve()
     paths = {Path(name) for name in names if name and (root / name).is_file()}
@@ -204,30 +235,7 @@ def structure_errors(root: Path, names: list[str]) -> list[str]:
     errors = []
     errors.extend(rust_path_errors(root, rust))
     errors.extend(rust_role_name_errors(rust))
-    for path in sorted(rust):
-        if path.stem not in ("lib", "main", "mod") and any(
-            child.is_relative_to(path.with_suffix("")) for child in rust
-        ):
-            errors.append(
-                f"{path}: use {path.with_suffix('')}/mod.rs for a module with children"
-            )
-
-    for directory in sorted({path.parent for path in rust}):
-        children = {
-            path for path in rust if path.parent == directory and path.name != "mod.rs"
-        }
-        has_nested_modules = any(
-            path.parent != directory and path.is_relative_to(directory) for path in rust
-        )
-        if (
-            len(children) == 1
-            and next(iter(children)).name.endswith("_tests.rs")
-            and directory.name != "src"
-            and not has_nested_modules
-        ):
-            errors.append(
-                f"{directory}: keep a standalone module and its sole test file adjacent"
-            )
+    errors.extend(rust_module_errors(rust))
 
     for path in sorted(paths):
         if path.suffix not in (".ts", ".tsx", ".js", ".jsx", ".mjs"):

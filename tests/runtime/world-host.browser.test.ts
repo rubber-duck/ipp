@@ -1,28 +1,43 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { after, suite, type TestContext } from "node:test";
 import { contractClientsServed } from "../harness/assertions.js";
 import { worldHostCases } from "./scenarios/world-host-cases.js";
 import {
   runBrowserEnvironment,
   type BrowserBuildConfiguration,
+  SuiteBrowser,
 } from "../harness/browser.js";
 
-for (const scenario of worldHostCases) {
+const workspace = resolve(process.cwd());
+const profile = resolve(workspace, "target/world-host-build/wasm");
+const build: BrowserBuildConfiguration = {
+  name: "world-host",
+  generatedModule: resolve(profile, "generated.js"),
+  runtimeWasm: resolve(profile, "runtime.wasm"),
+  contractArtifact: resolve(profile, "contract.bin"),
+};
+const suiteBrowser = new SuiteBrowser();
+
+// Cases use fresh Hosts and connections. Keep operations on each Host in order.
+suite("Browser World Host", { concurrency: 3 }, () => {
+  after(() => suiteBrowser.close());
+  for (const scenario of worldHostCases) registerScenario(scenario);
+  test(
+    "browser worker Host serves its contract and leaves compatibility to each client",
+    { timeout: 30_000 },
+    contractClients,
+  );
+});
+
+function registerScenario(scenario: (typeof worldHostCases)[number]) {
   test(`browser ${scenario.name}`, { timeout: 30_000 }, async (context) => {
-    const workspace = resolve(process.cwd());
-    const profile = resolve(workspace, "target/world-host-build/wasm");
-    const build: BrowserBuildConfiguration = {
-      name: "world-host",
-      generatedModule: resolve(profile, "generated.js"),
-      runtimeWasm: resolve(profile, "runtime.wasm"),
-      contractArtifact: resolve(profile, "contract.bin"),
-    };
     await runBrowserEnvironment(
       `browser ${scenario.name}`,
       {
         workspace,
         build,
+        suiteBrowser,
         operationTimeoutMs: 20_000,
       },
       context.signal,
@@ -89,21 +104,11 @@ for (const scenario of worldHostCases) {
   });
 }
 
-test("browser worker Host serves its contract and leaves compatibility to each client", {
-  timeout: 30_000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/world-host-build/wasm");
-  const build: BrowserBuildConfiguration = {
-    name: "world-host",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function contractClients(context: TestContext) {
   const built = Array.from(await readFile(build.contractArtifact));
   await runBrowserEnvironment(
     "browser contract clients",
-    { workspace, build, operationTimeoutMs: 20_000 },
+    { workspace, build, suiteBrowser, operationTimeoutMs: 20_000 },
     context.signal,
     async (environment) => {
       const observation = await environment.execute(
@@ -165,4 +170,4 @@ test("browser worker Host serves its contract and leaves compatibility to each c
       );
     },
   );
-});
+}

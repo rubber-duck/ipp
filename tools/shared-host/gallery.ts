@@ -34,8 +34,8 @@ import {
   type LoadedModule,
 } from "./client.js";
 import { NativeHtmlSources } from "./html.js";
-import { NativeWindowChannel, dispatchWindowInput } from "./window.js";
-import { sleep } from "./host.js";
+import { NativeWindowChannel } from "./window.js";
+import type { NativeWindowInput } from "./native-input.js";
 import { image } from "./presentation.js";
 
 import { nativeGalleryPath, GALLERY_ASSET_PREFIX } from "./gallery-assets.js";
@@ -193,12 +193,13 @@ class NativeCanvasSession extends CanvasWorldSession {
   async input(
     inputs: readonly GuiPhysicalInput[],
     application: DemoApplication,
+    owner?: NativeWindowInput,
   ) {
     return this.withPresentation(async (view) => {
       await this.host.presentation.frame(view, {
         afterOutputs: application.frameOutputs,
       });
-      const input = await this.host.input.open(view);
+      const input = owner ?? (await this.host.input.open(view));
       const outcomes = [];
       try {
         for (const command of inputs) {
@@ -211,7 +212,7 @@ class NativeCanvasSession extends CanvasWorldSession {
           });
         }
       } finally {
-        await input.close();
+        if (!owner) await input.close();
       }
       return outcomes;
     });
@@ -289,7 +290,8 @@ export class NativeGallerySession {
   private generation = 0;
   private tail: Promise<unknown> = Promise.resolve();
   private htmlSources: NativeHtmlSources | undefined;
-  private windowChannel: NativeWindowChannel | undefined;
+  private windowInput: NativeWindowInput | undefined;
+  private htmlChannel: NativeWindowChannel | undefined;
   private windowLoop: Promise<void> | undefined;
   private windowStopped = false;
   private windowFailure: Error | undefined;
@@ -318,11 +320,17 @@ export class NativeGallerySession {
   }
 
   private async mount(scene: GallerySceneDefinition): Promise<MountedScene> {
-    if (this.context.cefUrl && !this.windowChannel) {
-      this.windowChannel = await NativeWindowChannel.open(this.context.cefUrl);
+    if (this.context.nativeHtmlUrl && !this.htmlSources) {
+      // The window and native HTML share one exclusive development channel.
+      const source = this.context.windowUrl
+        ? await this.openWindow()
+        : (this.htmlChannel = await NativeWindowChannel.open(
+            this.context.nativeHtmlUrl,
+          ));
       this.htmlSources = new NativeHtmlSources(
         this.context.host,
-        this.windowChannel,
+        source,
+        this.context.nativeHtmlHttps,
       );
     }
     const lifetime = new AbortController();
@@ -371,13 +379,7 @@ export class NativeGallerySession {
             | readonly GallerySceneDefinition[]
             | undefined) ?? [scene],
           renderScaleChanged: async (scale) => {
-            await canvas!.resizeOutput(output, {
-              ...this.viewport,
-              width: Math.round(this.viewport.width * scale),
-              height: Math.round(this.viewport.height * scale),
-              devicePixelRatio: this.viewport.devicePixelRatio * scale,
-            });
-            await application!.resize(canvas!.viewport!);
+            await this.resizeScene(canvas!, application!, this.viewport, scale);
           },
         },
         {
@@ -432,95 +434,120 @@ export class NativeGallerySession {
     }
   }
 
+  private async openWindow() {
+    const owner = await this.context.openNativeWindow({
+      resize: (viewport) =>
+        this.ordered(async () => {
+          if (this.windowInput !== owner || this.windowStopped) return;
+          const { canvas, scene } = this.requireMounted();
+          await this.resizeScene(
+            canvas,
+            scene,
+            viewport,
+            Number(scene.options.renderScale ?? 1),
+          );
+        }),
+      input: (event, outcome) =>
+        this.ordered(async () => {
+          if (this.windowInput === owner && !this.windowStopped)
+            await this.requireMounted().scene.handlePhysicalInput(
+              event,
+              outcome,
+            );
+        }),
+    });
+    this.windowInput = owner;
+    return owner;
+  }
+
+  private async bindWindow(
+    owner: NativeWindowInput,
+    canvas: NativeCanvasSession,
+    scene: DemoApplication,
+  ) {
+    const view = canvas.selection!;
+    await this.context.host.presentation.frame(view, {
+      afterOutputs: scene.frameOutputs,
+    });
+    // Gallery scenes can acquire a gesture after a miss. Preserve the ordinary
+    // post-composition routing policy for that handoff.
+    await owner.bind(view);
+  }
+
+  private async resizeScene(
+    canvas: NativeCanvasSession,
+    scene: DemoApplication,
+    viewport: PresentationViewport,
+    scale: number,
+  ) {
+    const owner =
+      canvas.selection && !this.windowStopped ? this.windowInput : undefined;
+    if (owner) {
+      const blur = { kind: "blur" } as const;
+      await scene.handlePhysicalInput(blur, await owner.send(blur));
+      await owner.release();
+    }
+    const rendered = {
+      width: Math.round(viewport.width * scale),
+      height: Math.round(viewport.height * scale),
+      devicePixelRatio: viewport.devicePixelRatio * scale,
+    };
+    await canvas.resizeOutput(scene.output, rendered);
+    this.viewport = viewport;
+    await scene.resize(rendered);
+    await canvas.flush();
+    if (owner && !this.windowStopped)
+      await this.bindWindow(owner, canvas, scene);
+  }
+
   private async startWindow() {
     if (!this.context.windowUrl) return;
     this.windowStopped = false;
     this.windowFailure = undefined;
-    const channel =
-      this.windowChannel ??
-      (await NativeWindowChannel.open(this.context.windowUrl));
-    this.windowChannel = channel;
-    let ready!: () => void;
-    let reject!: (error: Error) => void;
-    const started = new Promise<void>((resolve, failure) => {
-      ready = resolve;
-      reject = failure;
-    });
     const mounted = this.requireMounted();
+    // The session watchdog handles Host shutdown. A worker failure while
+    // the session is live still fails commands and is reported to the owner.
+    const detach = this.context.host.input.onClose(() => {
+      this.windowStopped = true;
+    });
+    const started = Promise.withResolvers<void>();
     this.windowLoop = mounted.canvas
       .withPresentation(async () => {
-        let input: import("@ipp/client").GuiPhysicalContext | undefined;
-        ready();
+        const owner = this.windowInput ?? (await this.openWindow());
         try {
-          while (!this.windowStopped) {
-            const events = await channel.poll();
-            if (this.windowStopped) break;
-            await this.ordered(async () => {
-              for (const event of events) {
-                if (event.kind === 8) {
-                  if (input) {
-                    await input.close();
-                    input = undefined;
-                  }
-                  const viewport = {
-                    width: event.x,
-                    height: event.y,
-                    devicePixelRatio: event.dx,
-                  };
-                  const scale = Number(mounted.scene.options.renderScale ?? 1);
-                  const rendered = {
-                    width: Math.round(viewport.width * scale),
-                    height: Math.round(viewport.height * scale),
-                    devicePixelRatio: viewport.devicePixelRatio * scale,
-                  };
-                  await mounted.canvas.resizeOutput(
-                    mounted.scene.output,
-                    rendered,
-                  );
-                  this.viewport = viewport;
-                  await mounted.scene.resize(rendered);
-                  await mounted.canvas.flush();
-                } else {
-                  const view = mounted.canvas.selection!;
-                  if (!input || input.isClosed || input.view !== view) {
-                    if (input) await input.close();
-                    await this.context.host.presentation.frame(view, {
-                      afterOutputs: mounted.scene.frameOutputs,
-                    });
-                    input = await this.context.host.input.open(view);
-                  }
-                  await dispatchWindowInput(event, input, async (command) => {
-                    const outcome = await input!.send(command);
-                    await mounted.scene.handlePhysicalInput(command, outcome);
-                  });
-                }
-              }
-            });
-            await sleep(8);
-          }
+          await this.bindWindow(owner, mounted.canvas, mounted.scene);
+          const ended = new Promise<Error>((resolve) => owner.onClose(resolve));
+          started.resolve();
+          const reason = await ended;
+          if (!this.windowStopped) throw reason;
         } finally {
-          await input?.close().catch(() => {});
+          await owner.close();
         }
       })
       .catch((error: Error) => {
-        reject(error);
+        started.reject(error);
         if (!this.windowStopped) {
           this.windowFailure = error;
-          console.error("Native window input stopped:", error);
+          console.error("Native window input stopped", error);
         }
       })
-      .finally(() => channel.close());
-    await started;
+      .finally(detach);
+    await started.promise;
   }
 
   private async stopWindow() {
     this.windowStopped = true;
     this.htmlSources?.close();
     this.htmlSources = undefined;
-    await this.windowLoop;
-    this.windowChannel?.close();
-    this.windowChannel = undefined;
-    this.windowLoop = undefined;
+    this.htmlChannel?.close();
+    this.htmlChannel = undefined;
+    try {
+      await this.windowInput?.close();
+    } finally {
+      await this.windowLoop;
+      this.windowInput = undefined;
+      this.windowLoop = undefined;
+    }
   }
 
   present<T>(
@@ -533,10 +560,7 @@ export class NativeGallerySession {
   resize(viewport: PresentationViewport) {
     return this.ordered(async () => {
       const mounted = this.requireMounted();
-      await mounted.canvas.resizeOutput(mounted.scene.output, viewport);
-      this.viewport = viewport;
-      await mounted.scene.resize(viewport);
-      await mounted.canvas.flush();
+      await this.resizeScene(mounted.canvas, mounted.scene, viewport, 1);
     });
   }
 
@@ -560,7 +584,7 @@ export class NativeGallerySession {
   }
 
   async command(command: string, args: readonly string[]) {
-    if (command === "reload") await this.stopWindow();
+    let restart = false;
     try {
       return await this.ordered(async () => {
         if (command === "reload") {
@@ -573,6 +597,9 @@ export class NativeGallerySession {
             return { report: { reloaded: false, generation: this.generation } };
           const previous = this.mounted;
           const selected = definition(next, previous?.scene.sceneId ?? this.id);
+          // An unchanged watch poll must preserve focus, capture and live CEF sources.
+          await this.stopWindow();
+          restart = true;
           if (previous) {
             this.options = previous.scene.options;
             await cleanup(previous);
@@ -591,11 +618,11 @@ export class NativeGallerySession {
         }
         const mounted = this.requireMounted();
         if (command === "action" && args[0] === "windowTest") {
-          if (!this.windowChannel) throw new Error("No native window session");
+          if (!this.windowInput) throw new Error("No native window session");
           const [kind, x = 0, y = 0] = JSON.parse(
             args.slice(1).join(" "),
           ) as number[];
-          this.windowChannel.testEvent(kind!, x, y);
+          await this.windowInput.testEvent(kind!, x, y);
           return { report: { posted: true } };
         }
         if (this.windowFailure) throw this.windowFailure;
@@ -616,7 +643,11 @@ export class NativeGallerySession {
               if ("pointer" in input) input.pointer = BigInt(input.pointer);
             return {
               report: {
-                outcomes: await mounted.canvas.input(inputs, mounted.scene),
+                outcomes: await mounted.canvas.input(
+                  inputs,
+                  mounted.scene,
+                  this.windowInput,
+                ),
               },
             };
           }
@@ -641,7 +672,7 @@ export class NativeGallerySession {
         throw new Error(`Unknown gallery command ${command}`);
       });
     } finally {
-      if (command === "reload" && this.mounted) await this.startWindow();
+      if (restart && this.mounted) await this.startWindow();
     }
   }
 
@@ -656,13 +687,16 @@ export class NativeGallerySession {
   }
 
   async close() {
-    await this.stopWindow();
-    return this.ordered(async () => {
-      if (this.mounted) {
-        await cleanup(this.mounted);
-        this.mounted = undefined;
-      }
-    });
+    try {
+      await this.stopWindow();
+    } finally {
+      await this.ordered(async () => {
+        if (this.mounted) {
+          await cleanup(this.mounted);
+          this.mounted = undefined;
+        }
+      });
+    }
   }
 }
 
@@ -701,8 +735,18 @@ export default defineClient<NativeGallerySession>({
       { width, height, devicePixelRatio: 1 },
       options,
     );
-    await session.open();
-    return session;
+    try {
+      await session.open();
+      return session;
+    } catch (error) {
+      await session.close().catch((cleanupError) => {
+        throw new AggregateError(
+          [error, cleanupError],
+          "Gallery startup and cleanup failed",
+        );
+      });
+      throw error;
+    }
   },
   capture: (state) => state.capture(),
   command: (state, _context, command, args) => state.command(command, args),

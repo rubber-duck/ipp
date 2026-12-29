@@ -1,3 +1,4 @@
+import type { PaintImage } from "../support/paint-types.js";
 import {
   canvasOutput,
   type Client,
@@ -103,13 +104,7 @@ export async function guiPaint(
   const root = session.createRoot();
   const press = createRef<GuiControlHandle>();
   const callbackPaint = deferred<Promise<void>>();
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const part = contract.guiPaintPartIndex({ part: "background" });
   // Plain boxes: the rows state away the default button look's corner cuts,
   // which they would otherwise sit on.
@@ -309,7 +304,7 @@ export async function guiPaint(
           label,
           width,
           height: 64,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         return frame;
@@ -319,7 +314,7 @@ export async function guiPaint(
           label: `failed-${label}`,
           width,
           height: 64,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         throw new Error(
@@ -533,7 +528,7 @@ export async function guiPaint(
               : "failed-primitive-shapes",
           width: frame.view.binding.viewport.width,
           height: frame.view.binding.viewport.height,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(
@@ -673,7 +668,7 @@ export async function guiPaint(
           label: failed.length === 0 ? "skinned-panel" : "failed-skinned-panel",
           width: frame.view.binding.viewport.width,
           height: frame.view.binding.viewport.height,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(
@@ -901,7 +896,7 @@ export async function guiPaint(
           label: failed.length === 0 ? "arcs" : "failed-arcs",
           width: frame.view.binding.viewport.width,
           height: frame.view.binding.viewport.height,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(
@@ -1270,7 +1265,7 @@ export async function guiPaint(
           label: failed.length === 0 ? "colour-fills" : "failed-colour-fills",
           width: frame.view.binding.viewport.width,
           height: frame.view.binding.viewport.height,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(
@@ -1411,7 +1406,7 @@ export async function guiPaint(
             : "failed-140-indexed-control-refs",
           width: 56,
           height: 40,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(
@@ -1521,7 +1516,7 @@ export async function guiPaint(
             label: matches ? label : `failed-${label}`,
             width: 56,
             height: 40,
-            pixels: [...new Uint8Array(frame.pixels)],
+            pixels: new Uint8Array(frame.pixels),
             sequence: frame.sequence,
           });
           const pixels = new Uint8Array(frame.pixels);
@@ -1617,7 +1612,7 @@ export async function guiPaint(
           label: matches ? "canvas-world-root" : "failed-canvas-world-root",
           width: 56,
           height: 40,
-          pixels: [...new Uint8Array(frame.pixels)],
+          pixels: new Uint8Array(frame.pixels),
           sequence: frame.sequence,
         });
         check(matches, "Root CanvasWorld did not paint its own World");

@@ -1,4 +1,9 @@
 /** Cockpit controls through the composed application and real native input. */
+import {
+  exerciseCockpitBrowser,
+  captureCockpitWebsite,
+  type NativeCockpitBrowserDriver,
+} from "../scenarios/cockpit-native-browser.js";
 import assert from "node:assert/strict";
 import { renderDiagnostics } from "@ipp/client/diagnostics";
 import { nativePresentationTransport } from "@ipp/client/testing";
@@ -51,7 +56,7 @@ function driver(
   images: Record<string, RgbaImage>,
   view: PresentationView,
   input: Awaited<ReturnType<ClientContext["host"]["input"]["open"]>>,
-): CockpitWheelDriver {
+): CockpitWheelDriver & NativeCockpitBrowserDriver {
   const app = state.gallery.application;
   const viewport = state.viewport;
   const binding = () => view.binding;
@@ -86,6 +91,7 @@ function driver(
     panel: number | "shell",
     id: string,
     fraction: number,
+    local?: readonly [number, number],
   ) => {
     const client = panel === "shell" ? state.root : state.panels[panel]!;
     const header = id.startsWith("cockpit-header-");
@@ -112,11 +118,11 @@ function driver(
       snapshot = await client.inspect();
     }
     const rect = fields(snapshot, symbol, client.components.CanvasBounds!.id);
-    const x = Number(rect.x) + Number(rect.width) * fraction;
+    const x = Number(rect.x) + (local?.[0] ?? Number(rect.width) * fraction);
     const targetHeight = header
       ? fields(snapshot, id, client.components.GuiLayout!.id).height
       : rect.height;
-    const y = Number(rect.y) + Number(targetHeight) * 0.5;
+    const y = Number(rect.y) + (local?.[1] ?? Number(targetHeight) * 0.5);
     const rootExtent = (await state.root.inspectPage({ collection: "canvas" }))
       .canvas?.state.extent;
     assert.ok(rootExtent, "application Canvas has a logical extent");
@@ -165,6 +171,47 @@ function driver(
       (Number(placement.y) + surfaceHeight * (0.5 - view[1]! / (height * 2))) /
         rootExtent[1],
     ] as const;
+  };
+  const press = async (
+    panel: number | "shell",
+    id: string,
+    fraction = 0.5,
+    local?: readonly [number, number],
+  ) => {
+    await frame();
+    const target = await point(panel, id, fraction, local);
+    assert.ok(
+      target.every((value) => value >= 0 && value <= 1),
+      `${id} is inside the viewport: ${target}`,
+    );
+    const client = panel === "shell" ? state.root : state.panels[panel]!;
+    const snapshot = await client.inspect();
+    const expected = snapshot.entities.find(
+      (entity) => entity.metadata.symbolicId === id,
+    )!.id;
+    await send({ kind: "pointerMove", pointer: 1n, point: target });
+    const feedback = await client.inspectPage({
+      collection: "guiPointers",
+    });
+    assert.ok(
+      feedback.guiPointers?.some(
+        (record) => record.target.entity === expected && record.state.hovered,
+      ),
+      `${id} receives native hover at ${target}`,
+    );
+    const down = await send({
+      kind: "pointerDown",
+      pointer: 1n,
+      point: target,
+    });
+    const up = await send({
+      kind: "pointerUp",
+      pointer: 1n,
+      point: target,
+    });
+    assert.equal(down.disposition, "routed");
+    assert.equal(up.rejected, 0);
+    await frame();
   };
   let restoreHeight: (() => Promise<void>) | undefined;
   return {
@@ -229,6 +276,37 @@ function driver(
         result.rows.push(...page.rows);
       }
       return { ...result, nextOffset: null, memory: page.memory };
+    },
+    async text(panel, id, value, submit = false) {
+      await this.press(panel, id);
+      const expected = (await state.panels[panel]!.inspect()).entities.find(
+        (entity) => entity.metadata.symbolicId === id,
+      )!.id;
+      const wait = async (text?: string) => {
+        const deadline = performance.now() + 10000;
+        while (
+          input.nativeText?.fence.target.entity !== expected ||
+          (text !== undefined && input.nativeText.text !== text)
+        ) {
+          assert.ok(
+            performance.now() < deadline,
+            `native text ${id} reaches ${String(text)}`,
+          );
+          await frame();
+        }
+        assert.ok(input.nativeText);
+        return input.nativeText;
+      };
+      const focused = await wait();
+      await input.editText(focused.fence, { kind: "key", key: "selectAll" });
+      assert.ok(input.nativeText);
+      await input.editText(input.nativeText.fence, {
+        kind: "text",
+        text: value,
+      });
+      await wait(value);
+      if (submit) await send({ kind: "key", key: "enter" });
+      await frame();
     },
     async wheel(panel, id, delta, fraction = 0.5, count = 1) {
       await frame();
@@ -545,41 +623,30 @@ function driver(
         componentIds,
       };
     },
-    async press(panel, id, fraction = 0.5) {
-      await frame();
-      const target = await point(panel, id, fraction);
+    press,
+    pageClick(x, y) {
+      return press(3, "cockpit-browser-page", 0.5, [x, y]);
+    },
+    async pageWheel(dy) {
+      const position = await point(3, "cockpit-browser-page", 0.5);
+      const result = await send({
+        kind: "wheel",
+        point: position,
+        delta: [0, dy],
+      });
+      assert.equal(result.disposition, "routed");
+    },
+    async pageText(text) {
       assert.ok(
-        target.every((value) => value >= 0 && value <= 1),
-        `${id} is inside the viewport: ${target}`,
+        input.nativeText?.clientInput,
+        "page owns the active text session",
       );
-      const client = panel === "shell" ? state.root : state.panels[panel]!;
-      const snapshot = await client.inspect();
-      const expected = snapshot.entities.find(
-        (entity) => entity.metadata.symbolicId === id,
-      )!.id;
-      await send({ kind: "pointerMove", pointer: 1n, point: target });
-      const feedback = await client.inspectPage({
-        collection: "guiPointers",
+      const result = await send({
+        kind: "clientInput",
+        fence: input.nativeText.fence,
+        input: { kind: "text", text },
       });
-      assert.ok(
-        feedback.guiPointers?.some(
-          (record) => record.target.entity === expected && record.state.hovered,
-        ),
-        `${id} receives native hover at ${target}`,
-      );
-      const down = await send({
-        kind: "pointerDown",
-        pointer: 1n,
-        point: target,
-      });
-      const up = await send({
-        kind: "pointerUp",
-        pointer: 1n,
-        point: target,
-      });
-      assert.equal(down.disposition, "routed");
-      assert.equal(up.rejected, 0);
-      await frame();
+      assert.equal(result.rejected, 0);
     },
     async options(patch) {
       await app.update(patch);
@@ -714,7 +781,33 @@ export default defineClient<State>({
         let failure: string | undefined;
         let carouselEvidence: unknown;
         try {
-          if (args[0] === "framing") {
+          if (args[0] === "browser-https") {
+            assert.ok(
+              context.nativeHtmlHttps,
+              "Start a gallery Host with --webkit",
+            );
+            const url = new URL(args[1]!);
+            assert.equal(url.protocol, "https:");
+            assert.ok(!url.username && !url.password);
+            const clicks = args.slice(2).map((value) => {
+              const [x, y] = value.split(",").map(Number);
+              assert.ok(
+                x !== undefined &&
+                  y !== undefined &&
+                  Number.isFinite(x) &&
+                  Number.isFinite(y),
+                "Expected a page click in CSS pixels x,y",
+              );
+              return [x, y] as const;
+            });
+            carouselEvidence = await captureCockpitWebsite(
+              subject,
+              url.href,
+              clicks,
+            );
+          } else if (args[0] === "browser") {
+            carouselEvidence = await exerciseCockpitBrowser(subject);
+          } else if (args[0] === "framing") {
             carouselEvidence = await exerciseCockpitFraming(subject);
           } else if (args[0] === "camera") {
             carouselEvidence = await exerciseCockpitCamera(subject);

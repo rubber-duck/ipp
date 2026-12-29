@@ -4,7 +4,7 @@ use super::*;
 const NAMED_WORDS: [(&str, usize); RECORD_WORDS] = [
     ("flags", FLAGS),
     ("uploadedBytes", UPLOADED_BYTES),
-    ("totalUploadedBytes", TOTAL_UPLOADED_BYTES),
+    ("totalUploadedBytesLow", TOTAL_UPLOADED_BYTES_LOW),
     ("unshadowedLights", UNSHADOWED_LIGHTS),
     ("shadowDrawCalls", SHADOW_DRAW_CALLS),
     ("shadowResidentBytes", SHADOW_RESIDENT_BYTES),
@@ -68,6 +68,7 @@ const NAMED_WORDS: [(&str, usize); RECORD_WORDS] = [
         "totalSurfaceCacheFullPixels",
         TOTAL_SURFACE_CACHE_FULL_PIXELS,
     ),
+    ("totalUploadedBytesHigh", TOTAL_UPLOADED_BYTES_HIGH),
 ];
 
 #[test]
@@ -95,6 +96,9 @@ fn worker_reader_mirrors_the_layout() {
 
     assert_eq!(entries, NAMED_WORDS);
     assert!(reader.contains(&format!("const RECORD_WORDS = {RECORD_WORDS};")));
+    assert!(reader.contains(&format!(
+        "const SURFACE_CACHE_RECORD_WORDS = {SURFACE_CACHE_RECORD_WORDS};"
+    )));
 }
 
 #[test]
@@ -109,28 +113,47 @@ fn totals_accumulate_every_completed_render() {
         uploaded_bytes: 2,
         ..Default::default()
     };
-    record.accumulate(&first);
-    record.accumulate(&second);
+    record.accumulate(WorldId(1), &first);
+    record.accumulate(WorldId(1), &second);
 
     let words = record.fill(&second);
 
     assert_eq!(words[UPLOADED_BYTES], 2);
-    assert_eq!(words[TOTAL_UPLOADED_BYTES], 42);
+    assert_eq!(words[TOTAL_UPLOADED_BYTES_LOW], 42);
     assert_eq!(words[UNSHADOWED_LIGHTS], 0);
     assert_eq!(words[FLAGS], 0);
 }
 
 #[test]
-fn totals_saturate() {
+fn upload_totals_carry_across_words_while_single_word_totals_saturate() {
     let mut record = RenderStatisticsRecord::new();
     let large = RenderStatistics {
         uploaded_bytes: u32::MAX,
+        gui_rebuilds: u32::MAX,
         ..Default::default()
     };
-    record.accumulate(&large);
-    record.accumulate(&large);
+    record.accumulate(WorldId(1), &large);
+    record.accumulate(WorldId(1), &large);
 
-    assert_eq!(record.fill(&large)[TOTAL_UPLOADED_BYTES], u32::MAX);
+    let words = record.fill(&large);
+    assert_eq!(words[TOTAL_UPLOADED_BYTES_LOW], u32::MAX - 1);
+    assert_eq!(words[TOTAL_UPLOADED_BYTES_HIGH], 1);
+    assert_eq!(words[TOTAL_GUI_REBUILDS], u32::MAX);
+}
+
+#[test]
+fn upload_total_saturates_at_the_largest_safe_javascript_integer() {
+    let mut record = RenderStatisticsRecord::new();
+    record.total_uploaded_bytes = MAX_SAFE_INTEGER - 1;
+    let frame = RenderStatistics {
+        uploaded_bytes: 5,
+        ..Default::default()
+    };
+    record.accumulate(WorldId(1), &frame);
+
+    let words = record.fill(&frame);
+    assert_eq!(words[TOTAL_UPLOADED_BYTES_LOW], u32::MAX);
+    assert_eq!(words[TOTAL_UPLOADED_BYTES_HIGH], 0x1f_ffff);
 }
 
 #[test]
@@ -187,4 +210,45 @@ fn host_layout_membership_and_words_share_the_same_sample() {
     )));
     let length = json.len();
     assert_eq!(record.layout_json_len(), length);
+}
+
+#[test]
+fn surface_records_follow_the_last_draw_and_detach() {
+    use ipp_core::systems::render::statistics::SurfaceCachePresentation;
+
+    let mut record = RenderStatisticsRecord::new();
+    let frame = RenderStatistics::default();
+    record.accumulate(WorldId(7), &frame);
+    let words = record.surface_cache_records(|world, diagnostics| {
+        assert_eq!(world, WorldId(7));
+        diagnostics.push(SurfaceCacheDiagnostic {
+            entity: ipp_core::EntityId::from_bits(0x0000_0002_0000_0003),
+            presentation: SurfaceCachePresentation::Culled,
+            band: 1,
+            size: [10, 20],
+            capacity: [16, 32],
+            repaints: 8,
+            reuses: 9,
+            painted_at: 1.1256,
+            resident_bytes: 2048,
+        });
+    });
+
+    assert_eq!(words, &[3, 2, 4, 1, 10, 20, 8, 9, 1126, 2048, 16, 32]);
+    assert_eq!(record.surface_record_words(), SURFACE_CACHE_RECORD_WORDS);
+
+    record.accumulate(WorldId(9), &frame);
+    let empty = record.surface_cache_records(|world, diagnostics| {
+        assert_eq!(world, WorldId(9));
+        assert!(diagnostics.is_empty());
+    });
+    assert!(empty.is_empty());
+
+    record.detach();
+    assert!(
+        record
+            .surface_cache_records(|_, _| unreachable!())
+            .is_empty()
+    );
+    assert_eq!(record.surface_record_words(), 0);
 }

@@ -1,5 +1,5 @@
 /**
- * The shared development Host: one `gles_host` process per state directory,
+ * The shared development Host: one native process per state directory,
  * the state file other processes use to find it, the generated client that
  * matches it, and the presentation lock its clients share.
  */
@@ -48,7 +48,7 @@ export interface HostState {
   readonly log: string;
   readonly startedAt: string;
   readonly window?: boolean;
-  readonly cef?: boolean;
+  readonly nativeHtml?: "webkit" | "cef";
   readonly ioRead?: readonly {
     readonly prefix: string;
     readonly directory: string;
@@ -176,9 +176,20 @@ export async function startHost(
     assetProducts?: readonly string[];
     window?: boolean;
     cef?: boolean;
+    webkit?: boolean;
     ioRead?: readonly { readonly prefix: string; readonly directory: string }[];
   },
 ): Promise<HostState> {
+  if (
+    options.webkit &&
+    (process.platform !== "darwin" || options.window || options.cef)
+  )
+    throw new Error(
+      "--webkit requires the offscreen macOS Metal Host and cannot be combined with --window or --cef",
+    );
+  const productName = options.webkit ? "metal-host" : "gles-host";
+  const executable = options.webkit ? "ipp-metal-host" : "gles_host";
+  const browser = options.webkit ? "webkit" : options.cef ? "cef" : undefined;
   const existing = await readHost(directory);
   if (existing && alive(existing.pid))
     throw new Error(
@@ -191,18 +202,19 @@ export async function startHost(
       [
         "tools/ipp.py",
         "build",
-        "gles-host",
+        productName,
         ...(options.assetProducts ?? ["font-assets"]),
-        ...(options.cef ? ["cef-engine", "cef-demo-pages"] : []),
+        ...(options.cef ? ["cef-engine"] : []),
+        ...(browser ? ["cef-demo-pages"] : []),
       ],
       { cwd: workspace, stdio: ["ignore", process.stderr, process.stderr] },
     );
     if (built.status !== 0)
-      throw new Error("Building the GLES host and font assets failed");
+      throw new Error("Building the native Host and its assets failed");
   }
-  // Run a private copy, so rebuilding target/gles-host never separates the
+  // Run a private copy, so rebuilding the product never separates the
   // running Host from the generated client that matches its contract.
-  const product = join(workspace, "target/gles-host");
+  const product = join(workspace, "target", productName);
   const client = join(directory, "host");
   await rm(client, { recursive: true, force: true });
   await mkdir(client, { recursive: true });
@@ -210,7 +222,7 @@ export async function startHost(
     if (
       name.endsWith(".js") ||
       name === "contract.bin" ||
-      name === "gles_host" ||
+      name === executable ||
       name === "libipp-window.dylib"
     )
       await copyFile(
@@ -252,7 +264,7 @@ export async function startHost(
   );
   const snapshot: Record<string, string> = {};
   for (const name of [
-    "gles_host",
+    executable,
     ...(options.cef
       ? [
           "cef/libipp-cef.dylib",
@@ -280,7 +292,7 @@ export async function startHost(
   }));
   const output = openSync(log, "w");
   const child = spawn(
-    join(client, "gles_host"),
+    join(client, executable),
     [
       ...(options.window ? ["--window"] : []),
       ...(options.cef
@@ -290,8 +302,16 @@ export async function startHost(
             join(workspace, "target/cef-demo-pages"),
           ]
         : []),
-      "--egl-dir",
-      options.eglDirectory,
+      ...(options.webkit
+        ? [
+            "--webkit",
+            join(workspace, "target/cef-demo-pages"),
+            "--webkit-input",
+            "--webkit-https",
+            "--webkit-fps",
+            "60",
+          ]
+        : ["--egl-dir", options.eglDirectory]),
       ...ioRead.flatMap(({ prefix, directory }) => [
         "--io-read",
         prefix,
@@ -303,7 +323,7 @@ export async function startHost(
   closeSync(output);
   child.unref();
   const pid = child.pid;
-  if (!pid) throw new Error("The GLES host did not start");
+  if (!pid) throw new Error("The native Host did not start");
   const deadline = Date.now() + 60_000;
   for (;;) {
     const text = await readFile(log, "utf8");
@@ -313,7 +333,7 @@ export async function startHost(
       const state: HostState = {
         pid,
         window: options.window === true,
-        cef: options.cef === true,
+        ...(browser ? { nativeHtml: browser } : {}),
         url: ready.url,
         presentationUrl: ready.presentation,
         worktree: workspace,
@@ -335,7 +355,7 @@ export async function startHost(
     }
     if (!alive(pid) || Date.now() > deadline) {
       if (alive(pid)) process.kill(pid, "SIGKILL");
-      throw new Error(`The GLES host did not become ready:\n${text}`);
+      throw new Error(`The native Host did not become ready:\n${text}`);
     }
     await sleep(50);
   }

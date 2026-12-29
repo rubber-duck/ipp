@@ -20,13 +20,6 @@ import {
   type PlotOffscreenCase,
 } from "../scenarios/plot-view-placement.js";
 
-function encodePixels(pixels: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let start = 0; start < pixels.length; start += 0x8000)
-    chunks.push(String.fromCharCode(...pixels.subarray(start, start + 0x8000)));
-  return btoa(chunks.join(""));
-}
-
 export async function workerPlots(
   urls: {
     generated: string;
@@ -99,7 +92,7 @@ export async function workerPlots(
         label,
         width: frame.width,
         height: frame.height,
-        rgba: encodePixels(frame.pixels),
+        rgba: frame.pixels.toBase64(),
       });
     let capture = createPlotCapture(host, surface, saveFrame, record);
     const recover = async () => {

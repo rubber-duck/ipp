@@ -154,18 +154,8 @@ fn rectangle(triangles: &mut Vec<Triangle>, x0: f32, y0: f32, x1: f32, y1: f32) 
     triangles.push([[x0, y0], [x1, y1], [x0, y1]]);
 }
 
-fn brute_inside(triangles: &[Triangle], p: [f64; 2]) -> bool {
-    triangles.iter().any(|t| {
-        let [a, b, c] = t.map(|p| p.map(f64::from));
-        if (b[0] - a[0]) * (c[1] - a[1]) <= (b[1] - a[1]) * (c[0] - a[0]) {
-            return false;
-        }
-        (0..3).all(|i| {
-            let a = t[i].map(f64::from);
-            let b = t[(i + 1) % 3].map(f64::from);
-            (b[0] - a[0]) * (p[1] - a[1]) >= (b[1] - a[1]) * (p[0] - a[0])
-        })
-    })
+fn cross(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
 
 #[test]
@@ -191,6 +181,13 @@ fn uniform_cells_certify_whole_footprints_with_holes_overlaps_and_subpixel_spike
             .map(|t| t.map(|p| [offset[0] + p[0] * scale, offset[1] + p[1] * scale]))
             .collect();
         let atlas = pack_fill(&triangles, 4096);
+        // Convert the original vertices and reject collapsed triangles once
+        // per scale, independently of the atlas and its spatial index.
+        let reference: Vec<_> = triangles
+            .iter()
+            .map(|t| t.map(|p| p.map(f64::from)))
+            .filter(|&[a, b, c]| cross(a, b, c) > 0.0)
+            .collect();
         let SurfaceCurveTexels::Int32(points) = atlas.texels.curves else {
             panic!("exact floats");
         };
@@ -219,8 +216,11 @@ fn uniform_cells_certify_whole_footprints_with_holes_overlaps_and_subpixel_spike
                             bounds[0] + (x as f64 + dx) * (bounds[2] - bounds[0]) / size as f64,
                             bounds[1] + (y as f64 + dy) * (bounds[3] - bounds[1]) / size as f64,
                         ];
+                        let inside = reference.iter().any(|&[a, b, c]| {
+                            cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+                        });
                         assert_eq!(
-                            brute_inside(&triangles, p),
+                            inside,
                             value == 1,
                             "wrong certification at {x},{y}, scale {scale}, point {p:?}"
                         );

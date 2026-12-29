@@ -1,6 +1,8 @@
 //! Retained primitives from immutable Canvas publications.
 
 use super::super::assets::loaders::GlTextureData;
+use super::super::device::SurfacePathInstance;
+use super::super::retained::analytic_glyphs::AnalyticGlyphRun;
 use super::super::retained::surface_paint::{CANVAS_SURFACE, SurfacePaint};
 use super::super::statistics::RenderFrameWork;
 use super::super::surface::analytic::upload as upload_intersection;
@@ -9,6 +11,23 @@ use super::scene::{CanvasScene, effective_clip};
 use crate::{RenderDevice, RenderError, RenderService};
 use ipp_core::systems::canvas::{CanvasClip, CanvasPaintEntry, CanvasPrimitive};
 use ipp_render_scene::screen_damage::CanvasInputs;
+
+/// Logical bounds cull GUI pieces. For a plain root Canvas the shared
+/// damage pass also identifies individual analytic painters to replay.
+#[derive(Clone, Copy)]
+pub(in crate::services::render) struct CanvasRedraw<'a> {
+    pub clip: CanvasClip,
+    pub indices: Option<&'a [usize]>,
+}
+
+impl CanvasRedraw<'_> {
+    pub fn cache(clip: CanvasClip) -> Self {
+        Self {
+            clip,
+            indices: None,
+        }
+    }
+}
 
 /// One draw of a Canvas frame on the plane of its layer, the last field.
 #[derive(Clone)]
@@ -72,6 +91,61 @@ pub(in crate::services::render) struct CanvasDrawFrame<'a> {
     presentation: std::sync::Arc<super::presentation::CanvasPresentation>,
 }
 
+impl<'a> CanvasDrawFrame<'a> {
+    /// Analytic text shares a font path, clip uniform and drawing space.
+    /// Position, colour and scale remain independent per glyph. Bound each
+    /// replacement to 16 KiB of instances, except for a single longer run.
+    fn take_analytic_group(
+        &mut self,
+        first: usize,
+        clip: CanvasClip,
+        limit: usize,
+    ) -> Option<(CanvasScene<'a>, std::ops::Range<usize>)> {
+        const MAX_GLYPHS: usize = 256;
+
+        let CanvasPrimitive::Glyphs {
+            font,
+            glyphs,
+            ..
+        } = self.scene.primitive(first)?
+        else {
+            return None;
+        };
+
+        let mut count = glyphs.len();
+        let entry = &self.scene.canvas.entries[first];
+        let mut end = first + 1;
+        while let Some(SurfaceOp::Primitive(next, next_clip, layer)) = self.ops.get(self.next) {
+            if *next != end
+                || *layer != entry.layer()
+                || *next_clip != clip
+                || self.scene.canvas.entries[end].space() != entry.space()
+            {
+                break;
+            }
+
+            let Some(CanvasPrimitive::Glyphs {
+                font: other,
+                glyphs,
+                ..
+            }) = self.scene.primitive(end)
+            else {
+                break;
+            };
+
+            count += glyphs.len();
+            if other != font || count > MAX_GLYPHS || end - first >= limit {
+                break;
+            }
+
+            self.next += 1;
+            end += 1;
+        }
+
+        (end > first + 1).then_some((self.scene, first..end))
+    }
+}
+
 // Empty before changing the element lifetime. No publication reference survives;
 // the equal-layout IntoIter collection retains its allocation.
 fn empty_buffer<T, U>(mut values: Vec<T>) -> Vec<U> {
@@ -130,8 +204,11 @@ impl<D: RenderDevice> RenderService<D> {
         viewport: ipp_core::WorldViewport,
         stats: &mut RenderFrameWork,
         group: Option<u32>,
-        damage: Option<CanvasClip>,
+        mut damage: Option<CanvasRedraw<'_>>,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations = ipp_core::profiling::AllocationScope::render_canvas();
+
         if group.is_none() && self.draw_cached_canvas(scene, &mvp, clip, opacity, stats)? {
             return Ok(());
         }
@@ -148,6 +225,24 @@ impl<D: RenderDevice> RenderService<D> {
             frames.push(
                 self.prepare_canvas_frame(*scene, mvp, clip, opacity, layering, viewport, stats)?,
             );
+            // A stable fallback keeps drawing the same colour. A transition
+            // to or from a custom paint changes its lanes and can affect
+            // pixels outside publication damage, as can atlas admission.
+            if damage.is_some_and(|region| region.indices.is_some())
+                && (!self.root_paint_ready()
+                    || self
+                        .gui_batch_cache
+                        .get(&scene.canvas.selection)
+                        .is_some_and(|cache| {
+                            !cache.paints.is_empty() && cache.paints.lanes_changed()
+                        }))
+            {
+                self.device
+                    .borrow_mut()
+                    .expand_frame_region(&super::super::service::BACKGROUND)?;
+                damage = None;
+            }
+
             if let Some(group) = group {
                 let frame = frames.last_mut().expect("root frame");
                 frame.ops.retain(|op| op.layer() == group);
@@ -167,6 +262,15 @@ impl<D: RenderDevice> RenderService<D> {
                     continue;
                 };
                 frame.next += 1;
+                // A GUI range can span multiple entries, so the existing
+                // per-piece damage filter handles it. Standalone analytic
+                // primitives have exactly one paint-list index.
+                if let SurfaceOp::Primitive(index, _, _) = &op
+                    && let Some(indices) = damage.and_then(|region| region.indices)
+                    && indices.binary_search(index).is_err()
+                {
+                    continue;
+                }
                 self.device.borrow_mut().set_surface_double_sided(true)?;
                 if frame.scene.canvas.selection == scene.canvas.selection {
                     self.device.borrow_mut().set_surface_owner(
@@ -189,7 +293,8 @@ impl<D: RenderDevice> RenderService<D> {
                 };
                 let space = frame.scene.canvas.entries[entry_index].space();
                 let local_clip = space.map_or(frame.clip, |s| s.inverse.bounds(frame.clip));
-                let local_damage = damage.map(|d| space.map_or(d, |s| s.inverse.bounds(d)));
+                let local_damage =
+                    damage.map(|d| space.map_or(d.clip, |s| s.inverse.bounds(d.clip)));
                 let polygon = super::clipping::in_space(
                     space.map(|s| s.as_ref()),
                     frame.clip,
@@ -292,6 +397,17 @@ impl<D: RenderDevice> RenderService<D> {
                                     primitive,
                                     *clip,
                                     frame.paint.entry(frame.scene.replaced(*index)),
+                                    |limit| {
+                                        // Damage indices select individual entries. Multiple
+                                        // polygon passes must replay each entry independently.
+                                        if damage.is_some_and(|region| region.indices.is_some())
+                                            || polygon.is_some()
+                                        {
+                                            None
+                                        } else {
+                                            frame.take_analytic_group(*index, *clip, limit)
+                                        }
+                                    },
                                     &mvp,
                                     stats,
                                     &mut instances,
@@ -311,6 +427,13 @@ impl<D: RenderDevice> RenderService<D> {
         self.device.borrow_mut().set_canvas_clip(&[]);
         let restored = self.device.borrow_mut().set_surface_double_sided(false);
         result.and(restored)
+    }
+
+    pub(in crate::services::render) fn root_paint_ready(&self) -> bool {
+        self.surface_missing.is_empty()
+            && !self.surface_gui_unretained
+            && self.glyph_frame.misses == 0
+            && self.glyph_frame.failures == 0
     }
 
     /// Both a direct draw and a cache's deferred coverage pass read these outlines.
@@ -481,15 +604,16 @@ impl<D: RenderDevice> RenderService<D> {
 
     /// Draw one text, drawing or bitmap primitive that is not retained GUI work.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::services::render) fn draw_surface_primitive(
+    pub(in crate::services::render) fn draw_surface_primitive<'a>(
         &mut self,
         scene: &PrimitiveScene<'_>,
-        primitive: &CanvasPrimitive,
+        primitive: &'a CanvasPrimitive,
         clip: CanvasClip,
-        paint: super::super::retained::surface_paint::SurfacePaint,
+        paint: SurfacePaint,
+        take_analytic_group: impl FnOnce(usize) -> Option<(CanvasScene<'a>, std::ops::Range<usize>)>,
         mvp: &[f32; 16],
         stats: &mut RenderFrameWork,
-        instances: &mut Vec<super::super::device::SurfacePathInstance>,
+        instances: &mut Vec<SurfacePathInstance>,
     ) -> Result<(), RenderError> {
         use ipp_core::services::asset_management::Asset as _;
 
@@ -519,12 +643,9 @@ impl<D: RenderDevice> RenderService<D> {
                     return Ok(());
                 };
 
-                // Atlas-drawn runs are GUI work; this run draws analytically.
-                {
-                    self.surface_analytic_text = true;
-                }
+                // Atlas-drawn runs are GUI work. This run draws analytically.
+                self.surface_analytic_text = true;
 
-                let unit = *font_size / data.font.units_per_em() as f32;
                 let Some(atlas) = data.curves.borrow().atlas.clone() else {
                     // A font without curves has no path; one whose GPU
                     // data was released is not resident yet.
@@ -535,7 +656,9 @@ impl<D: RenderDevice> RenderService<D> {
                     }
                     return Ok(());
                 };
-                if data.curves.borrow().failed()
+
+                let failed = data.curves.borrow().failed();
+                if failed
                     && glyphs.iter().any(|glyph| {
                         !atlas.ranges.contains_key(&glyph.glyph_id)
                             && data
@@ -556,17 +679,69 @@ impl<D: RenderDevice> RenderService<D> {
                     )?);
                 }
 
-                let run = super::super::retained::analytic_glyphs::AnalyticGlyphRun {
-                    entity: CANVAS_SURFACE,
-                    style,
-                    clip,
-                    font_key: *font,
-                    layout: atlas.generation,
-                    font_size: *font_size,
-                    glyphs,
+                let device = &self.device;
+                let cache = if let Some(key) = scene.plane {
+                    &mut self
+                        .plot_plane_caches
+                        .get_mut(&key)
+                        .expect("prepared plane cache")
+                        .glyphs
+                } else {
+                    self.analytic_glyphs
+                        .entry(scene.selection.expect("Canvas selection"))
+                        .or_insert_with(|| {
+                            super::super::retained::analytic_glyphs::AnalyticGlyphCache::new(
+                                device.clone(),
+                            )
+                        })
                 };
-                let build = |instances: &mut Vec<super::super::device::SurfacePathInstance>| {
-                    for glyph in glyphs.iter() {
+
+                // A failed atlas can contain only some paths. Keep one draw
+                // per run in that case to report each missing resource.
+                let group = if failed {
+                    None
+                } else {
+                    take_analytic_group(cache.group_limit(CANVAS_SURFACE, style.identity))
+                };
+                let count = group.as_ref().map_or(1, |(_, indices)| indices.len());
+                let runs = (0..count).map(|i| {
+                    let (style, size, glyphs, paint) = if let Some((canvas, indices)) = &group {
+                        let at = indices.start + i;
+                        let Some(CanvasPrimitive::Glyphs {
+                            style,
+                            font_size,
+                            glyphs,
+                            ..
+                        }) = canvas.primitive(at)
+                        else {
+                            unreachable!("consecutive analytic runs");
+                        };
+
+                        let mut style = *style;
+                        style.opacity *= paint.opacity;
+                        (style, *font_size, glyphs, paint.entry(canvas.replaced(at)))
+                    } else {
+                        (*style, *font_size, glyphs, paint)
+                    };
+                    (
+                        AnalyticGlyphRun {
+                            entity: CANVAS_SURFACE,
+                            style,
+                            clip,
+                            font_key: *font,
+                            layout: atlas.generation,
+                            font_size: size,
+                            glyphs,
+                        },
+                        paint,
+                    )
+                });
+
+                let build = |instances: &mut Vec<SurfacePathInstance>,
+                             run: &AnalyticGlyphRun<'_>| {
+                    let style = &run.style;
+                    let unit = run.font_size / data.font.units_per_em() as f32;
+                    for glyph in run.glyphs {
                         let Some(&range) = atlas.ranges.get(&glyph.glyph_id) else {
                             continue;
                         };
@@ -589,7 +764,7 @@ impl<D: RenderDevice> RenderService<D> {
                             style.scale[0] * unit,
                             style.scale[1] * unit,
                         ];
-                        instances.push(super::super::device::SurfacePathInstance {
+                        instances.push(SurfacePathInstance {
                             bounds,
                             placement,
                             color,
@@ -597,38 +772,14 @@ impl<D: RenderDevice> RenderService<D> {
                         });
                     }
                 };
+
                 let program = self.surface_instance_program.as_ref().unwrap();
-                let device = &self.device;
-                let cache = if let Some(key) = scene.plane {
-                    &mut self
-                        .plot_plane_caches
-                        .get_mut(&key)
-                        .expect("prepared plane cache")
-                        .glyphs
-                } else {
-                    self.analytic_glyphs
-                        .entry(scene.selection.expect("Canvas selection"))
-                        .or_insert_with(|| {
-                            super::super::retained::analytic_glyphs::AnalyticGlyphCache::new(
-                                device.clone(),
-                            )
-                        })
-                };
                 upload_intersection(
                     self.analytic_surface.as_ref(),
                     &mut *self.device.borrow_mut(),
                     program,
                 )?;
-                cache.draw_run(
-                    program,
-                    atlas.path(),
-                    &run,
-                    paint,
-                    mvp,
-                    instances,
-                    build,
-                    stats,
-                )?;
+                cache.draw_runs(program, atlas.path(), runs, mvp, instances, build, stats)?;
             }
             CanvasPrimitive::Path {
                 path,

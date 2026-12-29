@@ -45,6 +45,10 @@ export function lifecycleTargetTransport(
   },
   transport: MessageTransport,
 ): { transport: MessageTransport; probe: LifecycleTransportProbe } {
+  // World sessions have the high bit set. In a Host envelope the same
+  // offsets hold magic and a request id whose low byte can match a watch tag.
+  const worldMessage = (bytes: Uint8Array) =>
+    bytes.length >= 8 && (bytes[7]! & 0x80) !== 0;
   let events: TransportEvents;
   const totals = new Map<bigint, { messages: number; bytes: number }>();
   const requests = new Map<bigint, { adds: number; removes: number }>();
@@ -148,7 +152,9 @@ export function lifecycleTargetTransport(
             events.closed();
           },
           message(bytes) {
-            if (bytes.length >= 25 && !isAssetSourceResponse(bytes)) {
+            if (!worldMessage(bytes) || isAssetSourceResponse(bytes))
+              return events.message(bytes);
+            if (bytes.length >= 25) {
               const view = new DataView(
                 bytes.buffer,
                 bytes.byteOffset,
@@ -198,24 +204,16 @@ export function lifecycleTargetTransport(
         });
       },
       send(bytes) {
-        if (bytes.length >= 8) {
-          const session = new DataView(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength,
-          ).getBigUint64(0, true);
-          if (!ticks.has(session)) ticks.set(session, 0n);
-        }
+        if (!worldMessage(bytes)) return transport.send(bytes);
+        const session = new DataView(
+          bytes.buffer,
+          bytes.byteOffset,
+          bytes.byteLength,
+        ).getBigUint64(0, true);
+        if (!ticks.has(session)) ticks.set(session, 0n);
         const request =
           bytes.length >= 34 && bytes[16] === codec.WIRE.REQUEST_LIFECYCLE_WATCH
-            ? {
-                session: new DataView(
-                  bytes.buffer,
-                  bytes.byteOffset,
-                  bytes.byteLength,
-                ).getBigUint64(0, true),
-                action: bytes[33],
-              }
+            ? { session, action: bytes[33] }
             : undefined;
         if (
           request &&

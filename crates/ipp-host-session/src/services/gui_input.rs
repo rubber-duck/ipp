@@ -1,5 +1,5 @@
 //! Physical input plugin. Its queue is the bounded connection ingress transferred
-//! to the Host's existing post-frame routing boundary, not a terminal/effect queue.
+//! to the Host's routing boundary. Settlement uses the existing outbox.
 
 use crate::QueuedResponse;
 use crate::reliable_output::outbox::{ReplySlot, SessionOutbox};
@@ -32,6 +32,7 @@ struct Owner {
     id: u64,
     view: PresentationView,
     context: GuiRoutingContext,
+    presented_pointer_edges: bool,
     revocation: ReplySlot,
     reservation: SharedReplyReservation,
     outbox: SessionOutbox,
@@ -398,6 +399,7 @@ impl GuiHostInputService {
             }
             GuiPhysicalRequest::Open {
                 view,
+                presented_pointer_edges,
                 blockers,
             } => {
                 if self.selected != Some(view) {
@@ -466,6 +468,7 @@ impl GuiHostInputService {
                     native_presentation: None,
                     connection,
                     id: next,
+                    presented_pointer_edges,
                     view,
                     context,
                     revocation,
@@ -564,7 +567,44 @@ impl GuiHostInputService {
         }
     }
 
-    /// Called once at the existing HostServices routing boundary, without stepping Worlds.
+    /// The physical owner can have a dedicated connection for latency-sensitive input.
+    pub(crate) fn owner_connection(&self) -> Option<u64> {
+        self.owner.as_ref().map(|owner| owner.connection)
+    }
+
+    pub(crate) fn has_presented_edges(&self) -> bool {
+        !self.pending.is_empty()
+            && self.owner.as_ref().is_some_and(|owner| {
+                owner.presented_pointer_edges && owner.native_presentation.is_none()
+            })
+    }
+
+    pub(crate) fn route_presented_edges(&mut self, host: &mut HostRuntime, view: PresentationView) {
+        use ipp_core::services::gui_input::router::GuiPhysicalInput;
+
+        let Some(owner) = self.owner.as_ref() else {
+            return;
+        };
+
+        // Never pull an edge ahead of another queued event.
+        if self.selected != Some(view)
+            || owner.view != view
+            || !self.pending.iter().all(|event| {
+                event.connection == owner.connection
+                    && event.context == owner.id
+                    && matches!(
+                        event.input,
+                        GuiPhysicalInput::PointerDown { .. } | GuiPhysicalInput::PointerUp { .. }
+                    )
+            })
+        {
+            return;
+        }
+
+        self.route(host, Some(view.surface));
+    }
+
+    /// Drain the ordered queue without stepping Worlds.
     pub fn route(&mut self, host: &mut HostRuntime, surface: Option<PresentationSurface>) {
         if self
             .selected

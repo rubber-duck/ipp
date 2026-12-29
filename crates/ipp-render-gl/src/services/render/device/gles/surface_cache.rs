@@ -381,7 +381,7 @@ impl GlesRenderDevice {
             if let Some(rect) = self
                 .surface_cache_target
                 .as_ref()
-                .and_then(|target| target.damage)
+                .map_or(self.root_scissor, |target| target.damage)
             {
                 self.gl.enable(0x0C11);
                 self.gl.scissor(
@@ -449,6 +449,7 @@ impl GlesRenderDevice {
     }
 
     pub(super) fn end_surface_cache_target(&mut self) -> Result<(), RenderError> {
+        self.restore_provoking_vertex();
         self.restore_surface_cache_binding();
 
         // A failed repaint must never be kept as a complete image.
@@ -519,7 +520,7 @@ impl GlesRenderDevice {
             }
             self.set_depth_mask(false);
         }
-        self.use_program(program.id);
+        self.use_surface_program(program);
         self.bind_surface_cutout(program, target);
         let location = |name| self.surface_location(program, name);
         self.program_mat4(program, program.mvp, mvp);
@@ -594,7 +595,7 @@ impl GlesRenderDevice {
             }
         }
         self.set_depth_mask(false);
-        self.use_program(program.id);
+        self.use_surface_program(program);
         self.bind_surface_cutout(program, target);
         self.program_mat4(program, program.mvp, mvp);
         self.program_vec4(

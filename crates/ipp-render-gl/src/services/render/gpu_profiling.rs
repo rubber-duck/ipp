@@ -20,6 +20,12 @@ pub enum RenderGpuSampling {
 pub enum RenderGpuScope {
     /// Selected root draw and its prepasses, explicitly shared across participating Worlds.
     Frame,
+    /// Main Camera commands, including nested Surfaces when timestamps allow.
+    Camera,
+    /// Root Canvas commands.
+    Canvas,
+    /// Depth rendering for a Camera's shadow atlas.
+    Shadow,
     /// Direct painting of one placed output Surface.
     Surface,
     /// Shared glyph atlas preparation/population, not assigned to a World.
@@ -289,6 +295,22 @@ impl<D: RenderDevice> RenderService<D> {
 
     pub(super) fn gpu_end_frame(&mut self) {
         self.gpu_capture.drawing = false;
+    }
+
+    /// Preserve nested leaf timings on devices limited to a single elapsed query.
+    pub(super) fn gpu_camera_scope(
+        &mut self,
+        world: ipp_core::WorldRef,
+        has_surfaces: bool,
+    ) -> Option<RenderGpuScopeGuard<D>> {
+        let (_, _, sampling) = self.gpu_capture.active?;
+        if sampling == RenderGpuSampling::Frame
+            || (has_surfaces
+                && self.device.borrow().gpu_capability() != RenderGpuCapability::Timestamps)
+        {
+            return None;
+        }
+        self.gpu_scope(RenderGpuScope::Camera, Some(world), None)
     }
 
     pub(super) fn gpu_scope(

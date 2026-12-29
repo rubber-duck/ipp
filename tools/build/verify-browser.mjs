@@ -244,8 +244,8 @@ for (const [name, expected] of [
   ["ipp_resource_buffered_bytes", true],
   ["ipp_render_set_exhaustive_draw_checks", webgl && instrumentation],
   ["ipp_render_set_glyph_atlas_limits", webgl && instrumentation],
-  ["ipp_render_set_surface_cache_budget", webgl && instrumentation],
-  ["ipp_profile_shadow_draw_calls", webgl && instrumentation],
+  ["ipp_render_set_surface_cache_budget", rendering && instrumentation],
+  ["ipp_profile_shadow_draw_calls", rendering && instrumentation],
   ["ipp_profile_control", instrumentation],
   ["ipp_instrumentation_panic", instrumentation],
 ])
@@ -263,7 +263,7 @@ const shipped = async (name) =>
     () => false,
   );
 assert.equal(await shipped("profile-worker.js"), instrumentation);
-assert.equal(await shipped("render-testing.js"), webgl && instrumentation);
+assert.equal(await shipped("render-testing.js"), rendering && instrumentation);
 const workerSource = await readFile(
   resolve(directory, "wasm-worker.js"),
   "utf8",

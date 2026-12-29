@@ -536,7 +536,9 @@ function uint(value: number, max: number): number {
   return value;
 }
 class Writer {
-  private bytes = new Uint8Array(128);
+  private static readonly initialBytes = 128;
+  private bytes = new Uint8Array(Writer.initialBytes);
+  private view = new DataView(this.bytes.buffer);
   private at = 0;
 
   constructor(private maxBytes = MAX_MESSAGE_BYTES) {}
@@ -551,11 +553,12 @@ class Writer {
       );
       next.set(this.bytes);
       this.bytes = next;
+      this.view = new DataView(next.buffer);
     }
-    return new DataView(this.bytes.buffer, this.at, n);
+    return this.view;
   }
   u8(v: number): void {
-    this.reserve(1).setUint8(0, uint(v, 0xff));
+    this.reserve(1).setUint8(this.at, uint(v, 0xff));
     this.at++;
   }
   boolean(v: boolean): void {
@@ -563,33 +566,33 @@ class Writer {
     this.u8(v ? 1 : 0);
   }
   u16(v: number): void {
-    this.reserve(2).setUint16(0, uint(v, 0xffff), true);
+    this.reserve(2).setUint16(this.at, uint(v, 0xffff), true);
     this.at += 2;
   }
   u32(v: number): void {
-    this.reserve(4).setUint32(0, uint(v, 0xffffffff), true);
+    this.reserve(4).setUint32(this.at, uint(v, 0xffffffff), true);
     this.at += 4;
   }
   u64(v: bigint): void {
     if (typeof v !== "bigint" || v < 0n || v > 0xffffffffffffffffn)
       fail("u64 out of range");
-    this.reserve(8).setBigUint64(0, v, true);
+    this.reserve(8).setBigUint64(this.at, v, true);
     this.at += 8;
   }
   f32(v: number): void {
     if (!Number.isFinite(v) || !Number.isFinite(Math.fround(v)))
       fail("nonfinite f32");
-    this.reserve(4).setFloat32(0, v, true);
+    this.reserve(4).setFloat32(this.at, v, true);
     this.at += 4;
   }
   finiteF64(v: number): void {
     if (!Number.isFinite(v)) fail("nonfinite f64");
-    this.reserve(8).setFloat64(0, v, true);
+    this.reserve(8).setFloat64(this.at, v, true);
     this.at += 8;
   }
   f64(v: number): void {
     if (!Number.isFinite(v) || v < 0) fail("invalid animation time");
-    this.reserve(8).setFloat64(0, v, true);
+    this.reserve(8).setFloat64(this.at, v, true);
     this.at += 8;
   }
   count(n: number, max: number): void {
@@ -616,6 +619,12 @@ class Writer {
   }
   finish(): Uint8Array<ArrayBuffer> {
     return this.bytes.slice(0, this.at);
+  }
+  /** Keep only the original buffer so a large command cannot pin its storage. */
+  resetSmall(): Writer | undefined {
+    if (this.bytes.length > Writer.initialBytes) return undefined;
+    this.at = 0;
+    return this;
   }
 }
 class Reader {
@@ -2298,6 +2307,22 @@ export class IppClient extends ClientBase {
   protected readonly lifecyclePageMembers = LIFECYCLE_PREFERRED_PAGE_MEMBERS;
   protected readonly commandPageLimits = COMMAND_PAGE_LIMITS;
   private hostConnection!: IppHostClient;
+  private commandScratch: Writer | undefined;
+
+  protected override readonly encodeCommand = (
+    operation: Command,
+    maxBytes: number,
+  ): Uint8Array<ArrayBuffer> => {
+    // A property getter can submit another batch. Lend out scratch until
+    // finish has copied the command, and discard a partially written command
+    // on failure. The target's page header and payload bounds are fixed.
+    const writer = this.commandScratch ?? new Writer(maxBytes);
+    this.commandScratch = undefined;
+    writeCommand(writer, operation);
+    const bytes = writer.finish();
+    this.commandScratch = writer.resetSmall();
+    return bytes;
+  };
 
   get host(): IppHostClient {
     return this.hostConnection;

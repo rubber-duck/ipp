@@ -216,7 +216,7 @@ export function FileInput<F extends GuiFileDescriptor>({
   }
   const cap = adapter?.capabilities;
   return (
-    <Column {...layout} id={id}>
+    <Column gap="label" {...layout} id={id}>
       <SecondaryButton
         id={`${id}/choose`}
         label={label}

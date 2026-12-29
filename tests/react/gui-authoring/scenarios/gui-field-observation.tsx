@@ -1,3 +1,4 @@
+import type { PaintImage } from "../support/paint-types.js";
 import {
   canvasOutput,
   type Client,
@@ -80,13 +81,7 @@ export async function guiFieldObservation(
   let field: ReactFieldState | undefined;
   let absent: ReactFieldState | undefined;
   let binding: RootBinding | undefined;
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const report: string[] = [];
   function Marker() {
     field = useField("field-source", "Scalar", "value");
@@ -144,7 +139,7 @@ export async function guiFieldObservation(
           label,
           width: extent[0],
           height: extent[1],
-          pixels: Array.from(pixels),
+          pixels,
           sequence,
         });
         return pixels[(20 * extent[0] + 30) * 4]!;

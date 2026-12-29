@@ -22,9 +22,11 @@ import {
   selectSystems,
 } from "../../fixtures/system-selections.js";
 
-export async function withNativeCef(
+export async function withNativeHtml(
+  engine: "cef" | "webkit",
   evidence: string,
   exercise: (driver: any) => Promise<void>,
+  https = false,
 ) {
   const pages = join(evidence, "pages");
   await mkdir(pages, { recursive: true });
@@ -40,16 +42,28 @@ export async function withNativeCef(
     format: "iife",
     platform: "browser",
   });
-  const product = resolve("target/gles-host-instrumentation");
+  const webkit = engine === "webkit";
+  const product = resolve(
+    webkit
+      ? "target/metal-host-instrumentation"
+      : "target/gles-host-instrumentation",
+  );
   const process = spawn(
-    join(product, "gles_host"),
-    [
-      "--egl-dir",
-      globalThis.process.env.IPP_EGL_LIBRARY_DIR!,
-      "--cef",
-      resolve("target/cef-engine"),
-      pages,
-    ],
+    join(product, webkit ? "ipp-metal-host" : "gles_host"),
+    webkit
+      ? [
+          "--webkit",
+          pages,
+          "--webkit-input",
+          ...(https ? ["--webkit-https"] : []),
+        ]
+      : [
+          "--egl-dir",
+          globalThis.process.env.IPP_EGL_LIBRARY_DIR!,
+          "--cef",
+          resolve("target/cef-engine"),
+          pages,
+        ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   const exited = once(process, "exit");
@@ -85,7 +99,7 @@ export async function withNativeCef(
     );
     host = await generated.IppHostClient.connectWebSocket(ready.url);
     channel = await NativeWindowChannel.open(ready.presentation);
-    adapter = new NativeHtmlSources(host, channel);
+    adapter = new NativeHtmlSources(host, channel, https);
     const world = await host.createWorld({
       selectedSystems: selectSystems(GUI, LIFECYCLE),
       canvas: { extent: [192, 128], unitsPerMetre: 1 },
@@ -179,6 +193,8 @@ export async function withNativeCef(
     subscription = await client.subscribeGuiEffects(
       (event: any) => {
         if (event.effect.kind === "input") input.input(event.effect.input);
+        if (event.effect.kind === "focusChanged" && !event.effect.focused)
+          input.blur?.();
       },
       { inputTarget: target },
     );
@@ -220,6 +236,34 @@ export async function withNativeCef(
       async errors() {
         return failures;
       },
+      async hover(x: number, y: number) {
+        await physical.send({
+          kind: "pointerMove",
+          pointer: 1n,
+          point: [x / 192, y / 128],
+        });
+      },
+      async drag(from: number, to: number, y: number) {
+        for (const [kind, x] of [
+          ["pointerDown", from],
+          ["pointerMove", (from + to) / 2],
+          ["pointerMove", to],
+          ["pointerUp", to],
+        ] as const)
+          await physical.send({
+            kind,
+            pointer: 1n,
+            button: "primary",
+            point: [x / 192, y / 128],
+          });
+      },
+      async wheel(x: number, y: number, dy: number) {
+        await physical.send({
+          kind: "wheel",
+          point: [x / 192, y / 128],
+          delta: [0, dy],
+        });
+      },
       async click(x: number, y: number) {
         for (const kind of ["pointerDown", "pointerUp"] as const)
           await physical.send({
@@ -232,7 +276,9 @@ export async function withNativeCef(
       },
       async text(text: string) {
         if (!physical.nativeText?.clientInput)
-          throw new Error("CEF GUI target did not acquire native text focus");
+          throw new Error(
+            "Native HTML GUI target did not acquire native text focus",
+          );
         await physical.send({
           kind: "clientInput",
           fence: physical.nativeText.fence,
@@ -283,16 +329,21 @@ export async function withNativeCef(
           await setTimeout(20);
         }
       },
-      async reconnect() {
+      disconnect() {
         adapter!.close();
         channel!.close();
+      },
+      async reconnect() {
         channel = await NativeWindowChannel.open(ready.presentation);
-        adapter = new NativeHtmlSources(host, channel);
+        adapter = new NativeHtmlSources(host, channel, https);
         source = await register("page.html");
         await fields({ source: source.source });
         input = source.bindInput(target);
       },
-      async key(key: string) {
+      hasPageFocus() {
+        return physical.nativeText?.clientInput === true;
+      },
+      async key(key: string, modifiers = 0) {
         await physical.send({
           kind: "clientInput",
           fence: physical.nativeText.fence,
@@ -300,7 +351,7 @@ export async function withNativeCef(
             kind: "key",
             key,
             code: key,
-            modifiers: 0,
+            modifiers,
             pressed: true,
             repeat: false,
           },
@@ -327,19 +378,20 @@ export async function withNativeCef(
     await subscription?.unsubscribe().catch(() => {});
     await physical?.close().catch(() => {});
     await watch?.remove().catch(() => {});
-    channel?.testShutdown();
+    if (!webkit) channel?.testShutdown();
     channel?.close();
     await client?.close().catch(() => {});
     await host?.close().catch(() => {});
+    if (webkit && process.exitCode === null) process.kill("SIGTERM");
     await Promise.race([exited, setTimeout(5000, undefined, { ref: false })]);
     if (process.exitCode === null && process.signalCode === null) {
       process.kill("SIGKILL");
-      failures.push("CEF Host did not shut down cleanly");
+      failures.push("Native HTML Host did not shut down cleanly");
     }
     await writeFile(join(evidence, "host.log"), log);
-    if (process.exitCode !== 0)
+    if (process.exitCode !== 0 && !(webkit && process.signalCode === "SIGTERM"))
       throw new Error(
-        `CEF Host did not shut down cleanly: ${process.exitCode}/${process.signalCode}`,
+        `Native HTML Host did not shut down cleanly: ${process.exitCode}/${process.signalCode}`,
       );
   }
 }

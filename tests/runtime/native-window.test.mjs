@@ -102,6 +102,13 @@ test("macOS window presents, routes clicks, resizes, reloads and closes", {
       host.snapshot["libipp-window.dylib"],
       "private shim is included in build identity",
     );
+    const input = await cli(
+      "run",
+      "tests/runtime/drivers/native-input.tsx",
+      "--out",
+      join(evidence, "input"),
+    );
+    assert.equal(input.files.length, 3, "AppKit input captures");
     await cli("gallery", "shapes", "--name", "window");
     const viewport = await exerciseNativeWindow({
       inspect,

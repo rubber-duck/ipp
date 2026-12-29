@@ -12,7 +12,7 @@ use crate::device::{Device, Object};
 const MAX_WEB_IMAGES: usize = 32;
 const MAX_WEB_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
-/// The private linear-premultiplied texture produced from a borrowed IOSurface.
+/// A private linear-premultiplied texture for a completed browser frame.
 pub struct MetalWebImage {
     texture: Object,
     size: [u32; 2],
@@ -82,6 +82,18 @@ pub(super) fn reserve(
 }
 
 impl MetalWebImage {
+    pub(super) fn from_layer(
+        device: &Device,
+        layer: &crate::MetalWebLayer,
+    ) -> Result<Self, String> {
+        let texture = device.import_web_layer(layer)?;
+        let size = layer.size();
+        Ok(Self {
+            texture,
+            size,
+        })
+    }
+
     pub(super) unsafe fn import(
         device: &Device,
         surface: *mut c_void,

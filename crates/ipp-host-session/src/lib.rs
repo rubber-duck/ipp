@@ -3,6 +3,8 @@
 //! HostServices adapters own presentation and source I/O while this crate keeps the
 //! session ordering, correlation, and backpressure policy identical across hosts.
 
+#[cfg(feature = "instrumentation")]
+mod gpu_profiling;
 mod host;
 mod host_services;
 #[cfg(feature = "instrumentation")]
@@ -14,6 +16,8 @@ pub mod statistics;
 #[cfg(test)]
 mod test_support;
 
+#[cfg(feature = "instrumentation")]
+pub use gpu_profiling::FrameGpuCapture;
 pub use host_services::{
     HostInputFailure, HostPresentationFailure, HostServices, builtin_resource, deliver_resource,
 };

@@ -1,3 +1,4 @@
+import type { Signal } from "../signals.js";
 import {
   KitLayout,
   useGuiKitLayout,
@@ -5,6 +6,7 @@ import {
   LAYOUT_LEAF,
 } from "./layout.js";
 
+import type { ReactNode } from "react";
 import { useEntityId } from "../scope/identity.js";
 /**
  * Text leaves of the kit: one line in a tone of the palette at a size of the
@@ -25,28 +27,51 @@ export function glyphSizeForWidth(width: number): number {
   return width / ICON_ADVANCE;
 }
 
-export interface TextLineProps extends GuiKitLayoutProps {
-  /** Protect this text in a protected presentation capture. */
-  readonly sensitive?: boolean;
+interface TextLineFrameProps extends GuiKitLayoutProps {
   /** Nonnegative layer offset applied once at this component root; zero inherits. */
   readonly layer?: number;
   readonly id?: string;
-  readonly text: string;
   /** Palette role: accent for titles and labels, text for content, neutral for secondary. */
   readonly tone?: GuiKitTone;
+}
+
+export interface TextLineProps extends TextLineFrameProps {
+  /** Protect this text in a protected presentation capture. */
+  readonly sensitive?: boolean;
+  readonly text: string | Signal<string>;
   readonly size?: GuiKitTypeSize;
 }
 
 /** One line of text in a tone of the palette at a size of the type scale. */
-export function TextLine(props: TextLineProps) {
+export function TextLine({
+  text,
+  sensitive = false,
+  size = "body",
+  ...props
+}: TextLineProps) {
+  const kit = useGuiKit();
+  return (
+    <TextLineFrame {...props}>
+      <Text
+        text={text}
+        sensitive={sensitive}
+        source={kit.font}
+        font_size={kit.typeSize(size)}
+      />
+    </TextLineFrame>
+  );
+}
+
+/** Let live text update independently of the line's entity, layout and color. */
+export function TextLineFrame(
+  props: TextLineFrameProps & { readonly children: ReactNode },
+) {
   const {
     id: providedId,
     layer = 0,
-    text,
-    sensitive = false,
     tone = "text",
-    size = "body",
     layout,
+    children,
   } = useGuiKitLayout(props);
   const id = useEntityId(providedId);
   const kit = useGuiKit();
@@ -62,12 +87,7 @@ export function TextLine(props: TextLineProps) {
         blue={color[2]}
         alpha={color[3]}
       />
-      <Text
-        text={text}
-        sensitive={sensitive}
-        source={kit.font}
-        font_size={kit.typeSize(size)}
-      />
+      {children}
     </Entity>
   );
 }

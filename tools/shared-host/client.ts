@@ -10,9 +10,15 @@
 import type {
   Client,
   HostClientBase,
+  GuiPhysicalContextOptions,
   PresentationView,
   RootBinding,
 } from "@ipp/client";
+import type {
+  NativeInput,
+  NativeWindowInput,
+  WindowObservers,
+} from "./native-input.js";
 import type { RgbaImage } from "./images.js";
 
 /** A module bundled from source, and the identity of that bundle. */
@@ -32,7 +38,15 @@ export interface ClientContext {
   readonly assetRoot: string;
   /** Exclusive desktop input stream, present only for a windowed Host. */
   readonly windowUrl?: string;
-  readonly cefUrl?: string;
+  /** A dedicated generated connection, closed with this client or on revocation. */
+  openNativeInput(
+    view: PresentationView,
+    options?: GuiPhysicalContextOptions,
+  ): Promise<NativeInput>;
+  /** Own the development window stream, including native HTML if present. Bind after presentation. */
+  openNativeWindow(observers: WindowObservers): Promise<NativeWindowInput>;
+  readonly nativeHtmlUrl?: string;
+  readonly nativeHtmlHttps?: boolean;
   /** Run or session name, unique on the Host; use it in World symbolic ids. */
   readonly name: string;
   /** The shared GUI font (`.ippf`) built with the Host. */
@@ -42,6 +56,8 @@ export interface ClientContext {
    * packages; null while its bundle equals the one with `previous` identity.
    */
   load(path: string, previous?: string): Promise<LoadedModule | null>;
+  /** Process-wide totals from the React reconciler shared by loaded modules. */
+  reactCommitStatistics(): { described: number; compared: number };
   /**
    * Present `binding` alone on the Host surface while `section` runs: wait
    * for the Host-wide presentation lock, select, run, clear and release.

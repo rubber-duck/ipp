@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { runNativeEnvironment } from "../harness/native.js";
+import { responseGate } from "../harness/response-gate.js";
 import {
   type BrowserBuildConfiguration,
   runBrowserEnvironment,
@@ -86,6 +87,7 @@ test("ordinary GUI worker WASM terminal delivery", {
   timeout: 90_000,
 }, async (context) => {
   const profile = resolve("target/browser-build/headless");
+  const receiver = responseGate();
   const build: BrowserBuildConfiguration = {
     name: "headless",
     generatedModule: resolve(profile, "generated.js"),
@@ -98,6 +100,17 @@ test("ordinary GUI worker WASM terminal delivery", {
       workspace: process.cwd(),
       build,
       operationTimeoutMs: 60_000,
+      async beforeArtifactResponse(url, signal) {
+        switch (url.searchParams.get("observer")) {
+          case "block":
+            await receiver.hold(signal);
+            break;
+          case "resume":
+            await receiver.requested;
+            receiver.release();
+            break;
+        }
+      },
     },
     context.signal,
     async (environment) =>

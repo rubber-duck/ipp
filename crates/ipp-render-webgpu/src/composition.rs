@@ -1,10 +1,14 @@
 //! Compose child outputs in dependency order with separate upload storage for each encoded pass.
 
+#[cfg(feature = "instrumentation")]
+use crate::GpuPass;
 use crate::{
     camera::CameraBuffers,
     canvas::{CanvasAssets, CanvasBinding, CanvasPass, Draws, Run},
     canvas_buffers::{CanvasBuffers, CanvasLoad},
     canvas_device::RecordBuffer,
+    canvas_images::{CacheEntry, CacheKey},
+    canvas_scratch::CanvasScratch,
     device::{Graphics, Target},
     paths::PathCache,
     scene::Scene,
@@ -19,9 +23,13 @@ use ipp_render_scene::{
         CanvasPlacement, CanvasProjection, CanvasScene, PaintSources, PlacedChild,
         image_layer_order, surface_projection,
     },
-    canvas_images::{CanvasContent, ImagePlan, SurfaceImage, fullscreen_camera},
+    canvas_images::{CanvasContent, fullscreen_camera, image_projection},
     lighting::Lighting,
     screen_damage::{CanvasSurfaceView, Repaint, ScreenDamage},
+    statistics::SurfaceCachePresentation as Mode,
+    surface_budget::{
+        self, SurfaceBudgetView, SurfaceHistory, TARGET_PIXELS, anchor_distance, image_policy,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -34,10 +42,12 @@ pub(super) struct Composition {
         ipp_core::systems::render::plot_presentation::label_layout::PlotLabelLayoutState,
     >,
     paths: PathCache,
-    cached: BTreeMap<ImageKey, crate::canvas_images::CachedCanvas>,
+    cached: BTreeMap<CacheKey, CacheEntry>,
+    pub(super) cache_budget: usize,
     shadows: BTreeMap<OutputRef, (crate::device::ShadowAtlas, u64)>,
     images: BTreeMap<ImageKey, crate::camera_images::CameraImage>,
     canvas_buffers: Vec<CanvasBuffers>,
+    canvas_scratch: CanvasScratch,
     cameras: Vec<CameraBuffers>,
     canvas_white: wgpu::BindGroup,
     empty_path: RecordBuffer,
@@ -61,12 +71,14 @@ impl Composition {
     pub fn new(gpu: &Graphics, canvas_white: wgpu::BindGroup) -> Self {
         Self {
             cached: BTreeMap::new(),
+            cache_budget: TARGET_PIXELS as usize * 4,
             scene: Scene::default(),
             plot_layouts: BTreeMap::new(),
             paths: PathCache::default(),
             images: BTreeMap::new(),
             shadows: BTreeMap::new(),
             canvas_buffers: Vec::new(),
+            canvas_scratch: CanvasScratch::default(),
             cameras: Vec::new(),
             canvas_white,
             empty_path: RecordBuffer::new(gpu, 2, 1),
@@ -83,7 +95,7 @@ impl Composition {
         gpu: &Graphics,
         host: &HostRuntime,
         target: &Target,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::device::FrameEncoder,
         white: &wgpu::BindGroup,
         identity: &wgpu::BindGroup,
         output: OutputRef,
@@ -116,6 +128,7 @@ impl Composition {
             camera: 0,
             canvas: 0,
             pixels: 0,
+            cache_bytes: 0,
             time,
             old_damage,
             next_damage: None,
@@ -137,19 +150,17 @@ impl Composition {
                 if let Some((camera, id, size)) = direct {
                     frame.camera(target, camera, id, size, 1)?;
                 }
-                if scene
+                let attachments = scene
                     .canvas
                     .entries
                     .iter()
-                    .any(|e| matches!(e.as_ref(), CanvasPaintEntry::Attachment(_)))
-                    && frame.overlay(scene, target, direct.is_some())?
-                {
+                    .any(|e| matches!(e.as_ref(), CanvasPaintEntry::Attachment(_)));
+                if attachments {
+                    frame.overlay(scene, target, direct.is_some())?;
                     return frame.finish();
                 }
-                let mut draws = Draws {
-                    target_size: Some([target.color.width(), target.color.height()]),
-                    ..Default::default()
-                };
+                let mut draws = frame.state.canvas_scratch.take();
+                draws.target_size = Some([target.color.width(), target.color.height()]);
                 frame.canvas(
                     scene,
                     &CanvasPlacement::root(logical),
@@ -161,9 +172,18 @@ impl Composition {
                     0,
                     direct.is_some(),
                 )?;
-                frame.encode(target, draws, direct.is_none() && frame.repaint.is_none())?;
+                frame.encode(
+                    target,
+                    &mut draws,
+                    direct.is_none() && frame.repaint.is_none(),
+                    #[cfg(feature = "instrumentation")]
+                    GpuPass::Canvas((!attachments).then_some(output.world())),
+                )?;
+                frame.state.canvas_scratch.recycle(draws);
             }
         }
+        // The attached-root path returns above. No other root can replay its overlay.
+        frame.state.overlay = None;
         frame.finish()
     }
 }
@@ -192,7 +212,7 @@ struct Frame<'a> {
     state: &'a mut Composition,
     gpu: &'a Graphics,
     host: &'a HostRuntime,
-    encoder: &'a mut wgpu::CommandEncoder,
+    encoder: &'a mut crate::device::FrameEncoder,
     white: &'a wgpu::BindGroup,
     identity: &'a wgpu::BindGroup,
     viewport: [u32; 2],
@@ -200,6 +220,7 @@ struct Frame<'a> {
     camera: usize,
     canvas: usize,
     pixels: u64,
+    cache_bytes: usize,
     time: f64,
     old_damage: Option<ScreenDamage<Vec<Run>>>,
     next_damage: Option<ScreenDamage<Vec<Run>>>,
@@ -218,7 +239,13 @@ impl Frame<'_> {
 
     fn flush_forward(&mut self, target: &Target) -> Result<(), RenderError> {
         if self.forward.iter().any(|(t, _)| t.color == target.color) {
-            self.encode_canvas(target, &Draws::default(), CanvasLoad::Root)?;
+            self.encode_canvas(
+                target,
+                &Draws::default(),
+                CanvasLoad::Root,
+                #[cfg(feature = "instrumentation")]
+                GpuPass::Camera,
+            )?;
         }
         Ok(())
     }
@@ -233,6 +260,50 @@ impl Frame<'_> {
             .map_err(RenderError::Draw)?;
         self.state.cameras.truncate(self.camera);
         self.state.canvas_buffers.truncate(self.canvas);
+        let stats = &mut self.summary.work.statistics;
+        let mut gui_bytes = self
+            .state
+            .canvas_buffers
+            .iter()
+            .map(CanvasBuffers::gui_resident_bytes)
+            .sum::<u64>();
+        if let Some(overlay) = &self.state.overlay {
+            gui_bytes += overlay.buffers.gui_resident_bytes();
+            if let Some((_, flattened)) = &overlay.flattened {
+                gui_bytes += flattened.gui_resident_bytes();
+            }
+        }
+        stats.gui_resident_bytes = gui_bytes.try_into().unwrap_or(u32::MAX);
+        for (atlas, _) in self.state.shadows.values() {
+            stats.shadow_resident_bytes = stats
+                .shadow_resident_bytes
+                .saturating_add(atlas.size.saturating_mul(atlas.size).saturating_mul(4));
+        }
+        self.state
+            .cached
+            .retain(|_, entry| entry.frame == self.state.frame);
+        for entry in self.state.cached.values().filter(|e| e.image.is_some()) {
+            stats.surface_cache_entries += 1;
+            stats.surface_cache_resident_bytes = stats
+                .surface_cache_resident_bytes
+                .saturating_add(entry.resident_bytes());
+        }
+        self.state
+            .surface_paints
+            .retain(|_, paint| paint.frame == self.state.frame);
+        for paint in self
+            .state
+            .surface_paints
+            .values()
+            .filter(|paint| paint.image.is_some())
+        {
+            stats.surface_cache_entries += 1;
+            stats.surface_cache_resident_bytes = stats.surface_cache_resident_bytes.saturating_add(
+                paint.size[0]
+                    .saturating_mul(paint.size[1])
+                    .saturating_mul(4),
+            );
+        }
         let glyphs = self.state.paths.glyph_statistics();
         if self.summary.failed == 0
             && self.state.paths.first_glyph_draws() == 0
@@ -240,7 +311,14 @@ impl Frame<'_> {
         {
             self.state.damage = Some(direct.finish(&glyphs));
         }
-        self.summary.glyphs = glyphs;
+
+        stats.glyph_misses = glyphs.misses;
+        stats.glyph_populates = glyphs.populates;
+        stats.glyph_population_failures = glyphs.failures;
+        stats.glyph_page_retirements = glyphs.retired;
+        stats.glyph_pages = glyphs.pages;
+        stats.glyph_resident_bytes = glyphs.bytes;
+
         Ok(self.summary)
     }
 
@@ -290,7 +368,7 @@ impl Frame<'_> {
         scene: CanvasScene<'_>,
         target: &Target,
         skip_first: bool,
-    ) -> Result<bool, RenderError> {
+    ) -> Result<(), RenderError> {
         let mut sources = Vec::new();
         let mut included = BTreeMap::new();
         let mut images = Vec::new();
@@ -326,10 +404,10 @@ impl Frame<'_> {
             overlay.sources = sources;
             overlay.camera_images = images;
             overlay.skip_first = skip_first;
-            overlay.draws = Draws {
-                target_size: Some([target.color.width(), target.color.height()]),
-                ..Default::default()
-            };
+            // Hits keep live runs and upload history for replay. Only a miss
+            // can reuse these vectors, independently of nested camera passes.
+            overlay.draws.reset();
+            overlay.draws.target_size = Some([target.color.width(), target.color.height()]);
             let extent = scene.canvas.logical_extent;
             self.canvas(
                 scene,
@@ -372,12 +450,14 @@ impl Frame<'_> {
             &mut self.summary,
             upload,
             forward,
+            #[cfg(feature = "instrumentation")]
+            GpuPass::Canvas(None),
         )?;
         self.summary.included.extend(included);
         if overlay.draws.failed == 0 {
             self.state.overlay = Some(overlay);
         }
-        Ok(true)
+        Ok(())
     }
 
     fn flatten_overlay(
@@ -397,7 +477,7 @@ impl Frame<'_> {
         let candidates = groups()
             .filter(|g| !is_camera(&g[0]) && (g.len() > 1 || g[0].end - g[0].start > 30))
             .count() as u64;
-        if candidates == 0 || self.pixels + candidates * pixels > 16 * 1024 * 1024 {
+        if candidates == 0 || self.pixels + candidates * pixels > TARGET_PIXELS {
             overlay.draws.runs = runs;
             return Ok(false);
         }
@@ -421,7 +501,13 @@ impl Frame<'_> {
             }
             let image = Target::new(self.gpu, overlay.size);
             overlay.draws.runs.extend_from_slice(group);
-            self.encode_canvas(&image, &overlay.draws, CanvasLoad::Image)?;
+            self.encode_canvas(
+                &image,
+                &overlay.draws,
+                CanvasLoad::Image,
+                #[cfg(feature = "instrumentation")]
+                GpuPass::CacheRepaint(None),
+            )?;
             overlay.draws.runs.clear();
 
             let mut low = [f32::INFINITY; 2];
@@ -473,22 +559,30 @@ impl Frame<'_> {
         }
     }
 
-    fn encode(&mut self, target: &Target, draws: Draws, clear: bool) -> Result<(), RenderError> {
+    fn encode(
+        &mut self,
+        target: &Target,
+        draws: &mut Draws,
+        clear: bool,
+        #[cfg(feature = "instrumentation")] scope: GpuPass,
+    ) -> Result<(), RenderError> {
         self.encode_canvas(
             target,
-            &draws,
+            draws,
             if clear {
                 CanvasLoad::Root
             } else {
                 CanvasLoad::Load
             },
+            #[cfg(feature = "instrumentation")]
+            scope,
         )?;
 
         if self.canvas == 1
             && !draws.runs.is_empty()
             && let Some(direct) = &mut self.next_damage
         {
-            direct.prepared = Some(draws.runs);
+            direct.prepared = Some(std::mem::take(&mut draws.runs));
         }
         Ok(())
     }
@@ -498,6 +592,7 @@ impl Frame<'_> {
         target: &Target,
         draws: &Draws,
         load: CanvasLoad,
+        #[cfg(feature = "instrumentation")] scope: GpuPass,
     ) -> Result<(), RenderError> {
         if self.canvas == self.state.canvas_buffers.len() {
             self.state.canvas_buffers.push(Default::default());
@@ -515,6 +610,8 @@ impl Frame<'_> {
             &mut self.summary,
             !draws.vertices.is_empty(),
             forward,
+            #[cfg(feature = "instrumentation")]
+            scope,
         )?;
         self.canvas += 1;
         Ok(())
@@ -543,7 +640,7 @@ impl Frame<'_> {
             return Ok(image.target.clone());
         }
         self.pixels += u64::from(size[0]) * u64::from(size[1]);
-        if self.pixels > 16 * 1024 * 1024 {
+        if self.pixels > TARGET_PIXELS {
             return Err(RenderError::Draw("Camera attachment pixel budget exceeded"));
         }
         let mut nodes = Vec::new();
@@ -587,85 +684,240 @@ impl Frame<'_> {
         Ok(target)
     }
 
+    fn plan_surface_budget(
+        &self,
+        camera: OutputRef,
+        visits: &mut [crate::scene::SurfaceVisit<'_>],
+        view: SurfaceBudgetView,
+    ) {
+        for visit in visits.iter_mut().filter(|v| v.visible) {
+            let entry = self.state.cached.get(&CacheKey::new(camera, visit.edge));
+            if entry.is_some_and(|entry| entry.frame == self.state.frame && entry.image.is_some()) {
+                continue;
+            }
+
+            let history = entry.map_or_else(SurfaceHistory::default, |entry| SurfaceHistory {
+                band: entry.band,
+                paint: entry.seen_paint,
+                refresh: entry.refresh,
+            });
+            visit.request = view.request(
+                self.host,
+                visit.edge,
+                visit.model,
+                visit.interaction_eligible,
+                history,
+                CanvasContent::leaf::<crate::shaders::Program>,
+            );
+        }
+        surface_budget::admit(
+            visits,
+            |visit| visit.request.as_mut(),
+            self.pixels,
+            self.state.cache_budget.saturating_sub(self.cache_bytes),
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn cached_canvas(
         &mut self,
+        camera_output: OutputRef,
         visit: &crate::scene::SurfaceVisit<'_>,
         scene: CanvasScene<'_>,
         view: [f32; 16],
         camera: [f32; 16],
         lighting: &Lighting,
-        viewport: [u32; 2],
         depth: u32,
     ) -> Result<Option<Target>, RenderError> {
-        use crate::canvas_images::CachedCanvas;
-        let Some(image) = SurfaceImage::new(scene, visit.edge, visit.model) else {
+        let Some(geometry) = &visit.edge.surface_geometry else {
             return Ok(None);
         };
-        let key = (
-            visit.output,
-            image.geometry.physical_extent().map(f64::to_bits),
-        );
-        let previous = self.state.cached.get(&key);
-        if let Some(image) = previous
-            && image.frame == self.state.frame
-        {
-            self.summary.included.extend(&image.included);
-            return Ok(Some(image.target.clone()));
+        let layer_depth = ipp_render_scene::canvas::surface_layer_depth(self.host, visit.edge);
+        let layered = layer_depth != 0.;
+        let affine = geometry.exact_affine(0.).is_some();
+        let authored = visit.edge.surface_cache_policy;
+        if authored.is_none() && (affine || !layered) {
+            return Ok(None);
         }
-        let Some(plan) = image.plan::<crate::shaders::Program>(
-            self.host,
-            view,
-            camera,
-            viewport,
-            previous.map(|c| c.band),
-            self.pixels,
-        ) else {
-            return Ok(None);
-        };
-        let ImagePlan {
-            size,
-            layered,
-            content,
-            band,
-            ..
-        } = plan;
-        self.pixels += plan.pixels;
 
-        let previous = self.state.cached.remove(&key).filter(|old| {
+        let policy = image_policy(visit.edge);
+        let key = CacheKey::new(camera_output, visit.edge);
+        let mut entry = self.state.cached.remove(&key).unwrap_or_default();
+        let distance = anchor_distance(visit.model, camera);
+        entry.band = Some(entry.band.map_or_else(
+            || policy.initial_band(distance),
+            |previous| policy.band(distance, previous),
+        ));
+
+        let mode = if entry.frame == self.state.frame && entry.image.is_some() {
+            Mode::Reused
+        } else {
+            self.plan_canvas_image(
+                &mut entry,
+                visit,
+                scene,
+                view,
+                lighting,
+                depth,
+                geometry,
+                policy,
+                affine,
+                layer_depth,
+            )?
+        };
+        // Required images must retain flattened color and layer ownership.
+        // On failure do not silently substitute independent, exposed layers.
+        let unavailable = !affine && !matches!(mode, Mode::Reused | Mode::Repainted);
+        entry.frame = self.state.frame;
+        let world = visit.edge.token.parent().id();
+        if unavailable {
+            let diagnostic = entry.record(visit.edge.anchor, Mode::Unavailable, self.time);
+            self.summary.work.observe_presentation(world, diagnostic);
+        } else {
+            self.summary
+                .work
+                .observe(world, entry.record(visit.edge.anchor, mode, self.time));
+        }
+        let target = entry.image.as_ref().map(|image| {
+            self.summary.included.extend(&image.included);
+            image.target.clone()
+        });
+        self.state.cached.insert(key, entry);
+        Ok(target)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_canvas_image(
+        &mut self,
+        entry: &mut CacheEntry,
+        visit: &crate::scene::SurfaceVisit<'_>,
+        scene: CanvasScene<'_>,
+        view: [f32; 16],
+        lighting: &Lighting,
+        depth: u32,
+        geometry: &ipp_core::systems::surface::SurfaceGeometry,
+        policy: ipp_core::systems::surface::SurfaceCachePolicy,
+        affine: bool,
+        layer_depth: f32,
+    ) -> Result<Mode, RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let _cache_trace =
+            ipp_core::profiling::CpuTraceScope::new("WebGpuRenderService.surface-cache");
+        use crate::canvas_images::CachedCanvas;
+        let layered = layer_depth != 0.;
+        let interaction = visit.interaction_eligible && scene.canvas.interaction.requires_direct();
+        let band = entry.band.unwrap_or(0);
+        let paint = scene.canvas.paint_revision;
+        let changed = entry.seen_paint.replace(paint) != Some(paint);
+        if affine {
+            if layered {
+                return Ok(Mode::Layered);
+            }
+            if interaction {
+                return Ok(Mode::Interaction);
+            }
+            if band == 0 {
+                return Ok(Mode::Near);
+            }
+        }
+
+        if affine
+            && entry
+                .refresh
+                .direct_while_animated(policy.force_cache, changed)
+        {
+            return Ok(Mode::Animated);
+        }
+
+        let Some(request) = &visit.request else {
+            return Ok(Mode::Unavailable);
+        };
+        let (size, pixels, content) = (request.size, request.pixels, request.content);
+        let bytes = (pixels * 4) as usize;
+        // A child Camera may have submitted an image since the prepass.
+        if !request.admitted
+            || self.pixels + pixels > TARGET_PIXELS
+            || (affine && self.cache_bytes.saturating_add(bytes) > self.state.cache_budget)
+        {
+            return Ok(Mode::Fallback);
+        }
+
+        let previous = entry.image.take().filter(|old| {
             old.target.color.width() == size[0]
                 && old.target.color.height() == size[1]
                 && old.target.owner.is_some() == layered
         });
-        let reusable = previous
-            .as_ref()
-            .is_some_and(|c| plan.reusable(c.content, c.time, self.time));
-        if reusable {
-            let mut image = previous.unwrap();
-            if image.content == content {
+        let current = content.is_some()
+            && previous
+                .as_ref()
+                .is_some_and(|image| image.content == content);
+        let limited = !current
+            && !layered
+            && self.time >= entry.painted_at
+            && previous
+                .as_ref()
+                .and_then(|image| image.content)
+                .zip(content)
+                .is_some_and(|(old, next)| old.same_resources(&next));
+        let due = self.time - entry.painted_at >= policy.refresh_interval_at(band) - 1e-9;
+        if affine
+            && entry
+                .refresh
+                .capped_repaint(policy.force_cache, limited && due && changed)
+        {
+            return Ok(Mode::Animated);
+        }
+
+        self.pixels += pixels;
+        if affine {
+            self.cache_bytes += bytes;
+        }
+        if current || (limited && !due) {
+            // A rate-limited image still contains its older publication.
+            let mut image = previous.expect("a reusable image exists");
+            if current {
                 image.included.insert(visit.output, visit.publication);
             }
-            image.band = band;
-            image.frame = self.state.frame;
-            self.summary.included.extend(&image.included);
-            let target = image.target.clone();
-            self.state.cached.insert(key, image);
-            return Ok(Some(target));
+            entry.image = Some(image);
+            return Ok(Mode::Reused);
         }
+
+        let old_damage = previous.as_ref().and_then(|image| image.damage.as_ref());
+        let damage = (content.is_some() && !layered).then(|| {
+            ipp_render_scene::canvas_damage::CanvasDamage::capture(
+                self.host, scene, size, old_damage,
+            )
+        });
+        let repaint = damage.as_ref().and_then(|next| {
+            let scissor = next.region(old_damage)?;
+            Some(Repaint {
+                scissor,
+                indices: next.indices(scissor).collect(),
+            })
+        });
+        let region = repaint.as_ref().map(|r| r.scissor);
+        #[cfg(feature = "instrumentation")]
+        let _damage_trace =
+            region.map(|_| ipp_core::profiling::CpuTraceScope::new("WebGpuCanvasDamage.repaint"));
+
         let target = previous.map_or_else(
-            || Target::canvas_image(self.gpu, size, layered),
+            || {
+                self.summary.work.statistics.surface_cache_allocations += 1;
+                Target::canvas_image(self.gpu, size, layered)
+            },
             |c| c.target,
         );
         let extent = scene.canvas.logical_extent;
-        let projection = image.projection(view);
+        let projection = image_projection(geometry, extent, view, visit.model);
         let parent = std::mem::take(&mut self.summary.included);
         let failures = self.summary.failed;
         let first = self.state.paths.first_glyph_draws();
-        let mut draws = Draws {
-            target_size: Some([target.color.width(), target.color.height()]),
-            ..Default::default()
-        };
+        let mut draws = self.state.canvas_scratch.take();
+        draws.target_size = Some(size);
         add_lighting(&mut draws, lighting);
+        // A retained child has its own damage history and transparent clear.
+        // Never use the root framebuffer's scissor or entry list here.
+        let parent_repaint = std::mem::replace(&mut self.repaint, repaint);
         self.canvas(
             scene,
             &CanvasPlacement::root(extent),
@@ -677,31 +929,47 @@ impl Frame<'_> {
             depth,
             false,
         )?;
-        self.encode_canvas(&target, &draws, CanvasLoad::Image)?;
+        #[cfg(feature = "instrumentation")]
+        let scope = GpuPass::CacheRepaint(Some(scene.canvas.selection.world()));
+        self.encode_canvas(
+            &target,
+            &draws,
+            CanvasLoad::Image,
+            #[cfg(feature = "instrumentation")]
+            scope,
+        )?;
         if layered {
-            self.encode_canvas(&target, &draws, CanvasLoad::Owner)?;
+            self.encode_canvas(
+                &target,
+                &draws,
+                CanvasLoad::Owner,
+                #[cfg(feature = "instrumentation")]
+                scope,
+            )?;
         }
+        self.state.canvas_scratch.recycle(draws);
+        self.repaint = parent_repaint;
         let included = std::mem::replace(&mut self.summary.included, parent);
         if self.summary.failed != failures {
-            return Ok(None);
+            return Ok(Mode::Fallback);
         }
-        self.summary.included.extend(&included);
-        self.state.cached.insert(
-            key,
-            CachedCanvas {
-                target: target.clone(),
-                content: if first == self.state.paths.first_glyph_draws() {
-                    content
-                } else {
-                    None
-                },
-                included,
-                time: self.time,
-                frame: self.state.frame,
-                band,
+        self.summary.work.repaint(size, region);
+        let stable = first == self.state.paths.first_glyph_draws();
+        entry.image = Some(CachedCanvas {
+            target,
+            damage: if stable {
+                damage
+            } else {
+                None
             },
-        );
-        Ok(Some(target))
+            content: if stable {
+                content
+            } else {
+                None
+            },
+            included,
+        });
+        Ok(Mode::Repainted)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -719,10 +987,12 @@ impl Frame<'_> {
         let canvas = child.canvas;
         if surface.needs_near_root()
             || self.repaint.is_some()
+            || canvas.entries.len() < 2
+            || canvas.interaction.requires_direct()
             || canvas
                 .entries
                 .iter()
-                .any(|e| matches!(e.as_ref(), CanvasPaintEntry::Attachment(_)))
+                .any(|entry| ipp_render_scene::canvas::live_paint(entry))
         {
             return Ok(false);
         }
@@ -760,16 +1030,18 @@ impl Frame<'_> {
             placement.affine.inverse().unwrap(),
         );
         let pixels = u64::from(size[0]) * u64::from(size[1]);
-        if visible.is_none() || self.pixels + pixels > 16 * 1024 * 1024 {
+        if visible.is_none() || self.pixels + pixels > TARGET_PIXELS {
             return Ok(false);
         }
         self.pixels += pixels;
         let projection = CanvasProjection::Analytic(surface);
         let image = if let Some(target) = &self.state.surface_paints[&key].image {
+            self.summary.work.statistics.surface_cache_reuses += 1;
             target.clone()
         } else {
             let target = Target::new(self.gpu, size);
-            let mut paint = Draws::default();
+            self.summary.work.statistics.surface_cache_allocations += 1;
+            let mut paint = self.state.canvas_scratch.take();
             add_lighting(&mut paint, &view.lighting);
             let mapping = paint.records.len() as u32;
             paint.records.extend(surface.batch_mapping().0.records());
@@ -785,11 +1057,19 @@ impl Frame<'_> {
                 depth,
                 false,
             )?;
-            self.encode_canvas(&target, &paint, CanvasLoad::Image)?;
+            self.encode_canvas(
+                &target,
+                &paint,
+                CanvasLoad::Image,
+                #[cfg(feature = "instrumentation")]
+                GpuPass::CacheRepaint(Some(child.canvas.selection.world())),
+            )?;
+            self.state.canvas_scratch.recycle(paint);
             if self.summary.failed != failures {
                 self.state.surface_paints.remove(&key);
                 return Ok(false);
             }
+            self.summary.work.repaint(size, None);
             self.state.surface_paints.get_mut(&key).unwrap().image = Some(target.clone());
             target
         };
@@ -822,15 +1102,22 @@ impl Frame<'_> {
         extent: [f64; 2],
         depth: u32,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let stage = ipp_core::profiling::CpuTraceScope::new("WebGpuRenderService.scene");
         let mut scene = self
             .state
             .scene
             .prepare(self.host, self.gpu, output, id, extent)?;
+        #[cfg(feature = "instrumentation")]
+        drop(stage);
+
+        self.summary.work.statistics.unshadowed_lights += scene.unshadowed_lights;
         if depth == 0
             && scene.failed == 0
             && scene.batches.is_empty()
             && scene.plots.is_empty()
             && let [visit] = scene.surfaces.as_slice()
+            && visit.visible
             && visit.edge.layer_spacing == 0.
             && visit.edge.surface_cache_policy.is_none()
             && let Some(child) = CanvasScene::new(self.host, visit.output, visit.publication)
@@ -909,10 +1196,20 @@ impl Frame<'_> {
             None
         };
         self.summary.failed += scene.failed;
-        let mut draws = Draws {
-            target_size: Some([target.color.width(), target.color.height()]),
-            ..Default::default()
+
+        #[cfg(feature = "instrumentation")]
+        let mut scope = if scene.batches.is_empty()
+            && scene.plots.is_empty()
+            && let [visit] = scene.surfaces.as_slice()
+            && visit.visible
+        {
+            GpuPass::Surface(visit.edge.token.parent(), visit.edge.anchor)
+        } else {
+            GpuPass::Camera
         };
+
+        let mut draws = self.state.canvas_scratch.take();
+        draws.target_size = Some([target.color.width(), target.color.height()]);
         if !scene.surfaces.is_empty() || !scene.plots.is_empty() {
             add_lighting(&mut draws, &scene.lighting);
         }
@@ -970,6 +1267,16 @@ impl Frame<'_> {
             }
         }
 
+        self.plan_surface_budget(
+            output,
+            &mut scene.surfaces,
+            SurfaceBudgetView {
+                projection: scene.projection,
+                camera: scene.camera_pose,
+                viewport: [target.color.width(), target.color.height()],
+            },
+        );
+
         // The first mesh group belongs before all Canvas work. Later groups
         // split the Canvas runs at the corresponding ordered Surface boundary.
         let mut pending = forward.iter_mut().flatten().peekable();
@@ -984,6 +1291,26 @@ impl Frame<'_> {
             let Some(geometry) = &visit.edge.surface_geometry else {
                 continue;
             };
+            // A rejected edge doesn't submit, enter the inclusion set or refresh
+            // an image. Keep the per-anchor observation for the completed frame.
+            if !visit.visible {
+                if visit.output.kind() == OutputKind::Canvas
+                    && ipp_render_scene::canvas::tracks_surface_cache(self.host, visit.edge)
+                {
+                    let entry = self
+                        .state
+                        .cached
+                        .entry(CacheKey::new(output, visit.edge))
+                        .or_default();
+                    entry.frame = self.state.frame;
+                    self.summary.work.observe(
+                        visit.edge.token.parent().id(),
+                        entry.record(visit.edge.anchor, Mode::Culled, self.time),
+                    );
+                }
+                continue;
+            }
+
             let physical = geometry.physical_extent();
             match visit.output.kind() {
                 OutputKind::Canvas => {
@@ -994,14 +1321,16 @@ impl Frame<'_> {
                     let placement = CanvasPlacement::root(logical);
                     let spacing = visit.edge.layer_spacing;
                     if let Some(image) = self.cached_canvas(
+                        output,
                         visit,
                         child,
                         scene.projection,
                         scene.camera_pose,
                         &scene.lighting,
-                        [target.color.width(), target.color.height()],
                         depth + 1,
                     )? {
+                        #[cfg(feature = "instrumentation")]
+                        scope.cached();
                         let extent = physical.map(|v| v as f32);
                         let placement = CanvasPlacement::root(extent);
                         if image.owner.is_some() {
@@ -1053,6 +1382,11 @@ impl Frame<'_> {
                                 extent,
                             );
                         }
+                    } else if geometry.exact_affine(0.).is_none()
+                        && ipp_render_scene::canvas::tracks_surface_cache(self.host, visit.edge)
+                    {
+                        self.summary.failed += 1;
+                        continue;
                     } else if spacing == 0.0
                         && geometry.exact_affine(0.).is_none()
                         && let Some(mut surface) =
@@ -1083,6 +1417,8 @@ impl Frame<'_> {
                                 &mut draws,
                                 depth + 1,
                             )? {
+                                #[cfg(feature = "instrumentation")]
+                                scope.cached();
                                 continue;
                             }
                         }
@@ -1151,6 +1487,8 @@ impl Frame<'_> {
                     }
                 }
                 OutputKind::Camera => {
+                    #[cfg(feature = "instrumentation")]
+                    scope.cached();
                     let image = self.image(visit.output, visit.publication, physical, depth + 1)?;
                     let projection =
                         surface_projection(scene.projection, visit.model, geometry, [1.; 2], 0.);
@@ -1179,8 +1517,15 @@ impl Frame<'_> {
             self.forward.push((target.clone(), bundle));
         }
         if !draws.runs.is_empty() || draws.failed > 0 || self.repaint.is_some() {
-            self.encode(target, draws, false)?;
+            self.encode(
+                target,
+                &mut draws,
+                false,
+                #[cfg(feature = "instrumentation")]
+                scope,
+            )?;
         }
+        self.state.canvas_scratch.recycle(draws);
         self.summary.included.insert(output, id);
         Ok(())
     }
@@ -1198,6 +1543,9 @@ impl Frame<'_> {
         depth: u32,
         skip_first: bool,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations = ipp_core::profiling::AllocationScope::render_canvas();
+
         if depth >= 64 {
             return Err(RenderError::Draw("Canvas attachment depth exceeded"));
         }
@@ -1227,6 +1575,7 @@ impl Frame<'_> {
                     primitive,
                     ..
                 } => {
+                    let before = draws.vertices.len() as u32;
                     CanvasPass {
                         plot_target: None,
                         draws,
@@ -1245,6 +1594,20 @@ impl Frame<'_> {
                             paths: &mut self.state.paths,
                         },
                     );
+                    use ipp_core::systems::canvas::CanvasPrimitive;
+                    if draws.vertices.len() as u32 != before
+                        && matches!(
+                            primitive,
+                            CanvasPrimitive::Box { .. } | CanvasPrimitive::Glyphs { .. }
+                        )
+                    {
+                        self.summary.work.statistics.gui_rebuilds += 1;
+                        // One text primitive can cross a path page, and boxes
+                        // may instead share the preceding run's bindings.
+                        for run in draws.runs.iter_mut().rev().take_while(|r| r.end > before) {
+                            run.gui = true;
+                        }
+                    }
                 }
                 CanvasPaintEntry::Attachment(slot) => {
                     match scene

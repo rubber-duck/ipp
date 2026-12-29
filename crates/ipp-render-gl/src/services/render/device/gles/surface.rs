@@ -351,7 +351,7 @@ impl GlesRenderDevice {
             ));
         }
         self.alpha_blend(true)?;
-        self.use_program(program.id);
+        self.use_surface_program(program);
         let location = |name| self.surface_location(program, name);
         self.program_mat4(program, program.mvp, mvp);
         self.program_vec4(program, location(c"u_bounds"), bounds);
@@ -587,7 +587,7 @@ impl GlesRenderDevice {
         }
 
         self.alpha_blend(true)?;
-        self.use_program(program.id);
+        self.use_surface_program(program);
         let location = |name| self.surface_location(program, name);
         self.program_mat4(program, program.mvp, mvp);
         self.program_vec4(program, location(c"u_clip"), clip);
@@ -733,7 +733,7 @@ impl GlesRenderDevice {
             return Ok(());
         }
 
-        self.use_program(program.id);
+        self.use_surface_program(program);
         let location = self.surface_location(program, c"u_paint_blocks");
         if location >= 0 {
             // SAFETY: The program is current in this context and owns the location;
@@ -764,7 +764,7 @@ impl GlesRenderDevice {
             ));
         }
         self.alpha_blend(true)?;
-        self.use_program(program.id);
+        self.use_surface_program(program);
         let viewport = [self.surface_viewport[0], self.surface_viewport[1], 0.0, 0.0];
         self.program_mat4(program, program.mvp, mvp);
         self.program_vec4(
@@ -817,7 +817,7 @@ impl GlesRenderDevice {
                 ));
             }
         }
-        self.use_program(program.id);
+        self.use_surface_program(program);
         let location = |name| self.surface_location(program, name);
         self.program_mat4(program, program.mvp, mvp);
         self.program_vec4(program, location(c"u_placement"), placement);
@@ -879,6 +879,9 @@ impl GlesRenderDevice {
                 self.gl.check_framebuffer(0x8D40) == 0x8CD5
             };
             if complete {
+                // Initializing a new atlas page must clear even the texels
+                // outside the damaged root rectangle.
+                self.gl.disable(0x0C11);
                 self.set_viewport([0, 0, width as i32, height as i32]);
                 self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 self.gl.clear(0x00004000); // COLOR_BUFFER_BIT
@@ -887,6 +890,7 @@ impl GlesRenderDevice {
             self.set_viewport(previous.viewport);
             complete
         };
+        self.restore_surface_scissor();
 
         let checked = self.check();
         if !complete || checked.is_err() {
@@ -952,6 +956,7 @@ impl GlesRenderDevice {
     }
 
     pub(super) fn end_glyph_atlas_page(&mut self) -> Result<(), RenderError> {
+        self.restore_provoking_vertex();
         self.submission.invalidate();
 
         if let Some((target, surface_viewport)) = self.glyph_atlas_target.take() {

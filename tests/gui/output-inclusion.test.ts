@@ -10,7 +10,7 @@ declare global {
     recordInclusion(value: object): Promise<void>;
     saveInclusion(
       name: string,
-      image: { width: number; height: number; pixels: number[] },
+      image: { width: number; height: number; rgba: string },
     ): Promise<void>;
   }
 }
@@ -48,11 +48,14 @@ for (const mode of ["development", "production", "native"] as const) {
             "saveInclusion",
             async (
               name: string,
-              image: { width: number; height: number; pixels: number[] },
+              image: { width: number; height: number; rgba: string },
             ) => {
               await writeFile(
                 resolve(captures, `${name}.png`),
-                encodePng({ ...image, pixels: Uint8Array.from(image.pixels) }),
+                encodePng({
+                  ...image,
+                  pixels: Buffer.from(image.rgba, "base64"),
+                }),
               );
             },
           );
@@ -104,7 +107,7 @@ for (const mode of ["development", "production", "native"] as const) {
                     ) =>
                       window.saveInclusion(name, {
                         ...image.view.binding.viewport,
-                        pixels: [...new Uint8Array(image.pixels)],
+                        rgba: new Uint8Array(image.pixels).toBase64(),
                       }),
                   });
                 } finally {

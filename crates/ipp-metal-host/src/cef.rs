@@ -220,10 +220,8 @@ impl CefProvider {
         // SAFETY: The renderer borrow is visible only while CEF synchronously
         // pumps. Callbacks do not mutate Host state or reenter the engine.
         unsafe {
-            for page in self.pages.values() {
-                (self.engine.begin_frame)(page.browser);
-            }
-            (self.engine.pump)();
+            self.engine
+                .pump(self.pages.values().map(|page| page.browser));
         }
         self.callbacks.renderer = ptr::null();
 
@@ -251,7 +249,7 @@ impl Drop for CefProvider {
         // SAFETY: Storage and mapped engine code outlive CEF's last callback.
         unsafe {
             while (self.engine.shutdown)() == 0 {
-                (self.engine.pump)();
+                self.engine.pump(std::iter::empty());
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }

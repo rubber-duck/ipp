@@ -140,6 +140,9 @@ impl<D: RenderDevice> RenderService<D> {
         viewport: WorldViewport,
         stats: &mut RenderFrameWork,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations = ipp_core::profiling::AllocationScope::render_canvas();
+
         let [kind, curvature] = mapping(surface).ok_or(RenderError::UnavailableOutput)?;
         let projection = math::multiply(view_projection, surface.model);
         let [w, h] = surface.geometry.physical_extent();

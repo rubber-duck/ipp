@@ -28,8 +28,8 @@ export interface RenderTestingTarget {
   /** Whether the service has observed the current context loss. */
   lossObserved(): boolean;
   isContextLost(): boolean;
-  loseContext(): void;
-  restoreContext(): void;
+  loseContext: (() => void) | undefined;
+  restoreContext: (() => void) | undefined;
   /** Detach the renderer from its context. */
   suspend(): void;
   fail(error: Error): void;
@@ -50,11 +50,13 @@ export class RenderTesting {
   /** Bind a session's runtime; the renderer keeps overrides through context loss. */
   initialize(exports: object): void {
     const candidate = exports as Record<string, unknown>;
-    for (const name of [
-      "ipp_render_set_glyph_atlas_limits",
-      "ipp_render_set_surface_cache_budget",
-      "ipp_render_set_exhaustive_draw_checks",
-    ])
+    const names = ["ipp_render_set_surface_cache_budget"];
+    if (this.target.loseContext && this.target.restoreContext)
+      names.push(
+        "ipp_render_set_glyph_atlas_limits",
+        "ipp_render_set_exhaustive_draw_checks",
+      );
+    for (const name of names)
       if (typeof candidate[name] !== "function")
         throw new Error(
           `This instrumentation distribution's runtime is missing ${name}; build it with the instrumentation feature`,
@@ -99,6 +101,11 @@ export class RenderTesting {
   }
 
   receive(data: Record<string, unknown>): boolean {
+    if (
+      data.type !== "surface-cache-budget" &&
+      (!this.target.loseContext || !this.target.restoreContext)
+    )
+      return false;
     if (data.type === "glyph-atlas-limits") {
       const limits = {
         maxPages: data.maxPages as number,
@@ -130,7 +137,7 @@ export class RenderTesting {
       // failure while the device is being detached. A real loss is observed
       // through beforeFrame and the webglcontextlost event instead.
       this.target.suspend();
-      this.target.loseContext();
+      this.target.loseContext?.();
       return true;
     }
     if (data.type === "context-restore") {
@@ -157,7 +164,7 @@ export class RenderTesting {
       this.restoreTimer = undefined;
       this.restoreRequested = false;
       try {
-        this.target.restoreContext();
+        this.target.restoreContext?.();
       } catch (error) {
         this.target.fail(
           error instanceof Error ? error : new Error(String(error)),

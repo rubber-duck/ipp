@@ -27,14 +27,11 @@ async function saveCapture(
   name: string,
   frame: { width: number; height: number; pixels: Uint8Array },
 ) {
-  let binary = "";
-  for (let i = 0; i < frame.pixels.length; i += 0x8000)
-    binary += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
   await environment.capture({
     name,
     width: frame.width,
     height: frame.height,
-    rgba: btoa(binary),
+    rgba: frame.pixels.toBase64(),
   });
 }
 
@@ -71,7 +68,7 @@ export async function exerciseGlassSelection(
     ] as const;
     for (const kind of ["pointerMove", "pointerDown", "pointerUp"] as const)
       await interaction.input.send({ kind, pointer: 811n, point });
-    await interaction.capture();
+    await interaction.frame();
   };
   try {
     await session.assetSettled("ipp-glass/shader");

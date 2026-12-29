@@ -1,14 +1,36 @@
 use super::{frame::Frame, pipelines::*, *};
 use crate::analytic_surface::AnalyticMapping;
+use ipp_render_scene::statistics::RenderUploadCounter;
 use objc2::rc::autoreleasepool;
 use objc2_io_surface::IOSurfaceRef;
 use objc2_quartz_core::CAMetalLayer;
-use std::{collections::VecDeque, ffi::c_void, ptr::NonNull};
+use std::{cell::Cell, collections::VecDeque, ffi::c_void, ptr::NonNull};
 
 const MESH: &str = include_str!("../mesh.metal");
 const CANVAS: &str = include_str!("../canvas.metal");
 const WEB: &str = include_str!("../web_image.metal");
 const PRESENT: &str = include_str!("../present.metal");
+
+/// Mutable Core Animation destination. Only the converted image is published.
+pub struct MetalWebLayer {
+    texture: Texture,
+    queue: Gpu<dyn MTLCommandQueue>,
+}
+
+impl MetalWebLayer {
+    pub(crate) fn size(&self) -> [u32; 2] {
+        [self.texture.width() as u32, self.texture.height() as u32]
+    }
+
+    /// Borrow the destination and its submission queue for a platform renderer.
+    /// Submit full frames on this queue before requesting conversion.
+    pub fn native_objects(&self) -> (*mut c_void, *mut c_void) {
+        (
+            Retained::as_ptr(&self.texture).cast_mut().cast(),
+            Retained::as_ptr(&self.queue).cast_mut().cast(),
+        )
+    }
+}
 
 pub(super) struct Submission {
     pub(super) commands: Gpu<dyn MTLCommandBuffer>,
@@ -23,9 +45,11 @@ pub(super) struct ColumnMap {
 }
 
 pub(super) struct Backend {
+    pub(super) uploaded: RenderUploadCounter,
     pub(super) gpu: Gpu<dyn MTLDevice>,
     pub(super) queue: Gpu<dyn MTLCommandQueue>,
     pub(super) programs: Programs,
+    pub(super) canvas_scratch: Cell<super::canvas::CanvasScratch>,
     pub(super) path_masks: RefCell<super::path_masks::PathMasks>,
     pub(super) write_path_mask: Pipeline,
     pub(super) glyphs: Pipeline,
@@ -132,6 +156,12 @@ pub(super) fn buffer(gpu: &ProtocolObject<dyn MTLDevice>, data: &[u8]) -> Option
 }
 
 impl Backend {
+    fn upload_buffer(&self, data: &[u8]) -> Option<Buffer> {
+        let buffer = buffer(&self.gpu, data)?;
+        self.uploaded.add(data.len());
+        Some(buffer)
+    }
+
     fn target(&self, size: [u32; 2], format: MTLPixelFormat, layered: bool) -> Option<Target> {
         let usage = MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead;
         let color = texture(&self.gpu, format, size, MTLStorageMode::Private, usage)?;
@@ -170,6 +200,9 @@ impl Backend {
         let mut queue = self.submitted.borrow_mut();
         while let Some(old) = queue.front() {
             if need_slot && queue.len() >= 3 {
+                #[cfg(feature = "instrumentation")]
+                let _wait =
+                    ipp_core::profiling::CpuTraceScope::new("MetalRenderService.wait_for_capacity");
                 old.commands.waitUntilCompleted();
             }
             match old.commands.status() {
@@ -268,7 +301,10 @@ impl Device {
                 depth_state(MTLCompareFunction::LessEqual, false)?,
                 depth_state(MTLCompareFunction::Always, false)?,
             ];
-            let white = rgba(&gpu, 1, 1, &[255; 4]).ok_or("Metal fallback color")?;
+            let uploaded = RenderUploadCounter::default();
+            let color = [255; 4];
+            let white = rgba(&gpu, 1, 1, &color).ok_or("Metal fallback color")?;
+            uploaded.add(color.len());
             let empty = |fmt| {
                 texture(
                     &gpu,
@@ -281,8 +317,12 @@ impl Device {
             };
             let empty_owner = empty(MTLPixelFormat::R32Uint)?;
             let empty_depth = empty(MTLPixelFormat::Depth32Float)?;
-            let empty_columns = buffer(&gpu, &[0; 64]).ok_or("Metal fallback columns")?;
+            let columns_placeholder = [0; 64];
+            let empty_columns =
+                buffer(&gpu, &columns_placeholder).ok_or("Metal fallback columns")?;
+            uploaded.add(columns_placeholder.len());
             Ok(Self(RefCell::new(Rc::new(Backend {
+                uploaded,
                 gpu,
                 queue,
                 programs,
@@ -296,6 +336,7 @@ impl Device {
                 empty_depth,
                 empty_columns,
                 root: Default::default(),
+                canvas_scratch: Cell::default(),
                 path_masks: Default::default(),
                 write_path_mask,
                 glyphs,
@@ -413,11 +454,10 @@ impl Device {
     ) -> Option<MeshBuffers> {
         let d = self.0.borrow();
         Some(MeshBuffers {
-            vertices: Object::Buffer(buffer(&d.gpu, bytemuck::cast_slice(vertices))?),
-            indices: Some(Object::Buffer(buffer(
-                &d.gpu,
-                bytemuck::cast_slice(indices),
-            )?)),
+            vertices: Object::Buffer(d.upload_buffer(bytemuck::cast_slice(vertices))?),
+            indices: Some(Object::Buffer(
+                d.upload_buffer(bytemuck::cast_slice(indices))?,
+            )),
             count: indices.len(),
         })
     }
@@ -437,14 +477,17 @@ impl Device {
 
     pub(crate) fn plot_triangles<const N: usize>(&self, v: &[[f32; N]]) -> Option<MeshBuffers> {
         Some(MeshBuffers {
-            vertices: Object::Buffer(buffer(&self.0.borrow().gpu, bytemuck::cast_slice(v))?),
+            vertices: Object::Buffer(self.0.borrow().upload_buffer(bytemuck::cast_slice(v))?),
             indices: None,
             count: v.len(),
         })
     }
 
     pub(crate) fn texture(&self, w: u32, h: u32, pixels: &[u8]) -> Option<Object> {
-        rgba(&self.0.borrow().gpu, w, h, pixels).map(Object::Texture)
+        let backend = self.0.borrow();
+        let texture = rgba(&backend.gpu, w, h, pixels)?;
+        backend.uploaded.add(pixels.len());
+        Some(Object::Texture(texture))
     }
 
     pub(crate) fn glyph_page(&self, size: u32) -> Option<Object> {
@@ -458,7 +501,10 @@ impl Device {
     }
 
     pub(crate) fn path(&self, r: &[[f32; 4]]) -> Option<Object> {
-        buffer(&self.0.borrow().gpu, bytemuck::cast_slice(r)).map(Object::Buffer)
+        self.0
+            .borrow()
+            .upload_buffer(bytemuck::cast_slice(r))
+            .map(Object::Buffer)
     }
 
     pub(crate) fn path_page(&self, n: usize) -> Option<Object> {
@@ -486,6 +532,7 @@ impl Device {
                 .add(offset)
                 .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len())
         };
+        self.0.borrow().uploaded.add(bytes.len());
         true
     }
 
@@ -506,6 +553,37 @@ impl Device {
 
     pub(crate) fn frame(&self) -> Result<Frame, String> {
         Frame::new(self.0.borrow().clone())
+    }
+
+    pub(crate) fn web_layer(&self, size: [u32; 2], budget: usize) -> Result<MetalWebLayer, String> {
+        let d = self.0.borrow();
+        let texture = texture(
+            &d.gpu,
+            MTLPixelFormat::BGRA8Unorm,
+            size,
+            MTLStorageMode::Private,
+            MTLTextureUsage::RenderTarget
+                | MTLTextureUsage::ShaderRead
+                | MTLTextureUsage::ShaderWrite,
+        )
+        .ok_or("Could not allocate WebKit layer texture")?;
+        if MTLResource::allocatedSize(&*texture) > budget {
+            return Err("WebKit layer texture exceeds its reservation".into());
+        }
+
+        Ok(MetalWebLayer {
+            texture,
+            queue: d.queue.clone(),
+        })
+    }
+
+    pub(crate) fn import_web_layer(&self, layer: &MetalWebLayer) -> Result<Object, String> {
+        let d = self.0.borrow();
+        if !std::ptr::eq(&*layer.queue, &*d.queue) {
+            return Err("WebKit layer belongs to a different Metal context".into());
+        }
+
+        autoreleasepool(|_| d.convert_web_image(&layer.texture, true))
     }
 
     pub(crate) unsafe fn import_web_image(
@@ -537,34 +615,45 @@ impl Device {
             .gpu
             .newTextureWithDescriptor_iosurface_plane(&desc, surface, 0)
             .ok_or("Could not import IOSurface")?;
+        d.convert_web_image(&source, false)
+    }
+}
+
+impl Backend {
+    fn convert_web_image(&self, source: &Texture, flip_y: bool) -> Result<Object, String> {
+        let [w, h] = [source.width() as u32, source.height() as u32];
         let dest = texture(
-            &d.gpu,
+            &self.gpu,
             LINEAR,
             [w, h],
             MTLStorageMode::Private,
             MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite,
         )
         .ok_or("Could not allocate converted texture")?;
-        let cmd = d.queue.commandBuffer().ok_or("No import command buffer")?;
+        let cmd = self
+            .queue
+            .commandBuffer()
+            .ok_or("No import command buffer")?;
         #[cfg(feature = "instrumentation")]
         cmd.setLabel(Some(objc2_foundation::ns_string!(
-            "IPP IOSurface conversion"
+            "IPP web image conversion"
         )));
         let compute = cmd
             .computeCommandEncoder()
             .ok_or("No import compute encoder")?;
-        compute.setComputePipelineState(&d.web);
-        // SAFETY: Both textures have the formats and extents required by the import kernel and live through completion.
+        compute.setComputePipelineState(&self.web);
+        // SAFETY: The flag is copied immediately. Both textures have the formats and extents required by the import kernel and live through completion.
         unsafe {
-            compute.setTexture_atIndex(Some(&source), 0);
+            compute.setBytes_length_atIndex(NonNull::from_ref(&u32::from(flip_y)).cast(), 4, 0);
+            compute.setTexture_atIndex(Some(source), 0);
             compute.setTexture_atIndex(Some(&dest), 1);
         }
-        let lane = d.web.threadExecutionWidth();
+        let lane = self.web.threadExecutionWidth();
         compute.dispatchThreads_threadsPerThreadgroup(
             region(w as usize, h as usize).size,
             MTLSize {
                 width: lane,
-                height: 8.min(d.web.maxTotalThreadsPerThreadgroup() / lane),
+                height: 8.min(self.web.maxTotalThreadsPerThreadgroup() / lane),
                 depth: 1,
             },
         );

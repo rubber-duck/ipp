@@ -278,6 +278,61 @@ fn a_patched_publication_names_the_entries_it_replaced() {
     assert!(painted.paints_revision > after.paints_revision);
 }
 
+#[test]
+fn separate_patch_roots_reseed_ancestors_and_preserve_earlier_publications() {
+    let mut scene = Scene::new(4);
+    let branch = scene.panel.node(scene.group, stack());
+    let nested = scene.panel.create(Some(branch), shape(6.0, 6.0));
+    let sibling = scene
+        .panel
+        .create(Some(scene.panel.root_entity), shape(6.0, 6.0));
+    scene.panel.frame();
+    let before = scene.panel.output();
+
+    // Disjoint roots at different depths share traversal storage. Apply the
+    // writes out of order, with a paint-only change in the same patch.
+    let work = scene.change(vec![
+        scene.style(sibling, offset_of!(CanvasStyle, x), 5.0),
+        scene.style(scene.group, offset_of!(CanvasStyle, x), 10.0),
+        scene.style(scene.leaf, offset_of!(CanvasStyle, x), 2.0),
+        scene.phase(0.25),
+    ]);
+    assert!(work.patched);
+    let first = scene.panel.output();
+
+    // Enter the nested leaf alone using the newly recorded group placement,
+    // followed by a shallower root that must not inherit that placement.
+    let work = scene.change(vec![
+        scene.style(nested, offset_of!(CanvasStyle, x), 3.0),
+        scene.style(sibling, offset_of!(CanvasStyle, x), 7.0),
+    ]);
+    assert!(work.patched);
+    assert_eq!((work.entities, work.replaced), (2, 2));
+    let second = scene.panel.output();
+
+    let positions = |output: &CanvasPublication| {
+        [scene.leaf, nested, sibling].map(|entity| {
+            output
+                .entries
+                .iter()
+                .map(|entry| primitive(entry).style())
+                .find(|style| style.identity.target.entity == entity)
+                .unwrap()
+                .position[0]
+        })
+    };
+    assert_eq!(positions(&before), [0.0, 0.0, 0.0]);
+    assert_eq!(positions(&first), [2.0, 10.0, 5.0]);
+    assert_eq!(positions(&second), [2.0, 13.0, 7.0]);
+    assert_eq!(
+        second.paint_changes.as_ref().unwrap().base,
+        first.paint_revision
+    );
+    assert_eq!(second.paint_changes.as_ref().unwrap().entries.len(), 2);
+    assert!(std::sync::Arc::ptr_eq(&first.paints, &second.paints));
+    assert!(std::sync::Arc::ptr_eq(&first.hits, &second.hits));
+}
+
 /// One change of the lockstep sequence, as the operations of one frame.
 type Step = fn(&Scene) -> Vec<Command>;
 
@@ -435,8 +490,20 @@ fn a_change_the_patch_cannot_apply_walks_the_whole_canvas() {
     // Hiding the open overlay by opacity removes its observation and its
     // blocker, which the patch cannot replace in place.
     let hidden = scene.style(overlay, offset_of!(CanvasStyle, opacity), 0.0);
-    let work = scene.change(vec![hidden]);
+    // The earlier root has already staged a change when the overlay fails.
+    let moved = scene.style(scene.leaf, offset_of!(CanvasStyle, x), 7.0);
+    let work = scene.change(vec![moved, hidden]);
     assert!(work.full, "{work:?}");
+    let rebuilt = scene.panel.output();
+    let moved = scene.style(scene.leaf, offset_of!(CanvasStyle, x), 8.0);
+    let work = scene.change(vec![moved]);
+    assert!(work.patched && work.replaced == 1, "{work:?}");
+    let patched = scene.panel.output();
+    let changes = patched.paint_changes.as_ref().unwrap();
+    assert_eq!(changes.base, rebuilt.paint_revision);
+    let at = changes.entries[0] as usize;
+    assert_eq!(primitive(&rebuilt.entries[at]).style().position[0], 7.0);
+    assert_eq!(primitive(&patched.entries[at]).style().position[0], 8.0);
 
     // Moving an entity to another layer walks the whole canvas too.
     let layered = Command::SetField {

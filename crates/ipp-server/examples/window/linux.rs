@@ -13,6 +13,8 @@ impl Window {
 
     pub(crate) fn resize_surface(&mut self, _width: u32, _height: u32) {}
 
+    pub(crate) fn text_owner(&mut self, _token: u32, _caret: [f64; 4]) {}
+
     pub(crate) fn layer(&self) -> *mut c_void {
         std::ptr::null_mut()
     }

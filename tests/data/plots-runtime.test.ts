@@ -104,6 +104,7 @@ for (const [family, offscreen, transformed] of [
           : ["--egl-dir", process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64"],
         readinessTimeoutMs: 30_000,
         operationTimeoutMs: 150_000,
+        closeTimeoutMs: 5_000,
         evidenceParent: resolve(
           workspace,
           "target/integration-artifacts/plots",

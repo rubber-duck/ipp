@@ -44,6 +44,42 @@ const loaded = import("./real.js");
         self.assertEqual(len(errors), 1)
         self.assertIn("storage/mod.rs", errors[0])
 
+    def test_module_layout_counts_deep_descendants_but_not_sibling_prefixes(self):
+        errors = self.check_tree(
+            {
+                "crates/core/src/storage.rs": "",
+                "crates/core/src/storage/pages/leaf/mod.rs": "",
+                "crates/core/src/storage/storage_tests.rs": "",
+                "crates/core/src/store.rs": "",
+                "crates/core/src/store_tests.rs": "",
+                "crates/core/src/shape/mod.rs": "",
+                "crates/core/src/shape/shape_tests.rs": "",
+                "crates/core/src/shape/nested/README.md": "",
+                "crates/core/src/shapes/nested/mod.rs": "",
+            }
+        )
+        self.assertEqual(
+            errors,
+            [
+                "crates/core/src/storage.rs: use crates/core/src/storage/mod.rs "
+                "for a module with children",
+                "crates/core/src/shape: keep a standalone module and its sole test file adjacent",
+            ],
+        )
+
+    def test_layout_tracks_additions_and_deletions_with_the_same_file_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = ["src/widget.rs", "src/widget/parts.rs"]
+            child = root / names[1]
+            child.parent.mkdir(parents=True)
+            (root / names[0]).touch()
+            self.assertEqual(structure_errors(root, names), [])
+            child.touch()
+            self.assertEqual(len(structure_errors(root, names)), 1)
+            child.unlink()
+            self.assertEqual(structure_errors(root, names), [])
+
     def test_standalone_test_and_production_submodules_are_allowed(self):
         self.assertEqual(
             self.check_tree(
@@ -143,6 +179,24 @@ const loaded = import("./real.js");
             ),
             [],
         )
+
+    def test_mixed_path_targets_report_only_real_violations_in_source_order(self):
+        errors = self.check_tree(
+            {
+                "src/lib.rs": (
+                    '#[path = "local.rs"] mod local;\n'
+                    '/* #[path = "../comment.rs"] */\n'
+                    '#[path = "sub/first.rs"] mod first;\n'
+                    'const TEXT: &str = r#"#[path = "../quoted.rs"]"#;\n'
+                    '#[path = "sub\\\\second.rs"] mod second;\n'
+                    '#[path = ""] mod empty;\n'
+                ),
+            }
+        )
+        self.assertEqual(len(errors), 3)
+        self.assertIn("'sub/first.rs'", errors[0])
+        self.assertIn(repr(r"sub\\second.rs"), errors[1])
+        self.assertIn("''", errors[2])
 
     def test_path_attribute_scan_has_no_length_limits(self):
         padding = "// filler\n" * 20000

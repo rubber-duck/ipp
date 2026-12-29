@@ -124,6 +124,17 @@ impl<P: HostServices> Host<P> {
 
     /// Run a Host frame, preserving independent progress when one session fails.
     pub fn tick_worlds(&mut self, dt: f64) -> Result<Vec<(u64, String)>, String> {
+        self.tick_worlds_with_input_output(dt, |_, _| {})
+    }
+
+    /// As `tick_worlds`, with a nonblocking transport handoff after routing and
+    /// before the draw. Only a separate physical owner's settled Host replies
+    /// are available here. Each response taken retains its delivery lease.
+    pub fn tick_worlds_with_input_output(
+        &mut self,
+        dt: f64,
+        offer: impl FnOnce(u64, &mut dyn Iterator<Item = ReliableResponse>),
+    ) -> Result<Vec<(u64, String)>, String> {
         if !dt.is_finite() || dt < 0.0 {
             return Err("invalid host frame delta".into());
         }
@@ -156,6 +167,19 @@ impl<P: HostServices> Host<P> {
         scratch.prepared.sort_unstable();
         let mut prepared = scratch.prepared.iter().copied().peekable();
         self.services.progress_assets(&mut self.runtime);
+
+        if self
+            .services
+            .gui_input()
+            .is_some_and(|input| input.has_presented_edges())
+            && let Some(view) = self
+                .presentation
+                .presented_canvas(&self.runtime, &self.services)
+            && let Some(input) = self.services.gui_input()
+        {
+            input.route_presented_edges(&mut self.runtime, view);
+        }
+
         self.runtime
             .frame_into(dt, &mut scratch.report)
             .map_err(|error| error.to_string())?;
@@ -176,6 +200,17 @@ impl<P: HostServices> Host<P> {
                 );
             }
         }
+        if failures.is_empty()
+            && presentation_failures.is_empty()
+            && let Some(connection) = self
+                .services
+                .gui_input()
+                .and_then(|input| input.owner_connection())
+            && let Some(state) = self.connections.states.get(&connection)
+        {
+            state.offer_input_output(offer);
+        }
+
         if let Some((world, error)) = self.presentation.draw(
             &mut self.runtime,
             &mut self.services,

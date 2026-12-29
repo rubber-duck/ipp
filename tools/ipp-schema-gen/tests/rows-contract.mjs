@@ -75,6 +75,20 @@ for (const target of ["native", "wasm"]) {
     rows: new Map([...table.rows].sort(([left], [right]) => left - right)),
   });
   assert.deepEqual([...table.rows.keys()], [4, 1]);
+  // Cross several buffer growth boundaries while alternating UTF-8 and scalars.
+  const many = {
+    nextSlot: 32,
+    rows: new Map(
+      Array.from({ length: 32 }, (_, i) => [
+        i,
+        { ...full, label: `é${i}`, count: i, weight: i + 0.5 },
+      ]),
+    ),
+  };
+  const grown = codec.encodeRowsTable(layout, many);
+  assert.ok(grown.length > 1024);
+  assert.deepEqual(codec.decodeRowsTable(layout, grown), many);
+  assert.deepEqual([...bytes], fixture.rowsExample);
   assert.deepEqual(
     [
       ...codec.encodeRowsTable(layout, {
@@ -182,6 +196,42 @@ for (const target of ["native", "wasm"]) {
     commands.map((command) => command.field),
     fields,
   );
+  // The generated command writer must match the complete target encoding,
+  // even when a getter starts another write mid-command. No transport is used.
+  const encoder = new codec.IppClient({});
+  const page = (operations) =>
+    codec.encodeRequest({
+      session: 1n,
+      requestId: 1n,
+      body: { kind: "submitBatch", batchId: 0, last: true, operations },
+    });
+  const header = page([]).length;
+  const encode = (operation) =>
+    encoder.encodeCommand(operation, codec.COMMAND_PAGE_LIMITS.bytes - header);
+  const payload = (operation) => page([operation]).subarray(header);
+  const retained = commands.map(encode);
+  let nested;
+  const outer = encode({
+    ...commands[0],
+    get field() {
+      nested = encode(commands[1]);
+      return commands[0].field;
+    },
+  });
+  const label = (value) => ({
+    ...commands[0],
+    field: { offset: 0, value: { kind: "string", value } },
+  });
+  const long = label("ä🙂".repeat(300));
+  assert.deepEqual(encode(long), payload(long));
+  assert.throws(() => encode(label("\ud800")), /invalid UTF-16/);
+  assert.throws(() =>
+    encode(label("x".repeat(codec.COMMAND_PAGE_LIMITS.bytes))),
+  );
+  assert.deepEqual(encode(commands[2]), payload(commands[2]));
+  assert.deepEqual(retained, commands.map(payload));
+  assert.deepEqual(outer, payload(commands[0]));
+  assert.deepEqual(nested, payload(commands[1]));
   full.rotation[0] = 9;
   assert.equal(fields[1].value.value.value[0], 0, "patch owns numeric data");
   assert.deepEqual([...bytes], fixture.rowsExample, "table owns encoded data");

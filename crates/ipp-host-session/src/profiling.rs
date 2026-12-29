@@ -514,6 +514,10 @@ fn gpu_artifact(out: &mut BoundedArtifact, gpu: &ipp_protocol::host::profiling::
             ProfileGpuScope::Atlas => "atlas",
             ProfileGpuScope::CacheRepaint => "cache-repaint",
             ProfileGpuScope::Composite => "composite",
+            ProfileGpuScope::Camera => "camera",
+            ProfileGpuScope::Canvas => "canvas",
+            ProfileGpuScope::Shadow => "shadow",
+            ProfileGpuScope::PathMask => "path-mask",
         };
         write!(out, ",\"scope\":\"{scope}\",\"availability\":").unwrap();
         gpu_availability(out, record.availability);

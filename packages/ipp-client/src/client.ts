@@ -9,6 +9,7 @@ import {
   BatchIdentities,
   type CommandBatchSink,
   type CommandBatchWriter,
+  type CommandEncoder,
   CommandPageCodec,
   type CommandPageLimits,
   type EncodedCommandPage,
@@ -446,6 +447,7 @@ export abstract class ClientBase implements Client {
   protected abstract readonly lifecyclePageMembers: number;
   /** The target contract's batch page bounds. */
   protected abstract readonly commandPageLimits: CommandPageLimits;
+  protected readonly encodeCommand?: CommandEncoder;
   protected abstract encodeRequest(request: Request): Uint8Array<ArrayBuffer>;
   protected abstract decodeResponse(
     bytes: Uint8Array,
@@ -993,6 +995,7 @@ export abstract class ClientBase implements Client {
     this.commandPageCodec ??= new CommandPageCodec(
       (request) => this.encodeRequest(request),
       this.commandPageLimits,
+      this.encodeCommand,
     );
     return this.commandPageCodec;
   }

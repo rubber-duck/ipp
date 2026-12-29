@@ -15,6 +15,8 @@ impl<D: RenderDevice> RenderService<D> {
             ),
             inclusions: Default::default(),
             fullscreen_camera: None,
+            retain_root_canvas: false,
+            root_damage: None,
             #[cfg(feature = "instrumentation")]
             gpu_capture: Default::default(),
             generated_paths: super::assets::generated_paths::GeneratedPathCache::new(
@@ -204,6 +206,7 @@ impl<D: RenderDevice> RenderService<D> {
     /// Request release of this context's GPU payloads, including with no attached World.
     /// The Host must finish its lifecycle barrier before the graphics device is replaced.
     pub fn unload_host(&mut self, host: &mut ipp_core::HostRuntime) -> Result<(), RenderError> {
+        self.root_damage = None;
         self.validate_catalog(host)?;
         host.web_content_mut().renderer_invalidated();
         self.web_images.unload()?;
@@ -324,6 +327,7 @@ impl<D: RenderDevice> RenderService<D> {
     /// The World's glyph demand leaves the shared atlas; pages other Worlds still use
     /// stay resident. Its Surface cache images are released.
     pub fn forget_world(&mut self, world: ipp_core::WorldId) {
+        self.root_damage = None;
         self.light_selections
             .retain(|selection, _| selection.world().id() != world);
         self.plot_label_layouts
@@ -408,6 +412,7 @@ impl<D: RenderDevice> RenderService<D> {
             self.surface_ops.clear();
         }
         if selection.is_none() || self.prepared_output != selection {
+            self.root_damage = None;
             self.debug.clear();
             self.generated_paths.clear();
             self.generated_meshes.clear();

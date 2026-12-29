@@ -13,6 +13,7 @@
  * and the ring arc on those planes decide the colour the view-depth order
  * must show.
  */
+import type { PaintImage } from "../support/paint-types.js";
 import {
   canvasOutput,
   type Client,
@@ -35,14 +36,6 @@ import { check } from "../../../harness/page/checks.js";
 
 type Rgb = readonly [number, number, number];
 type Rect = readonly [number, number, number, number];
-
-interface LayerImage {
-  label: string;
-  width: number;
-  height: number;
-  pixels: number[];
-  sequence: bigint;
-}
 
 /** Systems of the layered panel's Canvas World. */
 const PANEL_SYSTEMS = [
@@ -331,7 +324,7 @@ export async function guiLayers(
   host: HostClientBase<Client>,
   contract: GuiContract,
 ) {
-  const images: LayerImage[] = [];
+  const images: PaintImage[] = [];
   const part = contract.guiPaintPartIndex({ part: "background" });
   // Plain rectangles, as the oracle measures them: the rows state away the
   // default button look's corner cuts, which they would otherwise sit on.
@@ -372,7 +365,7 @@ export async function guiLayers(
       label,
       width: frame.view.binding.viewport.width,
       height: frame.view.binding.viewport.height,
-      pixels: [...new Uint8Array(frame.pixels)],
+      pixels: new Uint8Array(frame.pixels),
       sequence: frame.sequence,
     });
 

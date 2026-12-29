@@ -18,7 +18,7 @@ objc2-quartz-core.workspace = true
 
 [features]
 default = []
-instrumentation = ["ipp-core/instrumentation"]
+instrumentation = ["ipp-core/instrumentation", "objc2-metal/MTLCounters"]
 
 [lints]
 workspace = true

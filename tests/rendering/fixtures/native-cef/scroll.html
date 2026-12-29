@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><title>Scroll and hover</title>
+<style>
+body { margin: 0; background: white; }
+main { height: 128px; overflow: auto; }
+section { height: 128px; background: red; }
+section:hover { background: #00ff00; }
+input { position: relative; top: 72px; left: 16px; height: 24px; width: 160px; margin: 0; }
+footer { height: 128px; background: #ffff00; }
+</style>
+<main><section><input type="range" value="0"></section><footer></footer></main>
+<script>
+const slider = document.querySelector("input");
+slider.addEventListener("input", () => {
+  if (slider.valueAsNumber > 80) slider.parentElement.style.background = "cyan";
+});
+</script>

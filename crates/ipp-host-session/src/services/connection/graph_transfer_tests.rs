@@ -253,14 +253,23 @@ fn stale_graph_jobs_and_overlapping_begin_never_cancel_a_newer_published_graph()
 
 #[test]
 fn graph_binding_pages_account_every_world_and_ack_controls_disconnect_cleanup() {
+    // Each control request ticks the receiving Host. Save once elsewhere so
+    // preview and rename pages don't also advance the entire source graph.
+    let bytes = graph(&mut Host::new().unwrap(), MAX_GRAPH_BINDING_PAGE);
     for acknowledge in [false, true] {
         let mut host = Host::<TestHostServices>::new().unwrap();
         open(&mut host, 1);
-        let bytes = graph(&mut host, MAX_GRAPH_BINDING_PAGE);
+        // Keep a live World with the source root's name through both disconnects.
+        let existing = host
+            .runtime_mut()
+            .create_world(Default::default(), &[])
+            .unwrap();
+        let original = host.runtime().world_ref(existing).unwrap();
         let before = host.runtime().world_ids().len();
         let (job, total) = upload(&mut host, &bytes, "copy");
-        assert!(total as usize > MAX_GRAPH_BINDING_PAGE);
+        assert_eq!(total as usize, MAX_GRAPH_BINDING_PAGE + 1);
         let created = bindings(&mut host, job, total);
+        assert_eq!(created.len(), total as usize);
         if acknowledge {
             assert_eq!(
                 control(
@@ -275,6 +284,7 @@ fn graph_binding_pages_account_every_world_and_ack_controls_disconnect_cleanup()
         }
         host.close_connection(1);
         assert_eq!(host.connections.persistence.reserved, 0);
+        assert_eq!(host.runtime().world_ref(existing), Some(original));
         assert_eq!(
             host.runtime().world_ids().len(),
             before

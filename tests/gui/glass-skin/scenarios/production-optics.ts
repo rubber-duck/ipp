@@ -97,14 +97,11 @@ export async function exerciseProductionOptics(
     true,
   );
   const save = async (name: string, frame: RgbaImage) => {
-    let data = "";
-    for (let i = 0; i < frame.pixels.length; i += 0x8000)
-      data += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(data),
+      rgba: frame.pixels.toBase64(),
     });
   };
   try {

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import sys
 from typing import Literal
 
+from . import blender_addon
 from .model import ROOT, Task, select
 from .processes import blender, node
 from .environment import development_python
@@ -85,6 +86,7 @@ REGRESSION_GROUPS = {
             "test:plots:ordering-webgpu",
             "test:host-profiling:browser",
             "test:gpu-profiling:browser",
+            "test:gpu-profiling:webgpu",
             "test:canvas:lifecycle",
             "test:canvas:dom",
             "test:canvas:controller-webgl",
@@ -161,8 +163,8 @@ REGRESSION_GROUPS = {
         ("blender", "blender-headless", "blender-disk-headless", "particles-blender"),
     ),
     "cef": RegressionGroup(
-        "Native CEF accelerated HTML and Canvas integration through native renderers",
-        ("cef-surface", "native-cef", "metal-cef"),
+        "Accelerated CEF and WebKit HTML integration through native renderers",
+        ("cef-surface", "native-cef", "metal-cef", "metal-webkit", "metal-browser"),
         steps=("check:cef-format", "check:cef-clippy", "check:cef-cache"),
     ),
     "gles": RegressionGroup(
@@ -419,7 +421,36 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
             "tools/products/cef-demo-pages.mjs",
         ),
     )
-    build("client", (), ("packages/ipp-client/dist",), ("node", "npm"))
+    # Root files (including manifests, lockfiles and tsconfig) always participate.
+    # Runtime builds also read renderer bridges and shaders under crates/.
+    client_sources = ("packages/ipp-client/", "tools/")
+    runtime_sources = (*client_sources, "crates/", "assets/", ".cargo/")
+    # Gallery and Blender products read authoring sources, client code, bundled
+    # resources and notices. Test-only edits should not repeat scene exports.
+    application_sources = (
+        "tools/",
+        "packages/",
+        "integrations/",
+        "examples/",
+        "assets/",
+        "licences/",
+        "crates/",
+        ".cargo/",
+    )
+    build(
+        "client",
+        (),
+        ("packages/ipp-client/dist",),
+        ("node", "npm"),
+        source_roots=client_sources,
+    )
+    build(
+        "protocol-client-tools",
+        (),
+        ("target/protocol-client-tools",),
+        ("rust",),
+        source_roots=runtime_sources,
+    )
     add(
         Task(
             "build:presentation-wire-host",
@@ -451,9 +482,6 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
             ),
         )
     )
-    # Audited native compilation/generation inputs. Root files are always included.
-    # Other products conservatively depend on the complete source tree.
-    native_sources = ("crates/", "packages/ipp-client/", "tools/", "assets/", ".cargo/")
     build(
         "native",
         (),
@@ -462,7 +490,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
             "target/integration-artifacts/client",
             "target/integration-artifacts/native.contract",
         ),
-        source_roots=native_sources,
+        source_roots=runtime_sources,
     )
     # Target-specific GUI contract declarations resolve the root project's aliases.
     build(
@@ -478,7 +506,13 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("target/asset-rejection-tests",),
         ("node", "npm"),
     )
-    build("react", ("client",), ("packages/ipp-react/dist",), ("node", "npm"))
+    build(
+        "react",
+        ("client",),
+        ("packages/ipp-react/dist",),
+        ("node", "npm"),
+        source_roots=("tools/", "packages/"),
+    )
     build(
         "asset-rejection-worker-tests",
         ("native", "client"),
@@ -498,11 +532,20 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("node", "npm"),
     )
     build(
-        "world-hosts", (), ("target/world-host-build",), ("node", "npm", "rust", "wasm")
+        "world-hosts",
+        (),
+        ("target/world-host-build",),
+        ("node", "npm", "rust", "wasm"),
+        source_roots=runtime_sources,
     )
     build("dataset-fixtures", ("native",), ("target/datasets",), ("node", "npm"))
     build("plots-fixtures", ("native", "react"), ("target/plots",), ("node", "npm"))
-    build("scaling-host", (), ("target/scaling-host-build",))
+    build(
+        "scaling-host",
+        (),
+        ("target/scaling-host-build",),
+        source_roots=runtime_sources,
+    )
     build(
         "transport-fixtures", ("native",), ("target/multiplex-tests",), ("node", "npm")
     )
@@ -546,7 +589,13 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("target/worker-profiling",),
         ("node", "npm"),
     )
-    build("builtin-exporter", (), ("target/builtin-exporter",), ("rust",))
+    build(
+        "builtin-exporter",
+        (),
+        ("target/builtin-exporter",),
+        ("rust",),
+        source_roots=runtime_sources,
+    )
     build("render-fixtures", (), ("target/render-fixtures",), ("node", "npm"))
     build("html-canvas-fixtures", ("native",), ("target/html-canvas",), ("node", "npm"))
     for name in PROFILES["browser"]:
@@ -555,6 +604,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
             ("client",),
             (f"target/browser-build/{name}",),
             ("node", "npm", "rust", "wasm"),
+            source_roots=runtime_sources,
         )
     build(
         "lifecycle-probes",
@@ -578,6 +628,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("builtin-exporter",),
         ("target/gallery-assets",),
         ("node", "npm"),
+        source_roots=application_sources,
     )
     build(
         "gallery",
@@ -591,12 +642,14 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ),
         ("target/gallery-build",),
         ("node", "npm"),
+        source_roots=application_sources,
     )
     build(
         "gallery-site",
         ("gallery",),
         ("target/gallery-site",),
         ("node", "npm"),
+        source_roots=application_sources,
     )
     build(
         "gallery-fixtures",
@@ -635,6 +688,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("font-assets",),
         ("target/surface-assets",),
         ("python-tools",),
+        source_roots=("tools/", "assets/fonts/", "examples/surface-terminal/"),
     )
     build(
         "terminal",
@@ -655,7 +709,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("node", "npm"),
     )
     for name in ("gles-host", "gles-host-instrumentation"):
-        build(name, (), (f"target/{name}",), ("node", "npm", "rust"), native_sources)
+        build(name, (), (f"target/{name}",), ("node", "npm", "rust"), runtime_sources)
     for name in (
         "metal-host",
         "metal-host-instrumentation",
@@ -669,24 +723,32 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
                 operation("build", name),
                 requirements=("node", "npm", "rust"),
                 outputs=(f"target/{name}",),
-                source_roots=native_sources,
+                source_roots=runtime_sources,
                 platforms=("darwin",),
             )
         )
     # The shared development Host command; `host start` builds gles-host itself.
-    build("shared-host", (), ("target/shared-host",), ("node", "npm"))
+    build(
+        "shared-host",
+        (),
+        ("target/shared-host",),
+        ("node", "npm"),
+        source_roots=application_sources,
+    )
     build("mesh-pose-fixtures", (), ("target/mesh-pose-build",), ("node", "npm"))
     build(
         "skinning-fixtures",
         ("builtin-exporter",),
         ("target/skinning-build",),
         ("rust",),
+        source_roots=runtime_sources,
     )
     build(
         "blender-viewer",
         ("browser:render", "react"),
         ("target/blender-viewer",),
         ("node", "npm"),
+        source_roots=application_sources,
     )
     # Test-only: the same viewer on the instrumentation runtime, for scenarios
     # that simulate context loss.
@@ -695,6 +757,7 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
         ("browser:render-instrumentation", "react"),
         ("target/blender-viewer-instrumentation",),
         ("node", "npm"),
+        source_roots=application_sources,
     )
     build(
         "blender-fixtures",
@@ -716,8 +779,9 @@ def catalog(egl_directory: str | None = None) -> dict[str, Task]:
     build(
         "blender-addon",
         (),
-        ("target/blender/ipp_blender-0.1.0-linux-x64.zip",),
+        (blender_addon.archive_path().relative_to(ROOT).as_posix(),),
         ("blender-wheels",),
+        source_roots=("tools/", "integrations/blender/"),
     )
 
     def check(

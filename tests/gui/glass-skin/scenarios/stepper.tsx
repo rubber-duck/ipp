@@ -39,16 +39,11 @@ export async function exerciseStepper(
     world: "wizard-stepper-scenario",
   });
   const save = async (name: string, frame: RgbaImage) => {
-    let binary = "";
-    for (let offset = 0; offset < frame.pixels.length; offset += 0x8000)
-      binary += String.fromCharCode(
-        ...frame.pixels.subarray(offset, offset + 0x8000),
-      );
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(binary),
+      rgba: frame.pixels.toBase64(),
     });
   };
   const changed = (a: RgbaImage, b: RgbaImage) => {
@@ -83,7 +78,7 @@ export async function exerciseStepper(
         ] as const;
         for (const kind of ["pointerMove", "pointerDown", "pointerUp"] as const)
           await interaction.input.send({ kind, pointer: 945n, point });
-        await interaction.capture();
+        await interaction.frame();
       };
       check(
         (await read("wizard/step/review")).fields.selected === true,
@@ -100,7 +95,7 @@ export async function exerciseStepper(
       );
       await click("wizard/step/review");
       await interaction.input.send({ kind: "key", key: "right" });
-      await interaction.capture();
+      await interaction.frame();
       check(
         (await read("wizard/step/done")).focused,
         "Arrow navigation did not skip disabled Verify",
@@ -142,13 +137,13 @@ export async function exerciseStepper(
       );
       await click("vertical-wizard/step/details");
       await interaction.input.send({ kind: "key", key: "down" });
-      await interaction.capture();
+      await interaction.frame();
       check(
         (await read("vertical-wizard/step/review")).focused,
         "Vertical arrows did not move focus",
       );
       await interaction.input.send({ kind: "key", key: "space" });
-      await interaction.capture();
+      await interaction.frame();
       check(
         (await read("vertical-wizard/step/review")).fields.selected === true,
         "Space did not select the vertical step",

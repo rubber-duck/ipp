@@ -21,7 +21,7 @@ Crates enforce ownership/platform isolation. Related systems stay modules; share
 | `ipp-wasm`, `ipp-server` | Platform clocks, transport, I/O, contexts and presentation |
 | `ipp-schema-derive`, `ipp-schema-gen` | Compile-time access and verified-target generation |
 
-Hosts depend on session, protocol, optional renderer and core; session depends on protocol/core; protocol and renderer depend on core. Core never depends on hosts, codecs or renderers. Shared session policy excludes sockets, workers and graphics contexts. Rendering embeds without networking; Blender ships separately.
+Hosts depend on session, protocol, optional renderer and core; session depends on protocol/core; protocol and renderers depend on core. Renderers share publication preparation through the GPU-independent `ipp-render-scene` crate. Core never depends on hosts, codecs or renderers. Shared session policy excludes sockets, workers and graphics contexts. Rendering embeds without networking; Blender ships separately.
 
 ## Compile-time composition
 

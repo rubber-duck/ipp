@@ -1,4 +1,5 @@
 import { applyClientSkin } from "../support/client-skin.js";
+import { readControl } from "../support/control-inspection.js";
 import type { GuiContract } from "./gui-lifecycle.js";
 /** Physical GUI pointer, keyboard and native text input through a generated
  * client, independent of process launch and wire layout.
@@ -189,14 +190,21 @@ function submissionsSince(log: EffectLog, mark: LogMark) {
     .filter((effect) => effect.effect.kind === "submitted");
 }
 
+/** Value and focus checks need no lifecycle watch. Use control() for exact targets. */
+async function observe(client: GuiTestClient, entity: bigint) {
+  const state = await readControl(client, entity);
+  check(state, `Entity ${entity} holds no control`);
+  return state;
+}
+
 async function boolValue(client: GuiTestClient, entity: bigint) {
-  const state = await control(client, entity);
+  const state = await observe(client, entity);
   check(state.value.kind === "bool", `Control ${entity} is not a checkbox`);
   return state.value.value;
 }
 
 async function textValue(client: GuiTestClient, entity: bigint) {
-  const state = await control(client, entity);
+  const state = await observe(client, entity);
   check(state.value.kind === "text", `Control ${entity} is not a TextInput`);
   return state.value.value;
 }
@@ -222,9 +230,7 @@ function panelRoot(
 /**
  * The parts of the physical GUI input scenario, in order. Each creates,
  * presents and removes its own Worlds, so a driver may run them in separate
- * timed operations on one Host connection: every control read is an
- * inspection answered at a Host frame, and the parts together take most of
- * a 20 s operation on a software-rendered browser host.
+ * timed operations on one Host connection.
  */
 export const GUI_INPUT_PARTS = {
   pointerAndKeyboard: exerciseGuiPointerAndKeyboard,
@@ -381,7 +387,7 @@ async function exerciseGuiPointerAndKeyboard(
     // toggles the focused checkbox, and Escape releases focus again.
     await send({ kind: "key", key: "escape" });
     check(
-      !(await control(client, checkbox)).focused,
+      !(await observe(client, checkbox)).focused,
       "Escape did not release the pointer-press focus",
     );
     const enterWithoutFocus = await send({ kind: "key", key: "enter" });
@@ -392,7 +398,7 @@ async function exerciseGuiPointerAndKeyboard(
     );
     await send({ kind: "key", key: "tab" });
     check(
-      (await control(client, checkbox)).focused,
+      (await observe(client, checkbox)).focused,
       "Tab without focus did not enter the checkbox",
     );
     await send({ kind: "key", key: "space" });
@@ -402,7 +408,7 @@ async function exerciseGuiPointerAndKeyboard(
     );
     await send({ kind: "key", key: "escape" });
     check(
-      !(await control(client, checkbox)).focused,
+      !(await observe(client, checkbox)).focused,
       "Escape did not release keyboard focus",
     );
 
@@ -435,8 +441,12 @@ async function exerciseGuiPointerAndKeyboard(
     await client.waitForFrame();
     await p.frame();
     const focusedControl = async () => {
-      if ((await control(client, checkbox)).focused) return "checkbox";
-      if ((await control(client, field)).focused) return "field";
+      const [box, text] = await Promise.all([
+        observe(client, checkbox),
+        observe(client, field),
+      ]);
+      if (box.focused) return "checkbox";
+      if (text.focused) return "field";
       return "none";
     };
 
@@ -934,7 +944,7 @@ async function exerciseGuiScrolling(
     const wheel = (delta: [number, number], at: [number, number] = [2, 1]) =>
       p.send({ kind: "wheel", point: point(at), delta });
     const offset = async (entity: bigint) => {
-      const state = await control(client, entity);
+      const state = await observe(client, entity);
       check(
         state.value.kind === "scroll",
         `ScrollView ${entity} has no scroll value`,
@@ -1041,8 +1051,10 @@ async function exerciseGuiScrolling(
     // Scroll bars: the outer view's vertical bar spans x 3.85..4 with a
     // 1.71-unit thumb travelling 1.14 units between the track's pointed ends
     // over its capacity of 2.
-    const outerState = await control(client, outerView);
-    const innerState = await control(client, innerView);
+    const [outerState, innerState] = await Promise.all([
+      control(client, outerView),
+      control(client, innerView),
+    ]);
     check(
       (await offset(outerView)) === 0 &&
         outerState.scroll?.capacity[1] === 2 &&
@@ -1571,11 +1583,15 @@ async function exerciseGuiKeyboardEntry(host: GuiHost) {
     const camera = aliasId(sceneOutcome, 1);
     input = await presentCamera(host, scene.reference, camera);
     const focused = async () => {
-      for (const [index, panel] of panels.entries())
-        for (const [box, entity] of panel.boxes.entries())
-          if ((await control(clients[index]!, entity)).focused)
-            return `${panel.name}:${"AB"[box]}`;
-      return "none";
+      const states = await Promise.all(
+        panels.flatMap((panel, index) =>
+          panel.boxes.map(async (entity, box) => ({
+            name: `${panel.name}:${"AB"[box]}`,
+            focused: (await observe(clients[index]!, entity)).focused,
+          })),
+        ),
+      );
+      return states.find((state) => state.focused)?.name ?? "none";
     };
     const press = async (key: "tab" | "backTab" | "escape") => {
       await input!.send({ kind: "key", key });
@@ -1723,7 +1739,7 @@ async function exerciseGuiItems(host: GuiHost, fontBytes: ArrayBuffer) {
             effect.target.entity === entity && effect.effect.kind === "pressed",
         ).length;
     const offset = async () => {
-      const state = await control(client, view);
+      const state = await observe(client, view);
       check(state.value.kind === "scroll", "The view has no scroll value");
       return state.value.offset[1];
     };

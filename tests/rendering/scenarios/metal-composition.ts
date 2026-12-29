@@ -330,6 +330,56 @@ return inverse(m) * (m * vec4(rgb, color.a));`,
           overlayOutput,
         ];
         const initial = await host.presentation.capture(view, { afterOutputs });
+        // Grow the overlay over a live Camera, replay it, then shrink it back.
+        // Old vertices, paint slots and runs must not survive the replacement.
+        const tiles = Array.from({ length: 32 }, (_, i) => i + 1);
+        const addedTiles = successfulBatch(
+          await shell.batch(
+            tiles.flatMap((alias, i) => [
+              createEntity(alias, `tile-${alias}`),
+              ...paintBox(
+                shell,
+                { kind: "alias", alias },
+                4,
+                4,
+                [1, 0, 1, 1],
+                88 + (i % 8) * 4,
+                8 + Math.floor(i / 8) * 4,
+              ),
+            ]),
+          ),
+        );
+        const grown = await host.presentation.capture(view, { afterOutputs });
+        const replay = await host.presentation.capture(view, {
+          afterOutputs,
+          afterSequence: grown.sequence,
+        });
+        const tile = (10 * viewport.width + 90) * 4;
+        for (const capture of [grown, replay]) {
+          assert.equal(capture.failedDrawCalls, 0);
+          assert.deepEqual(
+            [...new Uint8Array(capture.pixels).slice(tile, tile + 3)],
+            [255, 0, 255],
+          );
+        }
+        successfulBatch(
+          await shell.batch(
+            tiles.map((alias) => ({
+              kind: "delete",
+              entity: { kind: "handle", id: aliasId(addedTiles, alias) },
+            })),
+          ),
+        );
+        const restored = await host.presentation.capture(view, {
+          afterOutputs,
+          afterSequence: replay.sequence,
+        });
+        assert.equal(restored.failedDrawCalls, 0);
+        assert.deepEqual(
+          new Uint8Array(restored.pixels),
+          new Uint8Array(initial.pixels),
+        );
+
         view = await host.presentation.resize(view, {
           ...viewport,
           width: 144,

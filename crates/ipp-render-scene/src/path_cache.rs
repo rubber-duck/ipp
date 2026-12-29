@@ -48,6 +48,55 @@ pub trait PathPages: Default {
     ) -> Option<(Self::Buffer, u32)>;
 }
 
+/// Append-only storage for the Metal and WebGPU coverage tables. A path
+/// retains its binding independently of the cursor and any later rollover.
+pub struct PathPage<T> {
+    current: Option<T>,
+    next_record: usize,
+}
+
+impl<T> Default for PathPage<T> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            next_record: 0,
+        }
+    }
+}
+
+impl<T> PathPage<T> {
+    /// Append to a disjoint range, committing the cursor only on success.
+    /// The device limit is in float4 records and is fixed for this cache.
+    /// A larger path uses a dedicated allocation without displacing the page.
+    pub fn append<B>(
+        &mut self,
+        count: usize,
+        limit: usize,
+        allocate: impl FnOnce(usize) -> Option<T>,
+        write: impl FnOnce(&T, usize) -> Option<B>,
+        dedicated: impl FnOnce() -> Option<B>,
+    ) -> Option<(B, u32)> {
+        const PAGE_RECORDS: usize = 64 * 1024;
+
+        if count == 0 || count > limit {
+            return None;
+        }
+        let capacity = PAGE_RECORDS.min(limit);
+        if count > capacity {
+            return Some((dedicated()?, 0));
+        }
+
+        if self.current.is_none() || self.next_record + count > capacity {
+            self.current = Some(allocate(capacity)?);
+            self.next_record = 0;
+        }
+        let start = self.next_record;
+        let binding = write(self.current.as_ref()?, start)?;
+        self.next_record += count;
+        Some((binding, start as u32))
+    }
+}
+
 /// An immutable coverage range and its drawing parameters.
 pub struct UploadedPath<B> {
     /// Device-owned coverage table.
@@ -155,6 +204,15 @@ impl<P: PathPages> PathCache<P> {
             self.plots.retain(|_, plot| {
                 plot.owner.strong_count() > 0 && self.frame - plot.item.last_frame <= 120
             });
+
+            // The cursors hold the last page even after eviction drops the
+            // last path binding. Submitted commands retain their own storage.
+            if self.assets.is_empty() {
+                self.asset_pages = P::default();
+            }
+            if self.plots.is_empty() {
+                self.plot_pages = P::default();
+            }
         }
     }
 

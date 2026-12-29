@@ -21,14 +21,40 @@ pub(super) struct CanvasBuffers {
     previous_records: Vec<[f32; 4]>,
     previous_vertices: Vec<u8>,
     masks: crate::path_masks::PathMasks,
+    gui: bool,
+}
+
+// A paint update can span several queue writes. Count a touched GUI batch
+// only once. The writes and the runs both follow increasing record offsets.
+fn written_batches(runs: &mut &[crate::canvas::Run], records: std::ops::Range<usize>) -> u32 {
+    let count = runs.partition_point(|run| run.records.start < records.end);
+    let (checked, pending) = runs.split_at(count);
+    *runs = pending;
+    checked
+        .iter()
+        .filter(|run| run.gui && run.records.end > records.start)
+        .count() as u32
 }
 
 impl CanvasBuffers {
+    /// Vertex and record storage of the retained stream, including shared
+    /// runs in the same pair of buffers. Excludes GPU-only path masks.
+    pub fn gui_resident_bytes(&self) -> u64 {
+        if !self.gui {
+            return 0;
+        }
+        self.vertices.as_ref().map_or(0, wgpu::Buffer::size)
+            + self
+                .records
+                .as_ref()
+                .map_or(0, |table| (table.capacity() * size_of::<[f32; 4]>()) as u64)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         gpu: &Graphics,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::device::FrameEncoder,
         target: &Target,
         draws: &Draws,
         load: CanvasLoad,
@@ -38,7 +64,18 @@ impl CanvasBuffers {
         summary: &mut FrameSummary,
         upload: bool,
         forward: Option<crate::camera_commands::CameraBundles>,
+        #[cfg(feature = "instrumentation")] scope: crate::GpuPass,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations =
+            ipp_core::profiling::AllocationScope::new(232, "webgpu.canvas-buffers");
+
+        #[cfg(feature = "instrumentation")]
+        let scope = if forward.is_some() && matches!(scope, crate::GpuPass::Canvas(_)) {
+            crate::GpuPass::Camera
+        } else {
+            scope
+        };
         let load = if forward.is_some() {
             CanvasLoad::Root
         } else {
@@ -55,6 +92,10 @@ impl CanvasBuffers {
                 "Canvas vertex buffer exceeds device limit",
             ));
         }
+        let gui_batches = draws.runs.iter().filter(|run| run.gui).count() as u32;
+        summary.work.statistics.gui_batches += gui_batches;
+        self.gui = gui_batches > 0;
+        let mut pending = draws.runs.as_slice();
         let mut changed = false;
         if upload && !bytes.is_empty() {
             if self
@@ -75,9 +116,10 @@ impl CanvasBuffers {
                 );
             }
             if bytes != self.previous_vertices {
+                summary.work.statistics.gui_allocations += gui_batches;
+                pending = &[];
                 changed = true;
-                gpu.queue
-                    .write_buffer(self.vertices.as_ref().unwrap(), 0, bytes);
+                gpu.write_buffer(self.vertices.as_ref().unwrap(), 0, bytes);
                 self.previous_vertices.clear();
                 self.previous_vertices.extend_from_slice(bytes);
             }
@@ -111,7 +153,9 @@ impl CanvasBuffers {
                 let start = i * BLOCK;
                 if unchanged(start, row) {
                     if let Some(begin) = first.take() {
-                        table.write(&gpu.queue, begin, &draws.records[begin..start]);
+                        table.write(gpu, begin, &draws.records[begin..start]);
+                        summary.work.statistics.gui_allocations +=
+                            written_batches(&mut pending, begin..start);
                     }
                 } else {
                     changed = true;
@@ -119,7 +163,9 @@ impl CanvasBuffers {
                 }
             }
             if let Some(begin) = first {
-                table.write(&gpu.queue, begin, &draws.records[begin..]);
+                table.write(gpu, begin, &draws.records[begin..]);
+                summary.work.statistics.gui_allocations +=
+                    written_batches(&mut pending, begin..count);
             }
             changed |= self.previous_records.len() != count;
             self.previous_records.clone_from(&draws.records);
@@ -140,50 +186,59 @@ impl CanvasBuffers {
             self.masks = Default::default();
         }
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Canvas composition"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: if load == CanvasLoad::Owner {
-                    target.owner.as_ref().unwrap()
-                } else {
-                    &target.view
-                },
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: match load {
-                        // Layer IDs start at zero. Reserve all ones for unpainted pixels.
-                        CanvasLoad::Owner => wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        CanvasLoad::Image => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        CanvasLoad::Root => wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.003095975,
-                            g: 0.004400849,
-                            b: 0.007194409,
-                            a: 1.0,
-                        }),
-                        CanvasLoad::Load => wgpu::LoadOp::Load,
+        let mut pass = encoder.begin_render_pass(
+            &wgpu::RenderPassDescriptor {
+                label: Some("Canvas composition"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: if load == CanvasLoad::Owner {
+                        target.owner.as_ref().unwrap()
+                    } else {
+                        &target.view
                     },
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth,
-                depth_ops: Some(wgpu::Operations {
-                    // Opaque Camera draws and depth-tested Surfaces share this pass.
-                    // A subsequent viewport overlay only needs the accumulated color.
-                    load: wgpu::LoadOp::Clear(1.),
-                    store: wgpu::StoreOp::Discard,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: match load {
+                            // Layer IDs start at zero. Reserve all ones for unpainted pixels.
+                            CanvasLoad::Owner => wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            CanvasLoad::Image if scissor.is_some() => wgpu::LoadOp::Load,
+                            CanvasLoad::Image => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            CanvasLoad::Root => wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.003095975,
+                                g: 0.004400849,
+                                b: 0.007194409,
+                                a: 1.0,
+                            }),
+                            CanvasLoad::Load => wgpu::LoadOp::Load,
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        // Opaque Camera draws and depth-tested Surfaces share this pass.
+                        // A subsequent viewport overlay only needs the accumulated color.
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
+                ..Default::default()
+            },
+            #[cfg(feature = "instrumentation")]
+            scope,
+        );
         if let Some([x, y, w, h]) = scissor
             && w > 0
             && h > 0
         {
             pass.set_scissor_rect(x, y, w, h);
-            pass.set_pipeline(&gpu.canvas.clear);
+            pass.set_pipeline(if load == CanvasLoad::Image {
+                &gpu.canvas.clear_image
+            } else {
+                &gpu.canvas.clear
+            });
             pass.draw(0..3, 0..1);
             summary.draws += 1;
             summary.triangles += 1;
@@ -231,4 +286,30 @@ impl CanvasBuffers {
         }
         Ok(())
     }
+}
+
+#[test]
+fn disjoint_queue_writes_count_each_gui_batch_once() {
+    let run = |records, gui| crate::canvas::Run {
+        start: 0,
+        end: 6,
+        pipeline: CanvasPipeline::Overlay,
+        masked: false,
+        gui,
+        records,
+        image: None,
+        path: None,
+        program: None,
+    };
+    let rows = [
+        run(0..10, true),
+        run(10..50, true),
+        run(50..55, false),
+        run(55..80, true),
+    ];
+    let mut pending = rows.as_slice();
+    assert_eq!(written_batches(&mut pending, 10..25), 1);
+    assert_eq!(written_batches(&mut pending, 45..55), 0);
+    assert_eq!(written_batches(&mut pending, 55..80), 1);
+    assert!(pending.is_empty());
 }

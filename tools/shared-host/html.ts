@@ -1,10 +1,10 @@
-/** Native CEF sources share the development bridge with desktop input. */
+/** Native HTML sources share the development bridge with desktop input. */
 import {
   bindNativeHtmlSources,
   type GuiClientInput,
   type HtmlSource,
 } from "@ipp/client";
-import { NativeWindowChannel } from "./window.js";
+import type { NativeWindowChannel } from "./window.js";
 
 export class NativeHtmlSources {
   private next = 0;
@@ -22,10 +22,13 @@ export class NativeHtmlSources {
 
   constructor(
     host: object,
-    private readonly channel: NativeWindowChannel,
+    private readonly channel: Pick<NativeWindowChannel, "nativeHtml">,
+    https = false,
   ) {
-    bindNativeHtmlSources(host, (page, fail, navigate) =>
-      this.register(page, fail, navigate),
+    bindNativeHtmlSources(
+      host,
+      (page, fail, navigate) => this.register(page, fail, navigate),
+      https,
     );
     this.timer = setInterval(() => {
       if (!this.polling) void this.poll();
@@ -38,7 +41,7 @@ export class NativeHtmlSources {
     navigate: (url: string) => void,
   ): Promise<HtmlSource> {
     if (this.stopped || this.records.size >= 32)
-      throw new Error("Native CEF source unavailable");
+      throw new Error("Native HTML source unavailable");
     const id = ++this.next;
     const record = {
       fail,
@@ -48,14 +51,14 @@ export class NativeHtmlSources {
     this.records.set(id, record);
     try {
       const source = (
-        await this.channel.cef(1, id, Buffer.from(page))
+        await this.channel.nativeHtml(1, id, Buffer.from(page))
       ).toString();
-      if (this.stopped) throw new Error("Native CEF source closed");
+      if (this.stopped) throw new Error("Native HTML source closed");
       return {
         source,
         bindInput: (_target) => {
           if (!this.records.has(id))
-            throw new Error("Native CEF source released");
+            throw new Error("Native HTML source released");
           record.releaseInput?.();
           let released = false;
           const release = () => {
@@ -66,6 +69,9 @@ export class NativeHtmlSources {
           };
           record.releaseInput = release;
           return {
+            blur: () => {
+              if (!released) this.send(id, 7);
+            },
             input: (input) => {
               if (!released) this.input(id, input);
             },
@@ -75,7 +81,7 @@ export class NativeHtmlSources {
         release: () => {
           if (!this.records.delete(id)) return;
           record.releaseInput?.();
-          void this.channel.cef(2, id).catch(fail);
+          void this.channel.nativeHtml(2, id).catch(fail);
         },
       };
     } catch (error) {
@@ -99,7 +105,7 @@ export class NativeHtmlSources {
     for (let i = 0; i < 4; i++) bytes.writeDoubleLE(values[i] ?? 0, 9 + i * 8);
     bytes.write(text, 41);
     void this.channel
-      .cef(3, id, bytes)
+      .nativeHtml(3, id, bytes)
       .catch((error) => this.records.get(id)?.fail(error));
   }
 
@@ -154,16 +160,17 @@ export class NativeHtmlSources {
     if (this.stopped) return;
     this.polling = true;
     try {
-      const bytes = await this.channel.cef(4);
+      const bytes = await this.channel.nativeHtml(4);
       let offset = 0;
       while (offset < bytes.length) {
-        if (offset + 12 > bytes.length) throw new Error("Truncated CEF event");
+        if (offset + 12 > bytes.length)
+          throw new Error("Truncated native HTML event");
         const id = bytes.readUInt32LE(offset),
           kind = bytes.readUInt32LE(offset + 4),
           length = bytes.readUInt32LE(offset + 8);
         offset += 12;
         if (length > bytes.length - offset)
-          throw new Error("Invalid CEF event length");
+          throw new Error("Invalid native HTML event length");
         const text = bytes.subarray(offset, offset + length).toString();
         offset += length;
         if (kind === 2) this.records.get(id)?.fail(new Error(text));

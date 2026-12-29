@@ -102,6 +102,7 @@ export const lightingScene: GallerySceneDefinition = {
       return owned!.control(selection, { action });
     };
     const base = await mountGalleryScene(context, {
+      shellOnlyAppearance: true,
       output,
       options: {
         objects: structuredClone(INITIAL_OBJECTS),

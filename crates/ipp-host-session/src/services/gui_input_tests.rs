@@ -11,7 +11,14 @@ fn ordinary() -> (crate::Host<Platform>, PresentationView, WorldRef) {
 fn canvas_with(
     control_component: ComponentValue,
 ) -> (crate::Host<Platform>, PresentationView, WorldRef) {
-    let (mut host, _, _, _) = connected_surface();
+    let (host, _, _, _) = connected_surface();
+    canvas_on(host, control_component)
+}
+
+fn canvas_on(
+    mut host: crate::Host<Platform>,
+    control_component: ComponentValue,
+) -> (crate::Host<Platform>, PresentationView, WorldRef) {
     let world = host
         .runtime
         .create_world(
@@ -114,11 +121,20 @@ fn physical(host: &mut crate::Host<Platform>, request: u64, input: GuiPhysicalRe
 }
 
 fn acquire(host: &mut crate::Host<Platform>, view: PresentationView) -> u64 {
+    acquire_with_policy(host, view, false)
+}
+
+fn acquire_with_policy(
+    host: &mut crate::Host<Platform>,
+    view: PresentationView,
+    presented_pointer_edges: bool,
+) -> u64 {
     physical(
         host,
         100,
         GuiPhysicalRequest::Open {
             view,
+            presented_pointer_edges,
             blockers: Vec::new(),
         },
     );
@@ -130,6 +146,165 @@ fn acquire(host: &mut crate::Host<Platform>, view: PresentationView) -> u64 {
             _ => None,
         })
         .unwrap()
+}
+
+fn press(host: &mut crate::Host<Platform>, context: u64) {
+    physical(
+        host,
+        101,
+        GuiPhysicalRequest::Event {
+            context,
+            input: GuiPhysicalInput::PointerDown {
+                button: ipp_core::services::gui_input::router::GuiPhysicalButton::Primary,
+                pointer: 1,
+                point: [0.1, 0.1],
+            },
+        },
+    );
+}
+
+fn expect_press_on_turn(host: &mut crate::Host<Platform>, expected: usize) {
+    for turn in 0..3 {
+        assert!(host.tick_worlds(0.0).unwrap().is_empty());
+        let replies = control_replies(host);
+        let mut matching = replies.iter().filter(|reply| reply.request_id == 101);
+        if turn == expected {
+            assert!(matches!(
+                matching.next().unwrap().body,
+                HostResponseBody::GuiInput(GuiPhysicalResponse::Routed {
+                    applied: 4,
+                    rejected: 0,
+                    cancelled: 0,
+                    ..
+                })
+            ));
+        }
+
+        assert!(matching.next().is_none());
+    }
+}
+
+#[test]
+fn opt_in_requires_the_latest_canvas_to_have_been_drawn_successfully() {
+    for (deferred, partial) in [(false, false), (true, false), (false, true)] {
+        let (mut host, view, _) = ordinary();
+        let context = acquire_with_policy(&mut host, view, true);
+        host.services.busy = deferred;
+        host.services.failed_draw_calls = u32::from(partial);
+        assert!(host.tick_worlds(0.0).unwrap().is_empty());
+        host.services.busy = false;
+        host.services.failed_draw_calls = 0;
+
+        press(&mut host, context);
+        expect_press_on_turn(&mut host, usize::from(deferred || partial));
+    }
+}
+
+#[test]
+fn a_mixed_pointer_queue_stays_at_the_ordinary_boundary() {
+    let (mut host, view, _) = ordinary();
+    let context = acquire_with_policy(&mut host, view, true);
+    press(&mut host, context);
+    physical(
+        &mut host,
+        102,
+        GuiPhysicalRequest::Event {
+            context,
+            input: GuiPhysicalInput::PointerMove {
+                pointer: 1,
+                point: [0.12, 0.12],
+            },
+        },
+    );
+
+    expect_press_on_turn(&mut host, 1);
+}
+
+#[test]
+fn replacing_a_drawn_view_or_its_surface_fences_early_input() {
+    let (mut host, view, _) = ordinary();
+    acquire_with_policy(&mut host, view, true);
+
+    assert_eq!(
+        host.presentation
+            .presented_canvas(&host.runtime, &host.services),
+        Some(view)
+    );
+    host.services.surface.context += 1;
+    assert!(
+        host.presentation
+            .presented_canvas(&host.runtime, &host.services)
+            .is_none()
+    );
+    host.services.surface.context -= 1;
+
+    let replacement = select(
+        &mut host.presentation,
+        &mut host.runtime,
+        &mut host.services,
+        view.binding,
+    );
+    assert_ne!(replacement.selection, view.selection);
+    assert!(
+        host.presentation
+            .presented_canvas(&host.runtime, &host.services)
+            .is_none()
+    );
+}
+
+#[test]
+fn dedicated_input_handoff_preserves_settlement_order_and_partial_drain() {
+    let mut host = crate::Host::<Platform>::new().unwrap();
+    host.open_connection(7).unwrap();
+    host.receive_connection(7, &ipp_protocol::contract::HELLO)
+        .unwrap();
+    host.take_connection_response(7).unwrap();
+    let (mut host, view, _) = canvas_on(host, ComponentValue::GuiButton(GuiButton::default()));
+    let context = acquire(&mut host, view);
+    press(&mut host, context);
+    let mut replies = Vec::new();
+
+    // The press has only been routed. Its actions still need another frame.
+    host.tick_worlds_with_input_output(0.0, |_, responses| {
+        replies.extend(responses.map(|bytes| decode_host_response(&bytes, 7).unwrap().request_id));
+    })
+    .unwrap();
+    assert!(!replies.contains(&101));
+
+    for request in [102, 103] {
+        physical(
+            &mut host,
+            request,
+            GuiPhysicalRequest::Event {
+                context,
+                input: GuiPhysicalInput::PointerMove {
+                    pointer: 1,
+                    point: [0.2, 0.2],
+                },
+            },
+        );
+    }
+
+    replies.clear();
+    host.tick_worlds_with_input_output(0.0, |id, responses| {
+        assert_eq!(id, 7);
+        replies.extend(
+            responses
+                .take(1)
+                .map(|bytes| decode_host_response(&bytes, 7).unwrap().request_id),
+        );
+    })
+    .unwrap();
+    assert_eq!(replies, [101]);
+
+    // The ordinary drain still owns everything the adapter left behind.
+    host.tick_worlds(0.0).unwrap();
+    let rest = control_replies(&mut host)
+        .into_iter()
+        .map(|r| r.request_id)
+        .filter(|id| *id >= 101)
+        .collect::<Vec<_>>();
+    assert_eq!(rest, [102, 103]);
 }
 
 #[test]
@@ -166,7 +341,12 @@ fn connection_routes_ordinary_canvas_pointer_and_settles_existing_outbox_once() 
             .iter()
             .all(|reply| !matches!(reply.request_id, 101 | 102))
     );
-    assert!(host.tick_worlds(0.0).unwrap().is_empty());
+    // A multiplexed connection keeps all replies at the ordinary boundary.
+    assert!(
+        host.tick_worlds_with_input_output(0.0, |_, _| panic!("multiplexed handoff"))
+            .unwrap()
+            .is_empty()
+    );
     let replies = control_replies(&mut host);
     let outcomes: Vec<_> = replies
         .into_iter()
@@ -229,6 +409,7 @@ fn replacement_releases_queued_payloads_before_binding_the_new_context() {
         102,
         GuiPhysicalRequest::Open {
             view,
+            presented_pointer_edges: false,
             blockers: Vec::new(),
         },
     );

@@ -13,6 +13,7 @@ pub struct CanvasSystem {
     pub(super) plot:
         Option<crate::systems::SystemDependencyBinding<crate::systems::plot::PlotSystem>>,
     pub(super) state: CanvasSystemState,
+    pub(super) entry_storage: super::entry_storage::CanvasEntryStorage,
     pub(super) layout:
         Option<crate::systems::SystemDependencyBinding<crate::systems::gui::GuiLayoutSystem>>,
     pub(super) gui: Option<crate::systems::SystemDependencyBinding<crate::systems::gui::GuiSystem>>,
@@ -301,6 +302,7 @@ impl System for CanvasSystem {
             self.changed(entity, component, retained, false);
             if input_component(component) && !retained {
                 self.state.leaves.remove(&(entity, component));
+                self.entry_storage.clear();
             }
         }
         if context.changed_entity_links().next().is_some() {
@@ -329,6 +331,7 @@ impl System for CanvasSystem {
         event: &AssetLifecycleEvent,
     ) {
         if event.kind != AssetLifecycleKind::GraphicsInvalidated {
+            self.entry_storage.clear();
             self.invalidate_resource(context, event);
             self.state.gui.invalidate_resource(event.key);
             if self.state.publication.as_ref().is_some_and(|publication| {

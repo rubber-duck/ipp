@@ -900,25 +900,34 @@ fn batch_removal_scales_with_the_table_rather_than_per_slot() {
         rows
     };
 
-    let mut single = table();
-    let started = std::time::Instant::now();
-    for slot in &half {
-        single.remove(*slot);
+    // A single deschedule can dominate the much shorter batch measurement.
+    // Compare fixed-size medians and verify every pair of fresh tables.
+    let mut per_slot = [std::time::Duration::ZERO; 3];
+    let mut batched = [std::time::Duration::ZERO; 3];
+    for (single_time, batch_time) in per_slot.iter_mut().zip(&mut batched) {
+        let mut single = table();
+        let started = std::time::Instant::now();
+        for slot in &half {
+            single.remove(*slot);
+        }
+        *single_time = started.elapsed();
+
+        let mut batch = table();
+        let started = std::time::Instant::now();
+        let removed = batch.remove_slots(&half);
+        *batch_time = started.elapsed();
+
+        assert_eq!(removed.len(), half.len());
+        assert_eq!(batch, single);
+        assert_eq!(batch.dead, single.dead);
     }
-    let per_slot = started.elapsed();
 
-    let mut batch = table();
-    let started = std::time::Instant::now();
-    let removed = batch.remove_slots(&half);
-    let batched = started.elapsed();
-
-    assert_eq!(removed.len(), half.len());
-    assert_eq!(batch, single);
-    assert_eq!(batch.dead, single.dead);
     // Per-slot removal shifts the table once per slot; one pass is far cheaper.
+    per_slot.sort_unstable();
+    batched.sort_unstable();
     assert!(
-        batched * 20 < per_slot,
-        "batch {batched:?} is not far below per-slot {per_slot:?}"
+        batched[1] * 20 < per_slot[1],
+        "batch samples {batched:?} are not far below per-slot {per_slot:?}"
     );
 }
 

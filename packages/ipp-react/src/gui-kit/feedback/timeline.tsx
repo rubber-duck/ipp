@@ -99,7 +99,13 @@ function TimelineEntry({
             )}
           </Children>
         </Entity>
-        <Column id={body} measureBounds flex={1} padding="compact">
+        <Column
+          id={body}
+          measureBounds
+          flex={1}
+          gap="compact"
+          padding="compact"
+        >
           <Row>
             <TextLine text={item.timestamp} tone="neutral" />
             <TextLine text={item.title} flex={1} />

@@ -1,3 +1,4 @@
+import type { PaintImage } from "./support/paint-types.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
@@ -7,15 +8,8 @@ import { runBrowserEnvironment } from "../../harness/browser.js";
 import { presentingBuild, withPresentingHost } from "../../harness/hosts.js";
 import { encodePng } from "../../harness/images.js";
 
-interface TransitionImage {
-  label: string;
-  width: number;
-  height: number;
-  pixels: number[];
-  sequence: bigint;
-}
-interface TransitionFrames {
-  ippTransitionImages?: (TransitionImage | null)[];
+interface PaintFrames {
+  ippPaintImages?: (PaintImage | null)[];
 }
 
 const { values } = parseArgs({
@@ -104,9 +98,10 @@ for (const variant of native || instrumentation
                   sliderWheel,
                 }) => {
                   const contract = await import(urls.generated);
-                  const scenario = await import(
-                    `${urls.origin}/target/react-gui-authoring/paint-${variant}.js`
-                  );
+                  const scenario: typeof import("./pages/gui-paint.js") =
+                    await import(
+                      `${urls.origin}/target/react-gui-authoring/paint-${variant}.js`
+                    );
                   const transport = native
                     ? scenario.nativePresentationTransport(
                         native.url,
@@ -118,6 +113,27 @@ for (const variant of native || instrumentation
                         contract.MAX_MESSAGE_BYTES,
                         { canvas: new OffscreenCanvas(96, 64) },
                       );
+                  // Keep pixel arrays in the page until Node saves each capture.
+                  // Only the metadata belongs in the bounded scenario event log.
+                  const frames: PaintImage[] = [];
+                  (globalThis as PaintFrames).ippPaintImages = frames;
+                  function retain(image: PaintImage) {
+                    const { pixels: _, ...metadata } = image;
+                    frames.push(image);
+                    return metadata;
+                  }
+                  function evidence<
+                    T extends {
+                      images: PaintImage[];
+                      comparisons?: PaintImage[];
+                    },
+                  >({ images, comparisons, ...result }: T) {
+                    return {
+                      ...result,
+                      images: images.map(retain),
+                      comparisons: comparisons?.map(retain),
+                    };
+                  }
                   const host =
                     await contract.IppHostClient.connectTransport(transport);
                   try {
@@ -149,50 +165,47 @@ for (const variant of native || instrumentation
                             },
                           ],
                         }));
-                      // Keep large pixel arrays outside CDP's by-value result graph.
-                      // The owned browser transfers one frame at a time below.
-                      (globalThis as TransitionFrames).ippTransitionImages =
-                        transitions.images;
-                      return {
-                        transitions: {
-                          ...transitions,
-                          images: transitions.images.map(
-                            ({ pixels, ...image }: TransitionImage) => image,
-                          ),
-                        },
-                      };
+                      return { transitions: evidence(transitions) };
                     }
                     if (projected === "analytic")
                       return {
-                        analytic: await scenario.guiAnalyticSurfaces(
-                          host,
-                          contract,
-                          assets,
+                        analytic: evidence(
+                          await scenario.guiAnalyticSurfaces(
+                            host,
+                            contract,
+                            assets,
+                          ),
                         ),
                       };
                     if (projected)
                       return {
-                        advanced: await scenario.guiProjectedAdvanced(
-                          host,
-                          contract,
-                          assets,
-                          projected === "recovery",
+                        advanced: evidence(
+                          await scenario.guiProjectedAdvanced(
+                            host,
+                            contract,
+                            assets,
+                            projected === "recovery",
+                          ),
                         ),
                       };
                     if (sliderWheel)
                       return {
-                        sliderWheel: await scenario.guiSliderWheel(
-                          host,
-                          contract,
-                          assets.font,
+                        sliderWheel: evidence(
+                          await scenario.guiSliderWheel(
+                            host,
+                            contract,
+                            assets.font,
+                          ),
                         ),
                       };
                     if (sliders)
                       return {
-                        sliders: await scenario.guiSliderDrags(
-                          host,
-                          contract,
-                          assets.font,
+                        sliders: evidence(
+                          await scenario.guiSliderDrags(
+                            host,
+                            contract,
+                            assets.font,
+                          ),
                         ),
                       };
                     if (components) {
@@ -225,11 +238,11 @@ for (const variant of native || instrumentation
                               assets,
                             );
                       return {
-                        components: true,
-                        widgets,
-                        retention,
-                        fields,
-                        projected: projectedResult,
+                        components: true as const,
+                        widgets: evidence(widgets),
+                        retention: retention && evidence(retention),
+                        fields: fields && evidence(fields),
+                        projected: projectedResult && evidence(projectedResult),
                       };
                     }
                     const paint = await scenario.guiPaint(
@@ -253,10 +266,10 @@ for (const variant of native || instrumentation
                             assets,
                           );
                     return {
-                      ...paint,
-                      layers,
-                      overlays,
-                      projected: projectedResult,
+                      ...evidence(paint),
+                      layers: layers && evidence(layers),
+                      overlays: overlays && evidence(overlays),
+                      projected: projectedResult && evidence(projectedResult),
                     };
                   } finally {
                     await host.close();
@@ -273,67 +286,38 @@ for (const variant of native || instrumentation
                 },
               ),
           );
-          if (value?.transitions) {
-            const captures = resolve(
-              environment.evidence.directory,
-              "captures",
+          const captures = resolve(environment.evidence.directory, "captures");
+          await mkdir(captures, { recursive: true });
+          const count = await environment.page.evaluate(
+            () => (globalThis as PaintFrames).ippPaintImages!.length,
+          );
+          for (let index = 0; index < count; index++) {
+            const frame = await environment.page.evaluate((index) => {
+              const images = (globalThis as PaintFrames).ippPaintImages!;
+              const image = images[index]!;
+              images[index] = null;
+              const { pixels, ...metadata } = image;
+              return { ...metadata, pixelsBase64: pixels.toBase64() };
+            }, index);
+            const pixels = Buffer.from(frame.pixelsBase64, "base64");
+            assert.equal(
+              pixels.length,
+              frame.width * frame.height * 4,
+              frame.label,
             );
-            await mkdir(captures, { recursive: true });
-            for (
-              let index = 0;
-              index < value.transitions.images.length;
-              index++
-            ) {
-              const frame = await environment.page.evaluate((index) => {
-                const images = (globalThis as TransitionFrames)
-                  .ippTransitionImages!;
-                const image = images[index]!;
-                images[index] = null;
-                // A byte string avoids serializing half a million JS numbers.
-                let encoded = "";
-                for (let start = 0; start < image.pixels.length; start += 8192)
-                  encoded += String.fromCharCode(
-                    ...image.pixels.slice(start, start + 8192),
-                  );
-                const { pixels, ...metadata } = image;
-                return { ...metadata, pixelsBase64: btoa(encoded) };
-              }, index);
-              await writeFile(
-                resolve(captures, `${frame.label}.png`),
-                encodePng({
-                  ...frame,
-                  pixels: Buffer.from(frame.pixelsBase64, "base64"),
-                }),
-              );
-            }
-            await environment.page.evaluate(() => {
-              delete (globalThis as TransitionFrames).ippTransitionImages;
-            });
+            await writeFile(
+              resolve(captures, `${frame.label}.png`),
+              encodePng({ ...frame, pixels }),
+            );
           }
+          await environment.page.evaluate(() => {
+            delete (globalThis as PaintFrames).ippPaintImages;
+          });
           return value;
         },
       );
       assert.ok(result.value, "Browser did not serialize the scenario result");
       const captures = resolve(result.evidenceDirectory, "captures");
-      await mkdir(captures, { recursive: true });
-      for (const image of [
-        ...(result.value.images ?? []),
-        ...(result.value.analytic?.images ?? []),
-        ...(result.value.advanced?.images ?? []),
-        ...(result.value.advanced?.comparisons ?? []),
-        ...(result.value.layers?.images ?? []),
-        ...(result.value.overlays?.images ?? []),
-        ...(result.value.projected?.images ?? []),
-        ...(result.value.widgets?.images ?? []),
-        ...(result.value.sliders?.images ?? []),
-        ...(result.value.sliderWheel?.images ?? []),
-        ...(result.value.retention?.images ?? []),
-        ...(result.value.fields?.images ?? []),
-      ])
-        await writeFile(
-          resolve(captures, `${image.label}.png`),
-          encodePng({ ...image, pixels: Uint8Array.from(image.pixels) }),
-        );
       if (result.value.transitions) {
         await writeFile(
           resolve(captures, "transition-observations.json"),
@@ -366,6 +350,11 @@ for (const variant of native || instrumentation
         assert.equal(
           result.value.advanced.images.length,
           instrumentation ? 6 : 16,
+        );
+        // Each pose also saves an expected frame and its pixel differences.
+        assert.equal(
+          result.value.advanced.comparisons?.length,
+          instrumentation ? 2 : 8,
         );
         return;
       }

@@ -69,6 +69,7 @@ type StepSample = {
   controlValueChanged?: boolean;
   toggleApplied?: boolean;
   sampledAnimationTime?: number;
+  panEndX?: number;
   frame: {
     sequence: string;
     publication: { host: string; revision: string };
@@ -365,9 +366,20 @@ async function exercise(
         assert.ok(before.statistics?.gui, "GUI diagnostics are unavailable");
         const samples: StepSample[] = [];
         let lastSequence = BigInt(before.sequence);
+        const { panFrames, panStart, panStep } = GUI_STRESS_WORKLOAD.camera;
+        const steps = GUI_STRESS_WORKLOAD.actions.flatMap((action) =>
+          Array.from(
+            { length: action === "camera-panels" ? panFrames : 1 },
+            (_, panFrame) => ({ action, panFrame }),
+          ),
+        );
         for (let cycle = 0; cycle < samplesPerSweep; cycle += 1) {
-          for (const action of GUI_STRESS_WORKLOAD.actions) {
-            const sample = await call<StepSample>("step", [action, cycle]);
+          for (const { action, panFrame } of steps) {
+            const sample = await call<StepSample>("step", [
+              action,
+              cycle,
+              panFrame,
+            ]);
             assert.ok(BigInt(sample.frame.sequence) > lastSequence);
             lastSequence = BigInt(sample.frame.sequence);
             const identity = (world: { id: string; incarnation: string }) =>
@@ -439,6 +451,23 @@ async function exercise(
                 sample.traffic.batches + sample.traffic.guiEdits > 0,
                 `${action} made no authored change`,
               );
+            if (action === "camera-panels") {
+              assert.equal(
+                sample.traffic.batches,
+                sweep.panels + 1,
+                "Expected one camera batch and one update per panel",
+              );
+              assert.ok(sample.traffic.guiEdits >= sweep.panels);
+              if (panFrame + 1 === panFrames) {
+                const expected =
+                  (cycle % 2 === 0 ? 1 : -1) * (panStart + panStep * panFrames);
+                assert.equal(
+                  sample.panEndX,
+                  Math.fround(expected),
+                  "Camera pan was not applied",
+                );
+              }
+            }
             if (action === "local-text") {
               // One batch to the first panel's World, one SetField per
               // changed field: the title text and the red, green and blue

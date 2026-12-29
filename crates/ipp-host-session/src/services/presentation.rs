@@ -71,7 +71,9 @@ struct PendingFrame {
 
 #[derive(Default)]
 pub(crate) struct PresentationCoordinator {
+    drawn: Option<(PresentationView, ipp_core::WorldPublicationId)>,
     selected: Option<PresentationView>,
+    deferred: bool,
     selection: u64,
     sequence: u64,
     pending: BTreeMap<(u64, u64), PendingFrame>,
@@ -107,6 +109,23 @@ fn current_binding(host: &HostRuntime, binding: RootBinding) -> bool {
 }
 
 impl PresentationCoordinator {
+    pub(crate) fn presented_canvas<P: HostServices>(
+        &self,
+        host: &HostRuntime,
+        services: &P,
+    ) -> Option<PresentationView> {
+        let (view, drawn) = self.drawn?;
+        self.validate(host, services, view).ok()?;
+        let (output, viewport, publication) =
+            host.root_output(WorldId(view.binding.output.world.id))?;
+
+        (publication == drawn
+            && viewport == view.binding.viewport
+            && output.kind() == ipp_core::OutputKind::Canvas
+            && Some(output) == view.binding.output.resolve(host).ok())
+        .then_some(view)
+    }
+
     fn validate<P: HostServices>(
         &self,
         host: &HostRuntime,
@@ -278,6 +297,7 @@ impl PresentationCoordinator {
             PresentationRequest::Clear(view) => {
                 if self.selected == Some(view) {
                     self.selected = None;
+                    self.deferred = false;
                     services.presentation_selection(host, None);
                 }
                 Reply::Complete
@@ -371,6 +391,7 @@ impl PresentationCoordinator {
             binding,
         };
         self.selected = Some(view);
+        self.deferred = false;
         services.presentation_selection(host, self.selected);
         view
     }
@@ -415,6 +436,8 @@ impl PresentationCoordinator {
         time: f64,
         now: Duration,
     ) -> Option<(WorldId, HostPresentationFailure)> {
+        self.drawn = None;
+        self.deferred = false;
         self.expire(now);
         let rejected: Vec<_> = self
             .pending
@@ -475,6 +498,18 @@ impl PresentationCoordinator {
                 PresentationResponse::Error(PresentationError::ObsoletePublication),
             ));
         }
+        match services.presentation_ready() {
+            Ok(true) => {}
+            Ok(false) => {
+                self.deferred = true;
+                return None;
+            }
+            Err(error) => {
+                self.fail_pending(PresentationError::DrawFailed);
+                return Some((world, error));
+            }
+        }
+
         let Some(sequence) = self.sequence.checked_add(1) else {
             self.fail_pending(PresentationError::Capacity);
             return None;
@@ -534,6 +569,10 @@ impl PresentationCoordinator {
             self.fail_pending(PresentationError::StaleView);
             return None;
         }
+        if summary.failed_draw_calls == 0 {
+            self.drawn = Some((view, publication));
+        }
+
         self.sequence = sequence;
         let frame = PresentedFrame {
             view,
@@ -544,6 +583,10 @@ impl PresentationCoordinator {
             failed_draw_calls: summary.failed_draw_calls,
             sources: Vec::new(),
         };
+        if frame.failed_draw_calls == 0 {
+            services.observe_presentation(&frame);
+        }
+
         let ready: Vec<_> = self
             .pending
             .iter()
@@ -566,25 +609,35 @@ impl PresentationCoordinator {
             .collect();
         // The same completed draw may serve a display and a protected
         // reader. Never mutate the display buffer or fall back to it.
-        let mut display = Arc::new(pixels);
-        let mut protected = None;
-        if ready.iter().any(|key| self.pending[key].protected) {
-            let mixed = ready.iter().any(|key| {
+        let display = ready
+            .iter()
+            .any(|key| {
                 let pending = &self.pending[key];
                 pending.capture_bytes != 0 && !pending.protected
-            });
-            let mut copy = Vec::new();
-            if !mixed {
-                std::mem::swap(&mut copy, Arc::get_mut(&mut display).expect("unique frame"));
-            } else if copy.try_reserve_exact(capture_bytes).is_ok() {
-                copy.extend_from_slice(&display);
+            })
+            .then(|| Arc::new(std::mem::take(&mut pixels)));
+
+        let mut protected = None;
+        if ready.iter().any(|key| self.pending[key].protected) {
+            // A protected-only capture can reuse the original storage. A mixed
+            // capture needs its own copy before the sensitive areas are masked.
+            if let Some(display) = &display
+                && pixels.try_reserve_exact(capture_bytes).is_ok()
+            {
+                pixels.extend_from_slice(display);
             }
 
-            if copy.len() == capture_bytes
-                && super::protected_capture::protect(host, output, publication, viewport, &mut copy)
-                    .is_some()
+            if pixels.len() == capture_bytes
+                && super::protected_capture::protect(
+                    host,
+                    output,
+                    publication,
+                    viewport,
+                    &mut pixels,
+                )
+                .is_some()
             {
-                protected = Some(Arc::new(copy));
+                protected = Some(Arc::new(pixels));
             }
         }
 
@@ -628,7 +681,7 @@ impl PresentationCoordinator {
                     };
                     pixels
                 } else {
-                    &display
+                    display.as_ref().expect("ready display capture")
                 };
                 self.completed_captures
                     .insert((connection, request), pixels.clone());
@@ -657,6 +710,37 @@ impl PresentationCoordinator {
 }
 
 impl<P: HostServices> Host<P> {
+    /// Time an uncapped event loop may park after a capacity-limited draw.
+    /// Use the same monotonic clock as `maintain_connections`. The caller
+    /// supplies the retry budget and must wake on new ingress and ready tasks.
+    pub fn presentation_retry_wait(&self, now: Duration, budget: Duration) -> Duration {
+        if !self.presentation.deferred
+            || budget.is_zero()
+            || self.scheduler.has_ready_tasks()
+            || self
+                .connections
+                .states
+                .values()
+                .any(|connection| !connection.pending.is_empty())
+            || self
+                .sessions
+                .values()
+                .any(|session| !session.pending.is_empty())
+        {
+            return Duration::ZERO;
+        }
+
+        // Admitted presentation waiters can only progress on another draw or
+        // on expiry. Queued requests above still get an immediate Host turn.
+        let now = now.max(self.connections.now);
+        self.presentation
+            .pending
+            .values()
+            .fold(budget, |wait, pending| {
+                wait.min(pending.expires.saturating_sub(now))
+            })
+    }
+
     pub(crate) fn expire_queued_presentations(&mut self) {
         use ipp_protocol::host::presentation::{
             PresentationError, PresentationRequest, PresentationResponse,

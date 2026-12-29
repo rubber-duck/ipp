@@ -1,10 +1,9 @@
 //! GLES surface integration and diagnostics controls. Authoring sessions never select it.
 
-mod channel;
+use ipp_server::presentation::{channel, statistics};
 #[cfg(feature = "instrumentation")]
 mod profiling;
 mod services;
-mod statistics;
 
 pub(crate) use services::GlesHostServices;
 
@@ -42,7 +41,7 @@ pub(crate) fn prepare(
     cef: Option<crate::cef::CefSetup>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (control, control_receiver) = mpsc::channel();
+    let (control, control_receiver) = mpsc::sync_channel(channel::CONTROL_CAPACITY);
     let (output, output_receiver) = mpsc::channel();
     channel::spawn(listener, control, output_receiver)?;
     *SETUP

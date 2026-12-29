@@ -71,6 +71,59 @@ fn connection_waiter_replaces_a_cancelled_wait_and_releases_its_task() {
 }
 
 #[test]
+fn host_wake_cancels_the_read_registration_and_the_next_byte_wakes_the_connection() {
+    struct Signal(mpsc::SyncSender<()>);
+
+    impl std::task::Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.try_send(());
+        }
+    }
+
+    let (mut client, server) = socket_pair();
+    let mut server = BudgetedStream::new(server).unwrap();
+    let (notify, mut notified) = ConnectionWakeup::new();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let signal = Arc::new(Signal(tx));
+    let waker = Waker::from(signal.clone());
+    let mut cx = Context::from_waker(&waker);
+
+    {
+        let mut wait = std::pin::pin!(notified.wait(&server.stream, true, None, None));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        notify.notify();
+        rx.try_recv().unwrap();
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    }
+
+    // Only the two local references and the reusable Host waiter remain.
+    // poll_readable would retain a fourth reference in the reactor.
+    assert_eq!(Arc::strong_count(&signal), 3);
+
+    {
+        let mut wait = std::pin::pin!(notified.wait(&server.stream, true, None, None));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        client.write_all(b"x").unwrap();
+
+        // No further Host notification. Repoll only after an actual socket
+        // wake, allowing the reactor to discard obsolete readiness events.
+        let deadline = Instant::now() + TEST_TIMEOUT;
+        loop {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Poll::Ready(result) = wait.as_mut().poll(&mut cx) {
+                result.unwrap();
+                break;
+            }
+        }
+    }
+
+    let mut byte = [0];
+    server.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"x");
+}
+
+#[test]
 fn connection_closure_preserves_a_pending_notification() {
     let (notify, mut notified) = ConnectionWakeup::new();
     notify.notify();
@@ -128,7 +181,7 @@ fn slow_frames_run_at_the_available_rate_without_extra_sleep() {
 }
 
 #[test]
-fn uncapped_frames_never_wait_even_when_work_finishes_below_default_interval() {
+fn uncapped_frames_have_no_pacing_deadline() {
     assert!(!ServeOptions::default().uncapped);
     let mut deadline = Instant::now();
     for work in [
@@ -245,7 +298,7 @@ impl RunningConnection {
                 .host
                 .task_schedulers()
                 .io()
-                .spawn(async move { connection(server, 7, &events, owner).await });
+                .spawn(async move { connection(server, 7, &events, owner, true).await });
             let mut last = Instant::now();
             while !transport.is_finished() {
                 for _ in 0..MAX_CONNECTIONS * 64 {

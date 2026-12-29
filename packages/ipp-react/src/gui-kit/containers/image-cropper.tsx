@@ -162,7 +162,7 @@ function CropView({
     });
   }
   return (
-    <Column id={id} {...layout}>
+    <Column id={id} gap="label" {...layout}>
       <Grip
         id={`${id}/preview`}
         label="Crop image"

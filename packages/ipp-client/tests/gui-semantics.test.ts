@@ -657,6 +657,8 @@ test("a request waiting for connection credit gets its reply deadline only when 
   const posted: { request: Request; bytes: number }[] = [];
   let delivery = 0n;
   worker.on("message", (message) => {
+    if (message.type === "close")
+      worker.postMessage({ type: "closed", connection: message.connection });
     if (message.type === "data")
       posted.push({
         request: decodeRequest(new Uint8Array(message.bytes)),
@@ -713,7 +715,10 @@ test("a request waiting for connection credit gets its reply deadline only when 
     const closure = client.closure as { reason: Error } | undefined;
     assert.match(closure?.reason.message ?? "", /Request timed out/);
   } finally {
-    channel.port1.close();
-    worker.close();
+    try {
+      await client.close();
+    } finally {
+      worker.close();
+    }
   }
 });

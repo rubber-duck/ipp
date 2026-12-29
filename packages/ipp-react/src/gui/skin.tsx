@@ -1,5 +1,5 @@
 import { Animation } from "../animation/declarations.js";
-import { createElement, useMemo } from "react";
+import { createElement, memo, useMemo } from "react";
 import { Entity } from "../components.js";
 import { Paint } from "./components.js";
 import { Metrics, Theme, ThemeMotion } from "./theme.js";
@@ -42,7 +42,7 @@ export function skinAppearance(
 }
 
 /** Stable entity keys let a skin change without replacing any visible controls. */
-export function SkinThemes({
+export const SkinThemes = memo(function SkinThemes({
   id,
   skin,
   contract,
@@ -78,4 +78,4 @@ export function SkinThemes({
       ))}
     </>
   );
-}
+});

@@ -1,6 +1,7 @@
 /** Native development-window events. Rendering and input use the ordinary Host API. */
 import type {
   GuiPhysicalContext,
+  GuiNativeTextState,
   GuiPhysicalInput,
   GuiPhysicalKey,
 } from "@ipp/client";
@@ -18,7 +19,7 @@ export interface WindowEvent {
 
 export class NativeWindowChannel {
   private serial = 0;
-  private cefSerial = 0x80000000;
+  private htmlSerial = 0x80000000;
   private pending:
     | {
         id: number;
@@ -28,7 +29,7 @@ export class NativeWindowChannel {
       }
     | undefined;
   private failed: Error | undefined;
-  private readonly cefRequests = new Map<
+  private readonly htmlRequests = new Map<
     number,
     {
       resolve(bytes: Buffer): void;
@@ -45,9 +46,9 @@ export class NativeWindowChannel {
         if (bytes[0] === 1 || bytes[0] === 2) return;
         if (bytes[0] === 4) throw new Error(bytes.subarray(1).toString());
         if (bytes[0] === 7 && bytes.length >= 6) {
-          const request = this.cefRequests.get(bytes.readUInt32LE(1));
+          const request = this.htmlRequests.get(bytes.readUInt32LE(1));
           if (!request) throw new Error("Unknown native CEF reply");
-          this.cefRequests.delete(bytes.readUInt32LE(1));
+          this.htmlRequests.delete(bytes.readUInt32LE(1));
           clearTimeout(request.timer);
           if (bytes[5]) request.reject(new Error(bytes.subarray(6).toString()));
           else request.resolve(bytes.subarray(6));
@@ -65,11 +66,12 @@ export class NativeWindowChannel {
         )
           throw new Error("Invalid native window event batch");
         const events: WindowEvent[] = [];
+        let partial: WindowEvent | undefined;
         for (let i = 0; i < count; i++) {
           const offset = 9 + i * 176;
           const length = bytes.readUInt32LE(offset + 12);
           if (length > 128) throw new Error("Invalid native text length");
-          events.push({
+          const event: WindowEvent = {
             kind: bytes.readUInt32LE(offset),
             code: bytes.readUInt32LE(offset + 4),
             shift: (bytes.readUInt32LE(offset + 8) & 1) !== 0,
@@ -80,8 +82,27 @@ export class NativeWindowChannel {
             text: bytes
               .subarray(offset + 48, offset + 48 + length)
               .toString("utf8"),
-          });
+          };
+          if (partial) {
+            if (
+              partial.kind !== event.kind ||
+              partial.code !== event.code ||
+              partial.x !== event.x ||
+              partial.y !== event.y
+            )
+              throw new Error("Broken native text continuation");
+            event.text = partial.text + event.text;
+          }
+          if (bytes.readUInt32LE(offset + 8) & 2) {
+            if (event.kind !== 6 && event.kind !== 10)
+              throw new Error("Invalid native text continuation");
+            partial = event;
+          } else {
+            events.push(event);
+            partial = undefined;
+          }
         }
+        if (partial) throw new Error("Incomplete native text");
         clearTimeout(this.pending.timer);
         const { resolve } = this.pending;
         this.pending = undefined;
@@ -128,11 +149,11 @@ export class NativeWindowChannel {
 
   private fail(error: Error) {
     this.failed ??= error;
-    for (const request of this.cefRequests.values()) {
+    for (const request of this.htmlRequests.values()) {
       clearTimeout(request.timer);
       request.reject(error);
     }
-    this.cefRequests.clear();
+    this.htmlRequests.clear();
     if (this.pending) {
       clearTimeout(this.pending.timer);
       this.pending.reject(error);
@@ -140,15 +161,15 @@ export class NativeWindowChannel {
     }
   }
 
-  cef(
+  nativeHtml(
     operation: number,
     source = 0,
     payload = Buffer.alloc(0),
   ): Promise<Buffer> {
     if (this.failed) return Promise.reject(this.failed);
-    if (this.cefRequests.size >= 256 || payload.length > 8182)
-      return Promise.reject(new Error("Native CEF command capacity exceeded"));
-    const id = ++this.cefSerial;
+    if (this.htmlRequests.size >= 256 || payload.length > 8182)
+      return Promise.reject(new Error("Native HTML command capacity exceeded"));
+    const id = ++this.htmlSerial;
     const bytes = Buffer.alloc(10 + payload.length);
     bytes[0] = 12;
     bytes.writeUInt32LE(id, 1);
@@ -156,11 +177,11 @@ export class NativeWindowChannel {
     bytes.writeUInt32LE(source, 6);
     payload.copy(bytes, 10);
     return new Promise((resolve, reject) => {
-      this.cefRequests.set(id, {
+      this.htmlRequests.set(id, {
         resolve,
         reject,
         timer: setTimeout(
-          () => this.fail(new Error("Native CEF request timed out")),
+          () => this.fail(new Error("Native HTML request timed out")),
           10_000,
         ),
       });
@@ -188,6 +209,26 @@ export class NativeWindowChannel {
       bytes.writeUInt32LE(id, 1);
       this.socket.send(bytes);
     });
+  }
+
+  /** A token belongs to one focused native buffer. Zero discards marked text. */
+  textSession(
+    token: number,
+    state: GuiNativeTextState | null,
+    viewport: { width: number; height: number; devicePixelRatio: number },
+  ) {
+    if (this.failed) throw this.failed;
+    const bytes = Buffer.alloc(37);
+    bytes[0] = 14;
+    bytes.writeUInt32LE(token, 1);
+    state?.caretBounds?.forEach((value, i) => {
+      const pixels = i % 2 ? viewport.height : viewport.width;
+      bytes.writeDoubleLE(
+        (value * viewport.devicePixelRatio) / pixels,
+        5 + 8 * i,
+      );
+    });
+    this.socket.send(bytes);
   }
 
   /** Instrumentation-only context lifecycle control used by maintained drivers. */
@@ -252,14 +293,95 @@ const editKeys = new Map<
   [16, "selectAll"],
 ]);
 
+/** The platform token is stable over our acknowledged edits. The Host fence
+ * advances on every edit. Never retarget delayed text after a new focus or
+ * an external edit, even when the new control has the same entity number. */
+export class WindowText {
+  private sequence = 0;
+  private current: GuiNativeTextState | null = null;
+  private token = 0;
+  clientMark = "";
+
+  constructor(private readonly channel: NativeWindowChannel) {}
+
+  update(
+    context: GuiPhysicalContext,
+    next: GuiNativeTextState | null,
+    origin: "notification" | "terminal",
+  ) {
+    const old = this.current?.fence;
+    const prior = old?.target;
+    const now = next?.fence.target;
+    if (
+      !next ||
+      !prior ||
+      !now ||
+      prior.entity !== now.entity ||
+      prior.component !== now.component ||
+      prior.incarnation !== now.incarnation ||
+      prior.world.id !== now.world.id ||
+      prior.world.incarnation !== now.world.incarnation ||
+      (origin === "notification" && old?.generation !== next.fence.generation)
+    ) {
+      this.token = next ? ++this.sequence : 0;
+      this.clientMark = "";
+    }
+    this.current = next;
+    this.channel.textSession(this.token, next, context.view.binding.viewport);
+  }
+
+  accepts(event: WindowEvent) {
+    if (event.kind === 5) return event.x === this.token;
+    if ([6, 10, 11, 12].includes(event.kind)) return event.code === this.token;
+    return true;
+  }
+}
+
 export async function dispatchWindowInput(
   event: WindowEvent,
   context: GuiPhysicalContext,
+  session: WindowText,
   send: (input: GuiPhysicalInput) => Promise<void>,
 ) {
+  if (!session.accepts(event)) return;
   const native = context.nativeText;
   const point = [event.x, event.y] as const;
-  if (event.kind === 6) {
+  if (event.kind === 10 || event.kind === 11 || event.kind === 12) {
+    if (!native || native.readOnly) return;
+    if (native.clientInput) {
+      const text = session.clientMark;
+      session.clientMark = event.kind === 10 ? event.text : "";
+      if (event.kind === 11 && text)
+        await send({
+          kind: "clientInput",
+          fence: native.fence,
+          input: { kind: "text", text },
+        });
+    } else if (event.kind === 10) {
+      // AppKit selects UTF-16 code units within the mark, IPP indexes UTF-8 bytes.
+      const offset = (units: number) => {
+        const code = event.text.charCodeAt(units);
+        return Buffer.byteLength(
+          event.text.slice(
+            0,
+            code >= 0xdc00 && code <= 0xdfff ? units - 1 : units,
+          ),
+        );
+      };
+      await context.editText(native.fence, {
+        kind: "composition",
+        text: event.text,
+        caretStart: offset(event.x),
+        caretEnd: offset(event.y),
+      });
+    } else if (native.composition) {
+      await context.editText(native.fence, {
+        kind: event.kind === 11 ? "commitComposition" : "cancelComposition",
+      });
+    }
+  } else if (event.kind === 6) {
+    session.clientMark = "";
+    if (native?.readOnly) return;
     if (native?.clientInput)
       await send({
         kind: "clientInput",
@@ -303,7 +425,30 @@ export async function dispatchWindowInput(
             pressed: true,
           },
         });
-    } else if (native && !native.clientInput && edit)
+    } else if (native && native.multiline && event.code === 3) {
+      if (!native.readOnly)
+        await context.editText(native.fence, { kind: "text", text: "\n" });
+    } else if (
+      native &&
+      (event.code === 8 || event.code === 9) &&
+      native.multiline
+    )
+      await context.editText(native.fence, {
+        kind: "navigate",
+        direction: event.code === 8 ? "up" : "down",
+        extend: event.shift,
+      });
+    else if (
+      native?.multiline &&
+      edit &&
+      ["left", "right", "home", "end"].includes(edit)
+    )
+      await context.editText(native.fence, {
+        kind: "navigate",
+        direction: edit as "left" | "right" | "home" | "end",
+        extend: event.shift,
+      });
+    else if (native && edit)
       await context.editText(native.fence, { kind: "key", key: edit });
     else if (keys[event.code - 1])
       await send({

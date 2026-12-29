@@ -23,14 +23,11 @@ export async function exerciseGlassEdges(
   environment: GlassSkinEnvironment,
 ) {
   const save = async (name: string, frame: RgbaImage) => {
-    let binary = "";
-    for (let i = 0; i < frame.pixels.length; i += 0x8000)
-      binary += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(binary),
+      rgba: frame.pixels.toBase64(),
     });
   };
   // Resolve a real high-density frame in linear light. This tests the complete

@@ -62,91 +62,92 @@
   },
   "crates/ipp-protocol/tests/frame-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/host-client.mjs": {
-    "builds": [],
+    "builds": [
+      "protocol-client-tools"
+    ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/lifecycle-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/animation-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/camera-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/render-state-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/manifest-client.mjs": {
     "builds": [
       "client",
-      "presentation-wire-host"
+      "presentation-wire-host",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/mesh-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "crates/ipp-protocol/tests/texture-client.mjs": {
     "builds": [
-      "typescript"
+      "typescript",
+      "protocol-client-tools"
     ],
     "requirements": [
       "node",
-      "npm",
-      "rust"
+      "npm"
     ]
   },
   "dist/tests/assets/file-access.test.js": {

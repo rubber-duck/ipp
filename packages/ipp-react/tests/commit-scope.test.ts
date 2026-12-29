@@ -7,8 +7,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, Fragment, memo, useState } from "react";
-import type { BatchOutcome, Command } from "@ipp/client";
-import { Entity, Scalar, Transform, createRoot } from "../src/index.js";
+import { FieldKind, type BatchOutcome, type Command } from "@ipp/client";
+import {
+  Entity,
+  PresentationGate,
+  Scalar,
+  Transform,
+  createRoot,
+  signal,
+  useSignal,
+  useSignalValue,
+  type Signal,
+} from "../src/index.js";
 import type { ReactWorldClient } from "../src/index.js";
 import { ReactAssetRegistry } from "../src/assets/registry.js";
 import { AppliedBatch } from "../src/reconciler/acknowledgement.js";
@@ -25,7 +35,7 @@ const TRANSFORM = 3;
 
 /**
  * A World that applies each batch at once, or, while `holding`, when the test
- * releases it; `refuse` rejects the next batch's first command.
+ * releases it; `refuse` selects the next batch's failing operation.
  */
 class CommitWorld implements ReactWorldClient {
   session = 1n;
@@ -45,7 +55,7 @@ class CommitWorld implements ReactWorldClient {
   /** The entity each create made, by symbolic id. */
   entities = new Map<string, bigint>();
   holding = false;
-  refuse = false;
+  refuse: number | false = false;
   held: (() => void)[] = [];
   private nextEntity = 100n;
 
@@ -58,13 +68,14 @@ class CommitWorld implements ReactWorldClient {
       effects: [],
     };
     let outcome: BatchOutcome;
-    if (this.refuse) {
+    if (this.refuse !== false) {
+      const operation = this.refuse;
       this.refuse = false;
       outcome = {
         ...base,
         aliases: [],
         ok: false,
-        error: { scope: "operation", operation: 0, reason: "InvalidValue" },
+        error: { scope: "operation", operation, reason: "InvalidValue" },
       };
     } else
       outcome = {
@@ -158,6 +169,50 @@ test("a one-field change in a large tree describes its declarations and sends on
     });
     assert.equal(world.calls.length, 2);
     assert.deepEqual(world.calls[1], [setValue(created(world, "leaf"), 2)]);
+  } finally {
+    await root.unmount();
+  }
+});
+
+test("unchanged presentation gates keep a field edit local, while gate changes still publish", async () => {
+  const world = new CommitWorld();
+  world.components = {
+    ...world.components,
+    PresentationGate: {
+      id: 42,
+      fields: { open: { offset: 0, kind: FieldKind.Bool } },
+    },
+  };
+  const root = createRoot(world);
+  const scene = (open: boolean, value: number) =>
+    createElement(
+      Fragment,
+      null,
+      createElement(StaticSubtree, { count: 100 }),
+      createElement(
+        Entity,
+        { id: "gate" },
+        createElement(PresentationGate, { open }),
+        createElement(Scalar, { value }),
+      ),
+    );
+  try {
+    await root.render(scene(true, 1));
+    const entity = created(world, "gate");
+    const edit = await counted(() => root.render(scene(true, 2)));
+    assert.ok(edit.described < 10, "unchanged gate traversed static siblings");
+    assert.deepEqual(world.calls[1], [setValue(entity, 2)]);
+    for (const open of [false, true]) {
+      await root.render(scene(open, 2));
+      assert.deepEqual(world.calls.at(-1), [
+        {
+          kind: "setField",
+          entity: { kind: "handle", id: entity },
+          component: 42,
+          field: { offset: 0, value: { kind: "bool", value: open } },
+        },
+      ]);
+    }
   } finally {
     await root.unmount();
   }
@@ -310,7 +365,7 @@ test("after a refused write the next commit compares the whole tree and writes w
   try {
     await root.render(scene(0, 0));
     const [first, second] = [created(world, "first"), created(world, "second")];
-    world.refuse = true;
+    world.refuse = 0;
     await assert.rejects(root.render(scene(1, 0)), /rejected/);
     await root.render(scene(1, 2));
     assert.deepEqual(world.calls.at(-1), [
@@ -683,3 +738,266 @@ for (const refuseGate of [false, true]) {
     }
   });
 }
+
+test("field bursts describe only their mounted component and preserve atomic writes", async () => {
+  const world = new CommitWorld();
+  const root = createRoot(world);
+  const x = signal(0);
+  const y = signal(0);
+  let renders = 0;
+  function Scene() {
+    renders++;
+    return createElement(
+      Fragment,
+      null,
+      createElement(StaticSubtree, { count: 1000 }),
+      createElement(
+        Entity,
+        { id: "bound" },
+        createElement(Transform, { x, y, z: 7 }),
+      ),
+    );
+  }
+  try {
+    await root.render(createElement(Scene));
+    const work = await counted(async () => {
+      for (let i = 1; i <= 100; i++) x.value = i;
+      y.value = 6;
+      await root.flushBindings();
+    });
+    assert.equal(renders, 1);
+    assert.deepEqual(work, { described: 1, compared: 1 });
+    assert.equal(world.calls.length, 2);
+    assert.deepEqual(world.calls[1], [
+      {
+        kind: "insertComponent",
+        adopt: true,
+        entity: { kind: "handle", id: created(world, "bound") },
+        component: TRANSFORM,
+        fields: [
+          { offset: 0, value: { kind: "f32", value: 100 } },
+          { offset: 4, value: { kind: "f32", value: 6 } },
+        ],
+      },
+    ]);
+    x.value = 2;
+    x.value = 100;
+    await root.flushBindings();
+    assert.equal(world.calls.length, 2);
+    assert.throws(() => {
+      // @ts-expect-error A numeric signal cannot change type, even from JavaScript.
+      x.value = "100";
+    }, TypeError);
+    assert.equal(x.value, 100);
+  } finally {
+    await root.unmount();
+  }
+});
+
+test("in-flight binding snapshots are immutable and the next slot follows the latest committed source", async () => {
+  const world = new CommitWorld();
+  const root = createRoot(world);
+  const source = signal(0);
+  const scene = (value: typeof source | number | undefined) =>
+    createElement(Entity, { id: "bound" }, createElement(Scalar, { value }));
+  try {
+    await root.render(scene(source));
+    const id = created(world, "bound");
+    world.holding = true;
+    source.value = 1;
+    const first = root.flushBindings();
+    await sent(world, 2);
+    source.value = 2;
+    const superseded = root.flushBindings();
+    const next = signal(2);
+    const replacement = root.render(scene(next));
+    source.value = 3;
+    next.value = 4;
+    const last = root.flushBindings();
+    world.holding = false;
+    world.release();
+    await Promise.all([first, superseded, replacement, last]);
+    assert.deepEqual(world.calls.slice(1), [
+      [setValue(id, 1)],
+      [setValue(id, 4)],
+    ]);
+    await root.render(scene(4));
+    next.value = 5;
+    await root.flushBindings();
+    assert.equal(world.calls.length, 3);
+    await root.render(scene(next));
+    await root.render(scene(undefined));
+    const before = world.calls.length;
+    next.value = 6;
+    await root.flushBindings();
+    assert.equal(world.calls.length, before);
+  } finally {
+    world.holding = false;
+    for (const release of world.held) release();
+    await root.unmount();
+  }
+});
+
+test("failed reactive writes deduplicate until corrected and never migrate sessions", async () => {
+  const world = new CommitWorld();
+  const errors: Error[] = [];
+  const root = createRoot(world, { onError: (error) => errors.push(error) });
+  const source = signal(0);
+  try {
+    await root.render(
+      createElement(
+        Entity,
+        { id: "bound" },
+        createElement(Scalar, { value: source }),
+      ),
+    );
+    world.refuse = 0;
+    source.value = 1;
+    await assert.rejects(root.flushBindings(), /rejected/);
+    await assert.rejects(root.flushBindings(), /rejected/);
+    assert.equal(world.calls.length, 2);
+    source.value = 2;
+    await root.flushBindings();
+    assert.deepEqual(world.calls.at(-1), [
+      setValue(created(world, "bound"), 2),
+    ]);
+    world.session++;
+    source.value = 3;
+    await assert.rejects(root.flushBindings(), /Session replacement/);
+    source.value = 4;
+    await Promise.resolve();
+    assert.equal(world.calls.length, 3);
+    assert.equal(errors.length, 2);
+  } finally {
+    await root.unmount();
+  }
+});
+
+test("a partial reactive failure retries only the unacknowledged suffix", async () => {
+  const world = new CommitWorld();
+  const errors: Error[] = [];
+  const root = createRoot(world, { onError: (error) => errors.push(error) });
+  const values = [signal(0), signal(0), signal(0)];
+  try {
+    await root.render(
+      values.map((value, i) =>
+        createElement(
+          Entity,
+          { key: i, id: `row-${i}` },
+          createElement(Scalar, { value }),
+        ),
+      ),
+    );
+    world.refuse = 1;
+    for (const value of values) value.value = 1;
+    await assert.rejects(root.flushBindings(), /rejected/);
+    assert.deepEqual(
+      world.calls.at(-1),
+      values.map((_, i) => setValue(created(world, `row-${i}`), 1)),
+    );
+    values[1]!.value = 2;
+    await root.flushBindings();
+    assert.deepEqual(world.calls.at(-1), [
+      setValue(created(world, "row-1"), 2),
+      setValue(created(world, "row-2"), 1),
+    ]);
+    assert.equal(errors.length, 1);
+  } finally {
+    await root.unmount();
+  }
+});
+
+test("shared bindings detach independently, including unmount before the microtask", async () => {
+  const a = new CommitWorld();
+  const b = new CommitWorld();
+  const source = signal(1);
+  const element = createElement(
+    Entity,
+    { id: "bound" },
+    createElement(Scalar, { value: source }),
+  );
+  const left = createRoot(a);
+  const right = createRoot(b);
+  try {
+    await left.render(element);
+    await right.render(element);
+    source.value = 2;
+    await left.unmount();
+    await right.flushBindings();
+    assert.equal(a.calls.length, 1);
+    assert.equal(b.calls.length, 2);
+    await right.clear();
+    const count = b.calls.length;
+    source.value = 3;
+    await right.flushBindings();
+    assert.equal(b.calls.length, count);
+  } finally {
+    await Promise.all([left.unmount(), right.unmount()]);
+  }
+});
+
+test("useSignal is stable and only useSignalValue subscribes React", async () => {
+  const world = new CommitWorld();
+  const root = createRoot(world);
+  const mounted: Signal<number>[] = [];
+  let derivedRenders = 0;
+  function Derived({ source }: { source: Signal<number> }) {
+    derivedRenders++;
+    const value = useSignalValue(source);
+    return createElement(
+      Entity,
+      { id: "derived" },
+      createElement(Scalar, { value: value * 2 }),
+    );
+  }
+  function Panel({ initial }: { initial: number }) {
+    const value = useSignal(initial);
+    mounted.push(value);
+    return createElement(
+      Fragment,
+      null,
+      createElement(Entity, { id: "direct" }, createElement(Scalar, { value })),
+      createElement(Derived, { source: value }),
+    );
+  }
+  try {
+    await root.render(createElement(Panel, { initial: 5 }));
+    await root.flush();
+    const source = mounted[0]!;
+    const seen: number[] = [];
+    const off = source.subscribe((value) => seen.push(value));
+    source.value = 6;
+    source.value = 6;
+    await root.flush();
+    assert.deepEqual(seen, [6]);
+    assert.equal(mounted.length, 1);
+    assert.ok(derivedRenders >= 2);
+    const writes = world.calls.slice(1).flat();
+    assert.equal(writes.length, 2);
+    for (const [name, value] of [
+      ["direct", 6],
+      ["derived", 12],
+    ] as const) {
+      const id = created(world, name);
+      assert.deepEqual(
+        writes.find(
+          (op) =>
+            op.kind === "setField" &&
+            op.entity.kind === "handle" &&
+            op.entity.id === id,
+        ),
+        setValue(id, value),
+      );
+    }
+    await root.render(createElement(Panel, { initial: 0 }));
+    assert.equal(mounted.at(-1), source);
+    assert.equal(source.value, 6);
+    off();
+    off();
+    await root.unmount();
+    source.value = 7;
+    assert.deepEqual(seen, [6]);
+  } finally {
+    await root.unmount();
+  }
+});

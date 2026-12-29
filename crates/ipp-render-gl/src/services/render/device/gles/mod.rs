@@ -19,6 +19,7 @@ mod dma_buf;
 mod external_image;
 #[cfg(target_os = "macos")]
 mod io_surface;
+mod offscreen;
 pub use dma_buf::GlesDmaBufImport;
 #[cfg(target_os = "linux")]
 pub use dma_buf::{GlesDmaBufFormat, GlesDmaBufImage, GlesDmaBufPlane};
@@ -28,6 +29,7 @@ pub use io_surface::{GlesIOSurfaceImage, GlesIOSurfaceImport};
 mod custom;
 mod lighting;
 mod linear_target;
+mod provoking_vertex;
 mod submission;
 mod surface;
 mod surface_cache;
@@ -60,6 +62,8 @@ use loader::Functions;
 /// detection of context destruction belong to the host.
 pub struct GlesRenderDevice {
     gl: Functions,
+    provoking_vertex: Option<provoking_vertex::ProvokingVertex>,
+    offscreen: offscreen::OffscreenFrames,
     completion_fences: std::collections::BTreeMap<u64, *mut c_void>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     texture_extents: std::collections::BTreeMap<u32, (u32, u32)>,
@@ -80,6 +84,7 @@ pub struct GlesRenderDevice {
     instance_count: i32,
     linear_target: Option<linear_target::GlesLinearTarget>,
     presentation_target: Option<targets::GlesTarget>,
+    root_scissor: Option<[u32; 4]>,
     max_viewport: [i32; 2],
     max_texture_size: u32,
     max_renderbuffer_size: u32,
@@ -102,6 +107,7 @@ pub struct GlesRenderDevice {
 
 /// Native linked program with cached pass-specific uniform locations.
 pub struct GlesRenderProgram {
+    uniform_flat_outputs: bool,
     id: u32,
     parameters: u32,
     alpha_mode: i32,

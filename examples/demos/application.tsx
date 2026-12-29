@@ -241,6 +241,7 @@ export class DemoApplication implements GallerySceneMount {
   private skin: GallerySkin;
   private font: GalleryFont;
   private readonly skins;
+  private readonly retainedSkins;
   private scale = 1;
   private controlsOpen = false;
   private frameRate: GalleryDiagnosticsMonitor | undefined;
@@ -285,6 +286,7 @@ export class DemoApplication implements GallerySceneMount {
     this.root = context.canvas.createRoot();
     const contract = context.contract as unknown as GuiKitContract;
     this.skins = demoSkins(contract);
+    this.retainedSkins = Object.values(this.skins);
     this.viewport = context.canvas.viewport ?? {
       width: 960,
       height: 640,
@@ -570,6 +572,7 @@ export class DemoApplication implements GallerySceneMount {
           id="demo-skin"
           contract={contract}
           skin={skin}
+          retainSkins={this.retainedSkins}
           font={this.context.assets.url(demoFont(this.font).path)}
           iconFont={this.context.assets.url(DEMO_ICON_FONT)}
           fontSize={DEMO_FONT_SIZE}

@@ -5,7 +5,6 @@ use crate::RenderError;
 use ipp_core::services::asset_management::{AssetKey, AssetProvider};
 use ipp_core::systems::{
     camera::CameraPublication,
-    canvas::CanvasPublication,
     geometry::{
         GeometryBounds, GeometryPlane, GeometryPublication, GeometryShapeTransform, GeometrySystem,
         PublishedGeometry,
@@ -217,21 +216,6 @@ impl<'a> RenderScene<'a> {
                 let model = placement
                     .render_matrix()
                     .map_err(|_| RenderError::InvalidTransform)?;
-                // Layer planes leave the Surface's plane only for a canvas
-                // using a layer above the base under a nonzero spacing.
-                let deepest = (selection.kind() == ipp_core::OutputKind::Canvas
-                    && edge.layer_spacing != 0.0)
-                    .then(|| host.output(child.id, selection))
-                    .flatten()
-                    .and_then(|chunk| chunk.data::<CanvasPublication>())
-                    .map(|canvas| {
-                        canvas
-                            .layers
-                            .iter()
-                            .map(|plane| plane.offset)
-                            .fold(0.0, f64::max)
-                    })
-                    .unwrap_or(0.0);
                 scene.surfaces.push(SceneOutputSurface {
                     entity: RenderEntity {
                         world: publication.world,
@@ -261,7 +245,7 @@ impl<'a> RenderScene<'a> {
                         .sqrt() as f32,
                     interaction_eligible,
                     layer_spacing: edge.layer_spacing,
-                    layer_depth: (deepest * f64::from(edge.layer_spacing)) as f32,
+                    layer_depth: ipp_render_scene::canvas::surface_layer_depth(host, edge),
                     geometry: geometry.clone(),
                     provider_incarnation,
                 });
@@ -448,22 +432,14 @@ impl<'a> RenderScene<'a> {
         surface: &SceneOutputSurface,
         planes: &[GeometryPlane; 6],
     ) -> bool {
-        use ipp_core::systems::geometry::GeometryBounds;
-
-        if self.visible(surface.entity, planes) {
-            return true;
-        }
-        if !surface.layered() {
-            return false;
-        }
-        let depth = f64::from(surface.layer_depth);
-        surface
-            .geometry
-            .bounds([depth.min(0.0), depth.max(0.0)])
-            .is_ok_and(|layers| {
-                layers
-                    .intersects_frustum(&planes.map(|plane| surface.placement.local_plane(&plane)))
-            })
+        self.visible(surface.entity, planes)
+            || (surface.layered()
+                && ipp_render_scene::canvas::layers_visible(
+                    &surface.geometry,
+                    surface.layer_depth,
+                    &surface.placement,
+                    planes,
+                ))
     }
 
     pub fn visual_bounds(&self, entity: RenderEntity) -> Option<[[f64; 3]; 2]> {

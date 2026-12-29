@@ -399,8 +399,73 @@ export async function exerciseAttachedWorlds(
     const countedClosed = countedRef.current!.closed;
     await countedRoot.render(null);
     await countedClosed;
+    // A borrowed camera has an exact lifetime. Parent updates can reuse a
+    // validated reference, but replacing the Camera must invalidate it, never
+    // silently retarget it to the new producer.
+    const cameraRoot = rootFor(observer);
+    await cameraRoot.render(
+      React.createElement(
+        Entity,
+        { id: "borrowed-camera" },
+        React.createElement(Camera),
+      ),
+    );
+    const cameraId = findEntity(
+      await observer.inspect(),
+      "borrowed-camera",
+    )!.id;
+    const exactOutput = await host.bindOutput(borrowed, cameraId, "camera");
+    let resolutions = 0;
+    counting.resolveOutput = (output) => {
+      resolutions++;
+      return host.resolveOutput(output);
+    };
+    const rejected = deferred<Error>();
+    const exact = (amount: number) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          Entity,
+          { id: "exact-anchor" },
+          React.createElement(FlatSurface, { width: 1, height: 1 }),
+          React.createElement(Scalar, { value: amount }),
+        ),
+        React.createElement(AttachedWorld, {
+          anchor: "exact-anchor",
+          child: { borrow: borrowed },
+          attachment: { mode: "surface-camera", output: { ...exactOutput } },
+          ref: countedRef,
+          onError: rejected.resolve,
+        }),
+      );
+    await countedRoot.render(exact(1));
+    const exactHandle = countedRef.current;
+    await countedRoot.render(exact(2));
+    check(
+      exactHandle && countedRef.current === exactHandle && resolutions === 1,
+      "A parent update did not reuse the validated exact output",
+    );
+    await requireSuccess(
+      observer.batch([
+        {
+          kind: "insertComponent",
+          entity: { kind: "handle", id: cameraId },
+          component: observer.components.Camera!.id,
+          fields: [],
+        },
+      ]),
+    );
+    await rejected.promise;
+    check(
+      !countedRef.current && Number(resolutions) === 2,
+      "A replaced camera did not invalidate its exact output",
+    );
+    await countedRoot.render(null);
+    await exactHandle.closed;
+    await cameraRoot.render(null);
     report.push(
-      "child commits reuse a watched output binding and rebind after a foreign or declared replacement",
+      "watched outputs are reused, symbolic cameras rebind and stale exact references reject",
     );
 
     // Output tracking that ends, by closure or a refused watch request, is

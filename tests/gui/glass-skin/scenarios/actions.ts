@@ -30,7 +30,7 @@ export async function glassActions(
   interaction: SpecimenInteraction,
   retheme: () => Promise<void>,
 ): Promise<Readonly<Record<string, boolean>>> {
-  const { input, control, capture, client } = interaction;
+  const { input, control, frame, client } = interaction;
   const effects: GuiObservedEffect[] = [];
   check("subscribeGuiEffects" in client, "Glass actions require GUI effects");
   const subscription = await (client as GuiWorldClient).subscribeGuiEffects(
@@ -51,7 +51,7 @@ export async function glassActions(
     await input.send({ kind: "pointerMove", pointer, point });
     await input.send({ kind: "pointerDown", pointer, point });
     await input.send({ kind: "pointerUp", pointer, point });
-    await capture();
+    await frame();
   };
   const edit = async (value: GuiNativeEdit) => {
     const native = input.nativeText;
@@ -61,7 +61,7 @@ export async function glassActions(
       outcome.disposition === "routed" && !outcome.error,
       `Native text edit refused: ${outcome.disposition}/${outcome.error ?? ""}`,
     );
-    await capture();
+    await frame();
   };
   const replace = async (text: string) => {
     const native = input.nativeText;
@@ -102,7 +102,7 @@ export async function glassActions(
     await click("textInput", "numeric");
     await replace("18.25");
     await input.send({ kind: "key", key: "enter" });
-    await capture();
+    await frame();
     const numeric = control("input-numeric");
     check(
       (await numeric.read()).value === 18.25,
@@ -110,7 +110,7 @@ export async function glassActions(
     );
     await replace("oops");
     await input.send({ kind: "key", key: "enter" });
-    await capture();
+    await frame();
     check(
       (await numeric.read()).value === 18.25,
       "Rejected numeric glass input changed its value",
@@ -151,7 +151,7 @@ export async function glassActions(
       "Native selection did not retain UTF-8 byte offsets",
     );
     await retheme();
-    await capture();
+    await frame();
     const after = input.nativeText;
     check(
       sameTarget(control("input-text").target, text.target),

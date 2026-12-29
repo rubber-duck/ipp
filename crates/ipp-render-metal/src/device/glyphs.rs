@@ -39,7 +39,7 @@ impl Device {
                 uploads::fragment(&encoder, 0, paths.buffer(), 0);
                 let instances = &page.instances[range.start as usize..range.end as usize];
                 for chunk in instances.chunks(uploads::INLINE_LIMIT / size_of::<GlyphInstance>()) {
-                    uploads::inline(&encoder, true, 0, bytemuck::cast_slice(chunk));
+                    backend.inline(&encoder, true, 0, bytemuck::cast_slice(chunk));
                     // SAFETY: Each strip indexes one copied instance and four procedural
                     // corners. The command buffer retains the bound immutable paths.
                     unsafe {

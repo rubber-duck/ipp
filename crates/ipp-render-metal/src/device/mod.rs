@@ -7,13 +7,17 @@ use std::{cell::RefCell, rc::Rc};
 mod canvas;
 mod frame;
 mod glyphs;
+#[cfg(feature = "instrumentation")]
+pub(crate) mod gpu_timing;
 mod path_masks;
 mod pipelines;
+mod readback;
 mod resources;
 mod uploads;
 
 pub(super) use frame::Frame;
 use resources::Backend;
+pub use resources::MetalWebLayer;
 
 type Gpu<T> = Retained<ProtocolObject<T>>;
 type Buffer = Gpu<dyn MTLBuffer>;
@@ -158,7 +162,17 @@ mod tests {
             let mut check = |clear, expected| {
                 let mut frame = device.frame().unwrap();
                 assert!(frame.pass(None, clear, None, None));
-                frame.finish(Some(&mut pixels), None).unwrap();
+                frame.finish(Some(&mut pixels)).unwrap();
+                let mut sample = [0; 7 * 5 * 4];
+                device.read_region([25, 19], [7, 5], &mut sample).unwrap();
+                assert!(
+                    sample
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|rgba| *rgba == expected)
+                );
+                assert!(device.read_region([25, 20], [7, 5], &mut sample).is_err());
                 assert!(
                     pixels
                         .as_chunks::<4>()
@@ -178,3 +192,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod statistics_tests;

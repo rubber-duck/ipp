@@ -484,12 +484,13 @@ pub fn run<D: RenderDevice>(
         primitive(&initial, text).style().identity
     );
     assert_values(primitive(&changed, text).style().position, [54.0, 19.0]);
-    let changed_work = host
-        .world_mut(parent)
-        .unwrap()
-        .gui_entity_layout_statistics()
-        .unwrap();
-    assert_eq!(changed_work.total.reflows, warm_parent.total.reflows + 1);
+    // The label's fixed box retains its layout even when more glyphs are painted.
+    let changed_work = {
+        let world = host.world_mut(parent).unwrap();
+        assert_values(world.gui_entity_layout(text).unwrap().size, [64.0, 20.0]);
+        world.gui_entity_layout_statistics().unwrap()
+    };
+    assert_eq!(changed_work.total.reflows, warm_parent.total.reflows);
     assert_eq!(
         changed_work.total.text_measurements,
         warm_parent.total.text_measurements + 1

@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { resolve } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { bundleSharedHost } from "../build/shared-host.mjs";
 import { bundleBrowser } from "../build/helpers.mjs";
 
 const [scenario, requestedOutput, contractDirectory] = process.argv.slice(2);
@@ -58,6 +59,13 @@ if (scenario === "cockpit-surfaces" || scenario === "gui-rendering") {
     process.execPath,
     ["node_modules/typescript/bin/tsc", "-p", configuration],
     { stdio: "inherit" },
+  );
+}
+if (scenario === "gui-rendering") {
+  await bundleSharedHost(
+    "tools/performance/gui-client.mjs",
+    output + ".client.mjs",
+    "production",
   );
 }
 if (scenario === "stress")

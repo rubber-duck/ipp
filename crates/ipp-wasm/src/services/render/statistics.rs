@@ -8,15 +8,17 @@
 //! Word [`FLAGS`] carries [`FLAG_LAYOUT`]. Per-frame words describe the last
 //! completed render. `TOTAL_*` words accumulate that counter over every
 //! completed render of this presentation service and saturate; readers compare
-//! two captures to measure work between them.
+//! two captures to measure work between them. The cumulative upload byte count
+//! spans two words (low at 2, high at 48) and saturates at JavaScript's largest
+//! exact safe integer. Other totals saturate at the maximum of one word.
 //!
 //! GUI layout words describe actual ordinary-layout work across the Host,
 //! including non-presented Worlds. FLAG_LAYOUT distinguishes available samples
 //! from zero-filled storage. The separate membership record retains World
 //! lifetimes, evaluation/gate status and retired work independently of draws.
 
-#[cfg(feature = "render")]
-use ipp_render_gl::RenderStatistics;
+use ipp_core::WorldId;
+use ipp_core::systems::render::statistics::{RenderStatistics, SurfaceCacheDiagnostic};
 
 pub(crate) const GLYPH_MISSES: usize = 10;
 pub(crate) const GLYPH_POPULATES: usize = 11;
@@ -34,13 +36,11 @@ pub(crate) const GUI_TEXT_MEASUREMENTS: usize = 37;
 pub(crate) const TOTAL_GUI_LAYOUT_REFLOWS: usize = 38;
 pub(crate) const TOTAL_GUI_TEXT_MEASUREMENTS: usize = 39;
 
-#[cfg(feature = "render")]
-use gl_words::*;
+use render_words::*;
 
-#[cfg(feature = "render")]
-mod gl_words {
+mod render_words {
     pub(super) const UPLOADED_BYTES: usize = 1;
-    pub(super) const TOTAL_UPLOADED_BYTES: usize = 2;
+    pub(super) const TOTAL_UPLOADED_BYTES_LOW: usize = 2;
     pub(super) const UNSHADOWED_LIGHTS: usize = 3;
     pub(super) const SHADOW_DRAW_CALLS: usize = 4;
     pub(super) const SHADOW_RESIDENT_BYTES: usize = 5;
@@ -72,17 +72,18 @@ mod gl_words {
     pub(super) const TOTAL_SURFACE_CACHE_PARTIAL_REPAINTS: usize = 45;
     pub(super) const TOTAL_SURFACE_CACHE_REPAINT_PIXELS: usize = 46;
     pub(super) const TOTAL_SURFACE_CACHE_FULL_PIXELS: usize = 47;
+    pub(super) const TOTAL_UPLOADED_BYTES_HIGH: usize = 48;
 }
 
 /// Words in the record.
-pub(crate) const RECORD_WORDS: usize = 48;
+pub(crate) const RECORD_WORDS: usize = 49;
+
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 pub(crate) const FLAG_LAYOUT: u32 = 1;
 
 /// Per-frame counters the record also accumulates.
-#[cfg(feature = "render")]
-const ACCUMULATED: [(usize, usize); 16] = [
-    (UPLOADED_BYTES, TOTAL_UPLOADED_BYTES),
+const ACCUMULATED: [(usize, usize); 15] = [
     (GUI_REBUILDS, TOTAL_GUI_REBUILDS),
     (GUI_HASHES, TOTAL_GUI_HASHES),
     (GUI_ALLOCATIONS, TOTAL_GUI_ALLOCATIONS),
@@ -106,26 +107,40 @@ const ACCUMULATED: [(usize, usize); 16] = [
     (SURFACE_CACHE_FULL_PIXELS, TOTAL_SURFACE_CACHE_FULL_PIXELS),
 ];
 
+/// Words per exported Surface cache record: entity low and high words,
+/// presentation code, band, width, height, repaints, reuses, Host time of the
+/// last repaint in milliseconds, resident bytes and texture capacity (width and height).
+const SURFACE_CACHE_RECORD_WORDS: usize = 12;
+
 /// Totals of the presentation service and the record storage it exports.
 pub(crate) struct RenderStatisticsRecord {
     words: [u32; RECORD_WORDS],
-    #[cfg(feature = "render")]
     totals: [u32; RECORD_WORDS],
+    total_uploaded_bytes: u64,
     /// Whole-Host layout words of the last evaluation boundary.
     layout: Option<[u32; 4]>,
     host_layout: ipp_host_session::statistics::HostGuiLayoutStatistics,
     layout_json: String,
+    /// World of the last completed render, whose records a capture reads.
+    rendered_world: Option<WorldId>,
+    /// Reused scratch for the records export.
+    surface_cache_diagnostics: Vec<SurfaceCacheDiagnostic>,
+    /// Packed [`SURFACE_CACHE_RECORD_WORDS`]-word records, built when read.
+    surface_cache_records: Vec<u32>,
 }
 
 impl RenderStatisticsRecord {
     pub(crate) fn new() -> Self {
         Self {
             words: [0; RECORD_WORDS],
-            #[cfg(feature = "render")]
             totals: [0; RECORD_WORDS],
+            total_uploaded_bytes: 0,
             layout: None,
             host_layout: Default::default(),
             layout_json: String::new(),
+            rendered_world: None,
+            surface_cache_diagnostics: Vec::new(),
+            surface_cache_records: Vec::new(),
         }
     }
 
@@ -149,9 +164,13 @@ impl RenderStatisticsRecord {
         self.layout_json.len()
     }
 
-    /// Add one completed render to the totals: a few additions per frame.
-    #[cfg(feature = "render")]
-    pub(crate) fn accumulate(&mut self, statistics: &RenderStatistics) {
+    /// Remember the last rendered World and add this frame to the totals.
+    pub(crate) fn accumulate(&mut self, world: WorldId, statistics: &RenderStatistics) {
+        self.rendered_world = Some(world);
+        self.total_uploaded_bytes = (self.total_uploaded_bytes
+            + u64::from(statistics.uploaded_bytes))
+        .min(MAX_SAFE_INTEGER);
+
         let frame = per_frame(statistics);
 
         for (word, total) in ACCUMULATED {
@@ -160,39 +179,16 @@ impl RenderStatisticsRecord {
     }
 
     /// Fill the record from the last completed render and return its storage.
-    #[cfg(feature = "render")]
     pub(crate) fn fill(&mut self, statistics: &RenderStatistics) -> &[u32; RECORD_WORDS] {
         self.words = per_frame(statistics);
+        self.words[TOTAL_UPLOADED_BYTES_LOW] = self.total_uploaded_bytes as u32;
+        self.words[TOTAL_UPLOADED_BYTES_HIGH] = (self.total_uploaded_bytes >> 32) as u32;
 
         for (_, total) in ACCUMULATED {
             self.words[total] = self.totals[total];
         }
 
         self.with_layout()
-    }
-
-    #[cfg(feature = "webgpu")]
-    pub(super) fn record_glyphs(&mut self, frame: &ipp_render_webgpu::FrameSummary) {
-        let stats = frame.glyphs;
-        self.words[GLYPH_PAGES] = stats.pages;
-        self.words[GLYPH_RESIDENT_BYTES] = stats.bytes as u32;
-        for (field, total, count) in [
-            (GLYPH_MISSES, TOTAL_GLYPH_MISSES, stats.misses),
-            (GLYPH_POPULATES, TOTAL_GLYPH_POPULATES, stats.populates),
-            (
-                GLYPH_POPULATION_FAILURES,
-                TOTAL_GLYPH_POPULATION_FAILURES,
-                stats.failures,
-            ),
-            (
-                GLYPH_PAGE_RETIREMENTS,
-                TOTAL_GLYPH_PAGE_RETIREMENTS,
-                stats.retired,
-            ),
-        ] {
-            self.words[field] = count;
-            self.words[total] = self.words[total].saturating_add(count);
-        }
     }
 
     pub(super) fn with_layout(&mut self) -> &[u32; RECORD_WORDS] {
@@ -208,10 +204,60 @@ impl RenderStatisticsRecord {
 
         &self.words
     }
+
+    pub(super) fn detach(&mut self) {
+        self.rendered_world = None;
+        self.surface_cache_diagnostics.clear();
+        self.surface_cache_records.clear();
+    }
+
+    pub(super) fn surface_record_words(&self) -> usize {
+        self.surface_cache_records.len()
+    }
+
+    /// Fetch diagnostics only on demand for the World of the last completed draw.
+    pub(super) fn surface_cache_records(
+        &mut self,
+        fetch: impl FnOnce(WorldId, &mut Vec<SurfaceCacheDiagnostic>),
+    ) -> &[u32] {
+        self.surface_cache_records.clear();
+        let Some(world) = self.rendered_world else {
+            return &self.surface_cache_records;
+        };
+
+        self.surface_cache_diagnostics.clear();
+        fetch(world, &mut self.surface_cache_diagnostics);
+
+        for diagnostic in &self.surface_cache_diagnostics {
+            let entity = diagnostic.entity.to_bits();
+            let painted_at_ms = (diagnostic.painted_at * 1_000.0)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            self.surface_cache_records.extend([
+                entity as u32,
+                (entity >> 32) as u32,
+                diagnostic.presentation.code(),
+                u32::from(diagnostic.band),
+                diagnostic.size[0],
+                diagnostic.size[1],
+                diagnostic.repaints,
+                diagnostic.reuses,
+                painted_at_ms,
+                diagnostic.resident_bytes,
+                diagnostic.capacity[0],
+                diagnostic.capacity[1],
+            ]);
+        }
+
+        debug_assert_eq!(
+            self.surface_cache_records.len(),
+            self.surface_cache_diagnostics.len() * SURFACE_CACHE_RECORD_WORDS
+        );
+        &self.surface_cache_records
+    }
 }
 
 /// Per-frame words of one render's statistics; totals and flags are zero.
-#[cfg(feature = "render")]
 fn per_frame(statistics: &RenderStatistics) -> [u32; RECORD_WORDS] {
     let mut words = [0; RECORD_WORDS];
     words[UPLOADED_BYTES] = statistics.uploaded_bytes;
@@ -249,6 +295,6 @@ fn per_frame(statistics: &RenderStatistics) -> [u32; RECORD_WORDS] {
     words
 }
 
-#[cfg(all(test, feature = "render"))]
+#[cfg(test)]
 #[path = "statistics_tests.rs"]
 mod tests;

@@ -24,6 +24,8 @@ import {
   type GuiChartId,
 } from "./gui-charts.js";
 
+import { boardFontSize, isReactGrid } from "./gui-react-updates.js";
+import type { ReactNode } from "react";
 import { chartCaseName, families, modals } from "./gui-cases.js";
 
 export const boardSkins = {
@@ -32,6 +34,10 @@ export const boardSkins = {
   cartoon: cartoonSkin,
 } satisfies Record<GallerySkin, unknown>;
 
+// These assets are immutable across grid edits. A stable encoder lets the
+// reconciler reuse its snapshot without comparing the entire font each time.
+const assetBytes = (bytes: Uint8Array<ArrayBuffer>) => bytes;
+export const boardFont = assetRef("board-font");
 const pitch = 224;
 const caption = 20;
 const margin = 8;
@@ -91,7 +97,7 @@ export function selectSlots(selection: string) {
   if (name === "data-grid-scroll")
     return slots.filter((s) => s.id === "data-grid");
   if (name === "all") return slots;
-  if (name === "blank" || modals.includes(name)) return [];
+  if (name === "blank" || modals.includes(name) || isReactGrid(name)) return [];
   const exclude = name.startsWith("without-");
   const key = exclude ? name.slice(8) : name;
   if (!slots.some((s) => s.id === key || s.family === key))
@@ -119,6 +125,22 @@ function bitmap() {
   return bytes;
 }
 
+export function BoardAssets({
+  font,
+  wave,
+}: {
+  font: Uint8Array<ArrayBuffer>;
+  wave: Uint8Array<ArrayBuffer>;
+}) {
+  return (
+    <>
+      <Asset id="board-font" kind={17} data={font} encode={assetBytes} />
+      <Asset id="board-wave" kind={18} data={wave} encode={assetBytes} />
+      <Asset id="board-image" kind={2} data={1} encode={bitmap} />
+    </>
+  );
+}
+
 export function GuiBoard({
   name,
   contract,
@@ -126,6 +148,7 @@ export function GuiBoard({
   wave,
   sources,
   input,
+  grid,
   skin,
 }: {
   name: string;
@@ -133,6 +156,7 @@ export function GuiBoard({
   font: Uint8Array<ArrayBuffer>;
   wave: Uint8Array<ArrayBuffer>;
   input?: GuiPhysicalContext;
+  grid?: ReactNode;
   skin: GuiSkinDefinition;
   sources: ReadonlyMap<string, string>;
 }) {
@@ -140,19 +164,7 @@ export function GuiBoard({
   return (
     <>
       <Resources>
-        <Asset
-          id="board-font"
-          kind={17}
-          data={font}
-          encode={(bytes) => bytes}
-        />
-        <Asset
-          id="board-wave"
-          kind={18}
-          data={wave}
-          encode={(bytes) => bytes}
-        />
-        <Asset id="board-image" kind={2} data={1} encode={bitmap} />
+        <BoardAssets font={font} wave={wave} />
         <AnimationAsset
           id="redraw"
           clip={{
@@ -187,8 +199,8 @@ export function GuiBoard({
       <GuiKit
         skin={skin}
         contract={contract}
-        font={assetRef("board-font")}
-        fontSize={10}
+        font={boardFont}
+        fontSize={boardFontSize}
         reducedMotion
       >
         <Entity id="layout">
@@ -200,6 +212,7 @@ export function GuiBoard({
                 id={"cell-" + s.id}
                 width={s.width}
                 height={caption + s.height}
+                gap={0}
                 alignX="start"
                 alignY="start"
                 layout={{
@@ -231,6 +244,7 @@ export function GuiBoard({
                 {modalBody(name, input)}
               </Column>
             )}
+            {grid}
           </Children>
         </Entity>
         {selected

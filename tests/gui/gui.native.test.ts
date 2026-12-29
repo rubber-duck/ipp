@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import test from "node:test";
+import test, { suite, type TestContext } from "node:test";
 import {
   runNativeEnvironment,
   type NativeEnvironmentContext,
@@ -113,6 +113,7 @@ async function presented(
       ],
       readinessTimeoutMs: 30_000,
       operationTimeoutMs: 90_000,
+      closeTimeoutMs: 5_000,
       evidenceParent: resolve(
         workspace,
         "target/integration-artifacts/gui/gles",
@@ -130,9 +131,37 @@ async function presented(
   );
 }
 
-test("native flow spacing and cross alignment update completed GLES frames", {
-  timeout: 120_000,
-}, async (context) => {
+// Each case owns a Host, socket and evidence directory. Start the longest
+// input scenario first and run the shorter cases alongside it, one at a time.
+suite("Native GUI", { concurrency: 2 }, () => {
+  test(
+    "GUI pointer, keyboard and native text input route through native WebSocket/GLES",
+    { timeout: 180_000 },
+    guiInput,
+  );
+  test(
+    "native flow spacing and cross alignment update completed GLES frames",
+    { timeout: 120_000 },
+    guiFlow,
+  );
+  test(
+    "ordinary GUI declarations, batches, compare-and-set and persistence cross a real native connection",
+    { timeout: 90_000 },
+    guiLifecycle,
+  );
+  test(
+    "per-Canvas density and transient state restore present through native WebSocket/GLES",
+    { timeout: 120_000 },
+    presentedLifecycle,
+  );
+  test(
+    "a 100000-item VirtualList scrolls, anchors and restores through native WebSocket/GLES",
+    { timeout: 120_000 },
+    guiVirtualList,
+  );
+});
+
+async function guiFlow(context: TestContext) {
   await presented(
     "gui-flow",
     context.signal,
@@ -149,11 +178,9 @@ test("native flow spacing and cross alignment update completed GLES frames", {
       assert.equal(result.frames, 3);
     },
   );
-});
+}
 
-test("ordinary GUI declarations, batches, compare-and-set and persistence cross a real native connection", {
-  timeout: 90_000,
-}, async (context) => {
+async function guiLifecycle(context: TestContext) {
   await headless(
     "gui-lifecycle",
     context.signal,
@@ -168,11 +195,9 @@ test("ordinary GUI declarations, batches, compare-and-set and persistence cross 
       assert.equal(result.failedLargeBatchApplied, 18);
     },
   );
-});
+}
 
-test("per-Canvas density and transient state restore present through native WebSocket/GLES", {
-  timeout: 120_000,
-}, async (context) => {
+async function presentedLifecycle(context: TestContext) {
   const font = await fontBytes();
   await presented(
     "gui-presented-lifecycle",
@@ -191,11 +216,9 @@ test("per-Canvas density and transient state restore present through native WebS
       assert.equal(restored.frames.restoredPixels, 0);
     },
   );
-});
+}
 
-test("GUI pointer, keyboard and native text input route through native WebSocket/GLES", {
-  timeout: 180_000,
-}, async (context) => {
+async function guiInput(context: TestContext) {
   const font = await fontBytes();
   await presented(
     "gui-input",
@@ -207,11 +230,9 @@ test("GUI pointer, keyboard and native text input route through native WebSocket
       environment.evidence.record("gui input", result);
     },
   );
-});
+}
 
-test("a 100000-item VirtualList scrolls, anchors and restores through native WebSocket/GLES", {
-  timeout: 120_000,
-}, async (context) => {
+async function guiVirtualList(context: TestContext) {
   await presented(
     "gui-virtual-list",
     context.signal,
@@ -225,4 +246,4 @@ test("a 100000-item VirtualList scrolls, anchors and restores through native Web
       assert.equal(result.frames.header, 0);
     },
   );
-});
+}

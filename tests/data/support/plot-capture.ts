@@ -161,15 +161,30 @@ export function createPlotCapture(
       return frame;
     }) as PlotViewCapture;
     capture.afterMotion = async (label, client) => {
-      const start = await sample(client, view);
-      // HostSession advances presentation_time and every unpaused World's time
-      // by the same dt. Waiting from the post-draw upper bound prevents an early
-      // pair of identical eased-animation pixels from declaring completion.
-      await wait(client, start.after.time + 2);
+      // Only the final pixels matter here. A completed draw followed by a
+      // World clock observation bounds the start of the two-second transition
+      // without downloading an unused image or inspecting the whole World.
+      const before = await client.waitForFrame();
+      const drawn = await host.presentation.frame(view, {
+        afterOutputs: [view.binding.output],
+      });
+      const after = await client.waitForFrame();
+      const included = drawn.sources[0];
+      if (
+        drawn.sources.length !== 1 ||
+        !included ||
+        included.tick < before.tick ||
+        included.tick > after.tick ||
+        drawn.failedDrawCalls !== 0
+      )
+        throw new Error(
+          "Plot frame did not present the requested output within the observed ticks",
+        );
+      await wait(client, after.time + 2);
       const frame = image(await settled(host, view, [view.binding.output]));
       await save(label, frame);
       await record(`${label}-clock`, {
-        start: { before: start.before, after: start.after },
+        start: { before, after },
         end: await client.waitForFrame(),
       });
       return frame;

@@ -83,7 +83,10 @@ impl CanvasSystem {
         });
         let canvas = self.state.canvas;
         match logical_extent(canvas, selection, context.frame_context()) {
-            None => self.state.publication = None,
+            None => {
+                self.state.publication = None;
+                self.entry_storage.clear();
+            }
             Some(extent) => {
                 self.state.evaluated = Some(super::CanvasEvaluatedExtent {
                     extent,
@@ -204,7 +207,7 @@ impl CanvasSystem {
         }
         let walked = shown.as_ref().map_or(&order[..], |(walk, _)| &walk[..]);
         let layers = super::layers::CanvasLayers::resolve(world, walked);
-        let mut walk = CanvasWalk::new();
+        let mut walk = CanvasWalk::default();
         for (position, &entity) in walked.iter().enumerate() {
             let layer = layers.as_ref().map_or(0, |layers| layers.layer(position));
             let priority = layers
@@ -376,6 +379,10 @@ impl CanvasSystem {
         previous: Option<CanvasPublication>,
         changes: CanvasOutputChanges<'_>,
     ) -> u64 {
+        // Both whole walks and patches finish here, including a patch
+        // that had to restart as a whole walk.
+        self.entry_storage.finish_walk();
+
         let changed_input = changes.hits.is_some() || changes.plot_hits.is_some();
         let revision = if changes.layout
             || changes.entries.is_some()

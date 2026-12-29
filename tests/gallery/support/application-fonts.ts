@@ -32,6 +32,8 @@ export async function applicationFonts(app: DemoApplication) {
     entity(id).components.find((item) => item.component === component)!.fields;
   return {
     options: state.options,
+    sceneSkin: app.scene!.options.skin,
+    sceneFont: app.scene!.options.font,
     root: state.cameraPath[0]!.parent,
     sceneWorlds: state.sceneWorlds,
     button: button.id,

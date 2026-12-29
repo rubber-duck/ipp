@@ -339,6 +339,7 @@ impl TextRun<'_> {
 }
 
 /// Retained glyph quads of one text run sampling one atlas page, in painter order.
+#[derive(Default)]
 struct RetainedGlyphBatch {
     records: Vec<GuiGlyphRecord>,
     /// Union of the quads within the run's clip, grown by one atlas texel for the
@@ -705,14 +706,16 @@ fn empty_run() -> RetainedGlyphRun {
     }
 }
 
-/// Glyph quads of one atlas page, in the order they paint.
-struct PageBucket {
-    page_index: usize,
-    records: Vec<GuiGlyphRecord>,
-    /// Union of the quads' bounds.
-    bounds: [f32; 4],
-    /// Quad bounds and colours, kept only when the run mixes colours.
-    quads: Vec<([f32; 4], [f32; 4])>,
+// Keep short edits allocation-free without leaving a former long label's
+// capacity on every retained run. A single batch is limited to 256 glyphs.
+fn trim_spare<T>(values: &mut Vec<T>) {
+    if values.capacity() > values.len().max(4).saturating_mul(4) {
+        values.shrink_to_fit();
+    }
+}
+
+fn glyph_bounds([x0, y0, x1, y1]: [f32; 4]) -> [f32; 4] {
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
 /// Replace a run's batches with complete geometry grouped by atlas page.
@@ -734,7 +737,9 @@ fn rebuild_batches<D: RenderDevice>(
         .glyphs
         .iter()
         .all(|glyph| style.glyph_tint(glyph) == style.color);
-    let mut buckets: Vec<PageBucket> = Vec::new();
+    // Only the rebuilt prefix participates in page lookup and painter
+    // ordering. The old suffix supplies reusable storage by batch index.
+    let mut active = 0;
 
     for glyph in run.glyphs {
         let key = GlyphKey {
@@ -763,7 +768,8 @@ fn rebuild_batches<D: RenderDevice>(
         let y0 = origin_y + b[1] * unit * style.scale[1];
         let x1 = origin_x + b[2] * unit * style.scale[0];
         let y1 = origin_y + b[3] * unit * style.scale[1];
-        let bounds = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+        let rect = [x0, y0, x1, y1];
+        let bounds = glyph_bounds(rect);
         let clip = run.clip;
         if bounds[2] <= clip[0]
             || bounds[0] >= clip[2]
@@ -773,53 +779,55 @@ fn rebuild_batches<D: RenderDevice>(
             continue;
         }
 
-        let target = buckets
+        let batches = &record.batches[..active];
+        let target = batches
             .iter()
-            .rposition(|bucket| bucket.page_index == entry.page_index)
-            .filter(|&index| buckets[index].records.len() < MAX_BATCH_GLYPHS)
+            .rposition(|batch| batch.page_index == entry.page_index)
+            .filter(|&index| batches[index].records.len() < MAX_BATCH_GLYPHS)
             .filter(|&index| {
                 uniform
-                    || !buckets[index + 1..]
+                    || !batches[index + 1..]
                         .iter()
-                        .flat_map(|bucket| &bucket.quads)
-                        .any(|(other, other_color)| {
-                            *other_color != color
+                        .flat_map(|batch| &batch.records)
+                        .any(|quad| {
+                            let other = glyph_bounds(quad.rect);
+                            quad.color != color
                                 && other[0] < bounds[2]
                                 && bounds[0] < other[2]
                                 && other[1] < bounds[3]
                                 && bounds[1] < other[3]
                         })
             });
-        let bucket = match target {
-            Some(index) => &mut buckets[index],
-            None => {
-                buckets.push(PageBucket {
-                    page_index: entry.page_index,
-                    records: Vec::new(),
-                    bounds,
-                    quads: Vec::new(),
-                });
-                buckets.last_mut().expect("pushed bucket")
+
+        let batch = if let Some(index) = target {
+            &mut record.batches[index]
+        } else {
+            if active == record.batches.len() {
+                record.batches.push(RetainedGlyphBatch::default());
             }
+            let batch = &mut record.batches[active];
+            active += 1;
+            batch.records.clear();
+            batch.bounds = None;
+            batch.page_index = entry.page_index;
+            *revision += 1;
+            batch.revision = *revision;
+            stats.statistics.gui_rebuilds += 1;
+            batch
         };
 
-        // The corner at [x0, y0] samples [u0, v0] and the one at [x1, y1] samples
-        // [u1, v1], so a mirrored run mirrors its glyphs.
-        bucket.records.push(GuiGlyphRecord {
-            rect: [x0, y0, x1, y1],
+        // Preserve the original corners for sampling mirrored glyphs.
+        batch.records.push(GuiGlyphRecord {
+            rect,
             uv: entry.uv,
             color,
             clip: run.clip,
         });
-        bucket.bounds = [
-            bucket.bounds[0].min(bounds[0]),
-            bucket.bounds[1].min(bounds[1]),
-            bucket.bounds[2].max(bounds[2]),
-            bucket.bounds[3].max(bounds[3]),
-        ];
-        if !uniform {
-            bucket.quads.push((bounds, color));
-        }
+        let union = batch.bounds.get_or_insert(bounds);
+        union[0] = union[0].min(bounds[0]);
+        union[1] = union[1].min(bounds[1]);
+        union[2] = union[2].max(bounds[2]);
+        union[3] = union[3].max(bounds[3]);
     }
 
     // One texel of the band in logical units along each axis: about a projected pixel.
@@ -827,23 +835,21 @@ fn rebuild_batches<D: RenderDevice>(
         run.font_size * style.scale[0].abs() / f32::from(band),
         run.font_size * style.scale[1].abs() / f32::from(band),
     ];
-    record.batches.clear();
-    for bucket in buckets {
-        *revision += 1;
-        record.batches.push(RetainedGlyphBatch {
-            records: bucket.records,
-            bounds: clipped_bounds(bucket.bounds, run.clip).map(|bounds| {
+    record.batches.truncate(active);
+    trim_spare(&mut record.batches);
+    for batch in &mut record.batches {
+        trim_spare(&mut batch.records);
+        batch.bounds = batch
+            .bounds
+            .and_then(|bounds| clipped_bounds(bounds, run.clip))
+            .map(|bounds| {
                 [
                     bounds[0] - texel[0],
                     bounds[1] - texel[1],
                     bounds[2] + texel[0],
                     bounds[3] + texel[1],
                 ]
-            }),
-            page_index: bucket.page_index,
-            revision: *revision,
-        });
-        stats.statistics.gui_rebuilds += 1;
+            });
     }
 
     record.built_hash = Some(record.geometry_hash);

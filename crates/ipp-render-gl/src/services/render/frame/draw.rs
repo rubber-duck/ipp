@@ -1,6 +1,7 @@
 //! Frame submission: program demand, draw preparation and debug drawing.
 
 use super::super::assets::loaders::{GlMeshData, GlTextureData};
+use super::super::canvas::draw::CanvasRedraw;
 use super::super::materials::shader::RenderShaderConfig;
 use super::super::outputs::scene::{RenderScene, SceneDebug, SceneItem};
 use super::super::service::{BACKGROUND, prepared_model, prepared_normal};
@@ -9,6 +10,7 @@ use super::scratch::{RenderDrawItem as Item, RenderFrameScratch};
 use crate::{RenderDevice, RenderError, RenderService};
 use ipp_core::math;
 use ipp_core::services::asset_management::AssetKey;
+use ipp_render_scene::screen_damage::ScreenDamage;
 
 impl<D: RenderDevice> RenderService<D> {
     /// Observe only requested exact outputs in an otherwise ordinary selected draw.
@@ -35,6 +37,7 @@ impl<D: RenderDevice> RenderService<D> {
         &mut self,
         viewport: ipp_core::WorldViewport,
     ) -> Result<RenderFrameSummary, RenderError> {
+        self.root_damage = None;
         if viewport.width == 0
             || viewport.height == 0
             || viewport.width > i32::MAX as u32
@@ -81,6 +84,8 @@ impl<D: RenderDevice> RenderService<D> {
         #[cfg(feature = "instrumentation")]
         let _profile_context = host.profile_scope();
         #[cfg(feature = "instrumentation")]
+        let _draw_allocations = ipp_core::profiling::AllocationScope::render_draw();
+        #[cfg(feature = "instrumentation")]
         let _cpu_trace = ipp_core::profiling::CpuTraceScope::new("RenderService.draw");
         #[cfg(feature = "instrumentation")]
         self.gpu_begin_frame();
@@ -117,6 +122,9 @@ impl<D: RenderDevice> RenderService<D> {
         presentation_time: f64,
     ) -> Result<RenderFrameSummary, RenderError> {
         let (width, height) = (viewport.width, viewport.height);
+        // Consume on entry. Every early return, including a failed prepass,
+        // makes the following presentation paint the entire target.
+        let prior = self.root_damage.take();
         self.inclusions.reset_frame();
         self.generated_meshes.retain_live_worlds(host);
         self.plot_plane_caches.retain(|(world, _, _), cache| {
@@ -173,9 +181,30 @@ impl<D: RenderDevice> RenderService<D> {
                 RenderFrameWork::default()
             }
         };
-        self.device
-            .borrow_mut()
-            .begin_frame(width, height, &BACKGROUND)?;
+
+        let (next_damage, repaint) = if self.retain_root_canvas
+            && available.is_ok()
+            && selection.kind() == ipp_core::OutputKind::Canvas
+            && self.fullscreen_camera.is_none()
+        {
+            // Reject HTML and attachments. A changed size, output, resource
+            // or paint dependency starts a fresh, complete target.
+            ipp_render_scene::canvas::CanvasScene::new(host, selection, publication)
+                .and_then(|scene| ScreenDamage::prepare(prior, host, scene, [width, height], None))
+                .map(|(next, repaint)| (Some(next), repaint))
+                .unwrap_or_default()
+        } else {
+            (None, None)
+        };
+        // An empty paint set is ambiguous for deleted content. Rebuild the
+        // full image rather than treating it as a completed no-op.
+        let repaint = repaint.filter(|region| !region.indices.is_empty());
+        self.device.borrow_mut().begin_frame_region(
+            width,
+            height,
+            &BACKGROUND,
+            repaint.as_ref().map(|region| region.scissor),
+        )?;
         let result = available.and_then(|_| {
             if selection.kind() == ipp_core::OutputKind::Canvas {
                 let scene =
@@ -210,7 +239,13 @@ impl<D: RenderDevice> RenderService<D> {
                     // Scene depth must not reject the painter-ordered root GUI.
                     self.device.borrow_mut().clear_depth()?;
                 }
-                self.draw_canvas(
+                #[cfg(feature = "instrumentation")]
+                let _gpu_canvas = self.gpu_scope(
+                    super::super::gpu_profiling::RenderGpuScope::Canvas,
+                    Some(selection.world()),
+                    None,
+                );
+                self.draw_canvas_region(
                     &scene,
                     mvp,
                     scene.root_clip(),
@@ -218,6 +253,12 @@ impl<D: RenderDevice> RenderService<D> {
                     super::super::canvas::layering::CanvasLayering::FLAT,
                     viewport,
                     &mut work,
+                    None,
+                    repaint.as_ref().map(|region| CanvasRedraw {
+                        clip: region
+                            .logical_clip([width, height], [viewport.width, viewport.height]),
+                        indices: Some(&region.indices),
+                    }),
                 )?;
                 return Ok(work);
             }
@@ -251,6 +292,13 @@ impl<D: RenderDevice> RenderService<D> {
             .uploaded_bytes
             .saturating_add(self.uploads.take());
         self.publish_retained_surface_statistics(&mut work.statistics);
+
+        // A newly visible or deferred glyph still needs its complete atlas
+        // pass. Keep redrawing until this Canvas has a fully warmed frame.
+        if work.summary.failed_draw_calls == 0 && self.root_paint_ready() {
+            self.root_damage = next_damage;
+        }
+
         self.statistics = work.statistics;
         Ok(work.summary)
     }
@@ -278,9 +326,6 @@ impl<D: RenderDevice> RenderService<D> {
         viewport: ipp_core::WorldViewport,
         presentation_time: f64,
     ) -> Result<RenderFrameWork, RenderError> {
-        #[cfg(feature = "instrumentation")]
-        let _allocation_scope = ipp_core::profiling::AllocationScope::new(210, "gl.draw");
-
         let mut scratch = std::mem::take(&mut self.frame_scratch);
         let result = self.draw_prepared_items(
             world,
@@ -383,6 +428,12 @@ impl<D: RenderDevice> RenderService<D> {
                     .saturating_sub(lighting.shadows.len()) as u32,
             );
             if !lighting.shadows.is_empty() {
+                #[cfg(feature = "instrumentation")]
+                let _gpu_shadow = self.gpu_scope(
+                    super::super::gpu_profiling::RenderGpuScope::Shadow,
+                    Some(world.selection.world()),
+                    None,
+                );
                 self.draw_shadow_map(world, items, &customs, &lighting, &mut stats, scratch)?;
             }
 
@@ -442,6 +493,9 @@ impl<D: RenderDevice> RenderService<D> {
                 .chain(reflect.then_some(Item::ResolveReflections))
                 .chain(blended.iter().map(resolve))
                 .peekable();
+            #[cfg(feature = "instrumentation")]
+            let _gpu_camera =
+                self.gpu_camera_scope(world.selection.world(), !world.surfaces.is_empty());
 
             // Pass boundaries interrupt lookahead just like a change of material.
             let mut mirror = false;

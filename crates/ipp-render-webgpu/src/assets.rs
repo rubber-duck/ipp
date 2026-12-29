@@ -61,7 +61,10 @@ impl MeshBuffers {
         indices: &[u16],
         layout: MeshLayout,
     ) -> Option<Self> {
-        (!vertices.is_empty() && !indices.is_empty()).then(|| MeshBuffers {
+        if vertices.is_empty() || indices.is_empty() {
+            return None;
+        }
+        let buffers = MeshBuffers {
             layout,
             vertices: device
                 .device
@@ -72,6 +75,10 @@ impl MeshBuffers {
                 }),
             indices: Self::upload_indices(device, indices),
             count: indices.len() as u32,
-        })
+        };
+        device
+            .uploads
+            .add(std::mem::size_of_val(vertices) + std::mem::size_of_val(indices));
+        Some(buffers)
     }
 }

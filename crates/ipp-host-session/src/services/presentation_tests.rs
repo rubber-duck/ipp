@@ -9,6 +9,8 @@ struct Platform {
     input: super::super::gui_input::GuiHostInputService,
     surface: PresentationSurface,
     draws: Vec<OutputRef>,
+    busy: bool,
+    failed_draw_calls: u32,
     lost_during_draw: bool,
     prepared: Vec<Option<OutputRef>>,
     configured: Vec<WorldViewport>,
@@ -31,6 +33,8 @@ impl HostServices for Platform {
                 max_height: 4096,
             },
             draws: Vec::new(),
+            busy: false,
+            failed_draw_calls: 0,
             lost_during_draw: false,
             prepared: Vec::new(),
             configured: Vec::new(),
@@ -53,6 +57,10 @@ impl HostServices for Platform {
     fn configure_presentation(&mut self, viewport: WorldViewport) -> Result<(), PresentationError> {
         self.configured.push(viewport);
         Ok(())
+    }
+
+    fn presentation_ready(&mut self) -> Result<bool, HostPresentationFailure> {
+        Ok(!self.busy)
     }
 
     fn prepare_presentation(
@@ -90,7 +98,10 @@ impl HostServices for Platform {
                 observed.publication = Some(publication);
             }
         }
-        Ok(PresentationDrawSummary::default())
+        Ok(PresentationDrawSummary {
+            failed_draw_calls: self.failed_draw_calls,
+            ..Default::default()
+        })
     }
 }
 
@@ -497,6 +508,53 @@ fn rebind_cycle_and_stale_clear_do_not_relabel_pending_captures() {
 }
 
 #[test]
+fn busy_surface_keeps_captures_pending_without_advancing_or_blocking_expiry() {
+    let mut host = HostRuntime::new();
+    let binding = root(&mut host);
+    host.frame(0.0).unwrap();
+    let scheduler = crate::services::task_scheduler::TaskSchedulerService::new();
+    let mut platform = Platform::initialize(&mut host, &scheduler.schedulers()).unwrap();
+    let mut coordinator = PresentationCoordinator::default();
+    let view = select(&mut coordinator, &mut host, &mut platform, binding);
+    queue(&mut coordinator, &mut host, &mut platform, view, 2, true);
+
+    platform.busy = true;
+    coordinator.draw(&mut host, &mut platform, 0.0, Duration::ZERO);
+    assert!(platform.prepared.is_empty() && platform.draws.is_empty());
+    assert!(coordinator.take_completed().is_empty());
+    assert_eq!(coordinator.sequence, 0);
+    assert!(coordinator.take_capture(7, 2).is_none());
+
+    platform.busy = false;
+    coordinator.draw(&mut host, &mut platform, 0.0, Duration::ZERO);
+    assert_eq!(coordinator.sequence, 1);
+    assert_eq!(coordinator.take_completed().len(), 1);
+    assert_eq!(coordinator.take_capture(7, 2).unwrap().len(), 24);
+
+    platform.busy = true;
+    queue(&mut coordinator, &mut host, &mut platform, view, 3, true);
+    coordinator.draw(&mut host, &mut platform, 0.0, Duration::from_secs(60));
+    assert_eq!(
+        coordinator.take_completed(),
+        [(
+            7,
+            3,
+            PresentationResponse::Error(PresentationError::Timeout)
+        )]
+    );
+    queue(&mut coordinator, &mut host, &mut platform, view, 4, true);
+    coordinator.disconnect(7);
+    assert!(coordinator.pending.is_empty());
+    assert_eq!(coordinator.sequence, 1);
+
+    assert!(coordinator.deferred);
+    platform.surface.context += 1;
+    coordinator.draw(&mut host, &mut platform, 0.0, Duration::from_secs(60));
+    assert!(!coordinator.deferred);
+    assert!(coordinator.selected.is_none());
+}
+
+#[test]
 fn context_loss_during_readback_fences_completion_but_completed_bytes_survive_loss() {
     let mut host = HostRuntime::new();
     let binding = root(&mut host);
@@ -861,6 +919,64 @@ fn connected_surface() -> (crate::Host<Platform>, PresentationView, u64, WorldId
         panic!("view")
     };
     (host, view, session, WorldId(peer.output.world.id))
+}
+
+#[test]
+fn busy_presentation_yields_to_ingress_tasks_and_capture_expiry() {
+    let (mut host, view, _, peer) = connected_surface();
+    let budget = Duration::from_micros(100);
+    let now = Duration::ZERO;
+    assert_eq!(host.presentation_retry_wait(now, budget), Duration::ZERO);
+
+    host.services_mut().busy = true;
+    let tick = host.runtime_mut().world_mut(peer).unwrap().tick();
+    host.tick_worlds(0.0).unwrap();
+    assert_eq!(host.presentation_retry_wait(now, budget), budget);
+    assert_eq!(host.runtime_mut().world_mut(peer).unwrap().tick(), tick + 1);
+
+    let task = host.task_schedulers().host().spawn(async {});
+    assert_eq!(host.presentation_retry_wait(now, budget), Duration::ZERO);
+    host.progress_resources().unwrap();
+    assert!(task.is_finished());
+    assert_eq!(host.presentation_retry_wait(now, budget), budget);
+
+    control(
+        &mut host,
+        3,
+        HostRequestBody::Presentation(PresentationRequest::Frame {
+            view,
+            after_sequence: None,
+            publication: None,
+            capture: PresentationCapture::Display,
+            after_outputs: Vec::new(),
+        }),
+    );
+    assert_eq!(host.presentation_retry_wait(now, budget), Duration::ZERO);
+    host.tick_worlds(0.0).unwrap();
+    assert!(control_replies(&mut host).is_empty());
+
+    let remaining = Duration::from_micros(8);
+    assert_eq!(
+        host.presentation_retry_wait(FRAME_TIMEOUT - remaining, budget),
+        remaining
+    );
+    assert_eq!(
+        host.presentation_retry_wait(FRAME_TIMEOUT, budget),
+        Duration::ZERO
+    );
+    host.maintain_connections(FRAME_TIMEOUT);
+    assert!(matches!(
+        control_replies(&mut host)[0].body,
+        HostResponseBody::Presentation(PresentationResponse::Error(PresentationError::Timeout))
+    ));
+
+    host.services_mut().busy = false;
+    host.tick_worlds(0.0).unwrap();
+    assert_eq!(
+        host.presentation_retry_wait(FRAME_TIMEOUT, budget),
+        Duration::ZERO
+    );
+    assert_eq!(host.services_mut().draws.len(), 1);
 }
 
 #[test]

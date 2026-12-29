@@ -37,6 +37,56 @@ impl Staging {
     }
 }
 
+// A Metal frame flushes its single active batch before switching targets.
+// Only the cleared CPU arrays cross frame boundaries, never textures or programs.
+#[derive(Default)]
+pub(super) struct CanvasScratch {
+    stage: Staging,
+    vertices: Vec<CanvasVertex>,
+}
+
+impl CanvasScratch {
+    // A normal 64-quad batch occupies about 42 KiB. Allow larger triangulated
+    // and analytic batches, without retaining an exceptional frame indefinitely.
+    const MAX_BYTES: usize = 512 * 1024;
+
+    pub(super) fn begin(self) -> (Batch, Vec<CanvasVertex>) {
+        let batch = Batch {
+            stage: self.stage,
+            ..Default::default()
+        };
+
+        (batch, self.vertices)
+    }
+
+    pub(super) fn finish(batch: Batch, mut vertices: Vec<CanvasVertex>) -> Self {
+        let mut stage = batch.stage;
+        let bytes = (vertices.capacity() + stage.vertices.capacity()) * size_of::<CanvasVertex>()
+            + stage.paints.capacity() * size_of::<CanvasPaint>()
+            + stage.bindings.capacity() * size_of::<[u32; 4]>()
+            + stage.intersections.capacity() * size_of::<AnalyticDraw>()
+            + (stage.edges.capacity() + stage.parameters.capacity()) * size_of::<[f32; 4]>();
+
+        if bytes > Self::MAX_BYTES {
+            return Self::default();
+        }
+
+        stage.clear();
+        vertices.clear();
+        Self {
+            stage,
+            vertices,
+        }
+    }
+}
+
+// Inline recordings own their CPU payload for replay. Keep the transient
+// high-water capacity out of the recording and restore it after the run.
+pub(super) struct Recording {
+    batches: Vec<Batch>,
+    transient: Staging,
+}
+
 struct Packed {
     buffer: Buffer,
     ranges: [Range<usize>; 7],
@@ -54,6 +104,7 @@ pub(crate) struct Batch {
     depth: bool,
     analytic: bool,
     strip: bool,
+    gui: bool,
     count: u32,
     vertex_count: usize,
 }
@@ -68,6 +119,7 @@ where
 impl Batch {
     fn reset(&mut self) {
         self.stage.clear();
+        self.gui = false;
         self.count = 0;
         self.vertex_count = 0;
         self.path = None;
@@ -113,7 +165,7 @@ impl Batch {
                 };
                 for (bytes, r) in streams.iter().zip(&packed.ranges) {
                     if !bytes.is_empty() {
-                        uploads::write(&packed.buffer, r.start, bytes);
+                        frame.dev.write(&packed.buffer, r.start, bytes);
                     }
                 }
                 if record {
@@ -124,7 +176,11 @@ impl Batch {
                 }
             }
         }
-        self.draw_batch(frame, self.packed.as_ref().or(transient.as_ref()))
+        let drawn = self.draw_batch(frame, self.packed.as_ref().or(transient.as_ref()));
+        if drawn && self.gui {
+            frame.statistics.gui_allocations += 1;
+        }
+        drawn
     }
 
     fn draw_batch(&self, frame: &mut Frame, packed: Option<&Packed>) -> bool {
@@ -163,9 +219,9 @@ impl Batch {
                     uploads::fragment(encoder, slot, &p.buffer, offset)
                 };
             } else if !streams[i].is_empty() {
-                uploads::inline(encoder, is_vertex, slot, streams[i])
+                frame.dev.inline(encoder, is_vertex, slot, streams[i])
             } else if default {
-                uploads::inline(encoder, is_vertex, slot, &[0; 16])
+                frame.dev.inline(encoder, is_vertex, slot, &[0; 16])
             }
         };
         bind(0, true, 0, false);
@@ -190,7 +246,7 @@ impl Batch {
         if let Some(path) = &self.path {
             uploads::fragment(encoder, 2, path, 0)
         } else {
-            uploads::inline(encoder, false, 2, &[0; 16])
+            frame.dev.inline(encoder, false, 2, &[0; 16])
         }
         // SAFETY: Each strip instance addresses four prepared corners or one analytic cover.
         // A clipped triangle list uses a single instance and its own vertex count.
@@ -210,12 +266,39 @@ impl Batch {
                 );
             }
         }
+        if self.gui {
+            frame.statistics.gui_batches += 1;
+        }
         frame.merged += self.count - 1;
         true
     }
 }
 
+impl Object {
+    /// Only packed recordings retain GPU storage. The recording budget also
+    /// includes CPU-side structures and inline shader arguments.
+    pub(crate) fn retained_gui_bytes(&self) -> usize {
+        let Self::Recording(batches) = self else {
+            return 0;
+        };
+        batches
+            .iter()
+            .filter(|batch| batch.gui)
+            .filter_map(|batch| batch.packed.as_ref())
+            .map(|packed| packed.buffer.length())
+            .sum()
+    }
+}
+
 impl Frame {
+    /// A box or glyph submitted to the current batch. A text primitive can
+    /// span multiple batches but only regenerates its run geometry once.
+    pub(crate) fn gui_submission(&mut self, first: bool) {
+        debug_assert_ne!(self.batch.count, 0);
+        self.batch.gui = true;
+        self.statistics.gui_rebuilds += u32::from(first);
+    }
+
     pub(super) fn flush(&mut self) -> bool {
         if self.failed || self.batch.count == 0 {
             return !self.failed;
@@ -227,7 +310,7 @@ impl Frame {
             return false;
         }
         if let Some(r) = &mut self.recording {
-            r.push(batch)
+            r.batches.push(batch)
         } else {
             batch.reset();
             self.batch = batch;
@@ -239,13 +322,20 @@ impl Frame {
         if self.recording.is_some() || !self.flush() {
             return false;
         }
-        self.recording = Some(Vec::new());
+        self.recording = Some(Recording {
+            batches: Vec::new(),
+            transient: mem::take(&mut self.batch.stage),
+        });
         true
     }
 
     pub(crate) fn end_canvas_record(&mut self) -> Option<(Object, usize)> {
         let ok = self.flush();
-        let batches = self.recording.take()?;
+        let Recording {
+            batches,
+            transient,
+        } = self.recording.take()?;
+        self.batch.stage = transient;
         let bytes = batches.iter().map(Batch::bytes).sum();
         ok.then_some((Object::Recording(batches), bytes))
     }
@@ -261,6 +351,11 @@ impl Frame {
             if !b.draw_batch(self, b.packed.as_ref()) {
                 self.failed = true;
                 return false;
+            }
+            // Small recordings keep their payload on the CPU and write
+            // it again via setBytes. Packed batches reuse the GPU range.
+            if b.gui && b.packed.is_none() {
+                self.statistics.gui_allocations += 1;
             }
         }
         true
@@ -417,3 +512,7 @@ impl Frame {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_tests.rs"]
+mod tests;

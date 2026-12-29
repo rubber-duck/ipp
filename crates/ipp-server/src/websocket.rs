@@ -125,6 +125,46 @@ impl ConnectionWaiter {
         }
         Poll::Pending
     }
+
+    async fn wait(
+        &mut self,
+        stream: &async_io::Async<TcpStream>,
+        readable: bool,
+        blocked_since: Option<Instant>,
+        timeout: Option<Instant>,
+    ) -> Result<(), String> {
+        futures_lite::future::or(
+            async {
+                if readable {
+                    // A Host wake can win with no input. Drop this registration
+                    // with the losing future so the next wait rearms the socket.
+                    stream.readable().await.map_err(|error| error.to_string())
+                } else if blocked_since.is_some() {
+                    std::future::poll_fn(|cx| stream.poll_writable(cx))
+                        .await
+                        .map_err(|error| error.to_string())
+                } else {
+                    std::future::pending().await
+                }
+            },
+            futures_lite::future::or(
+                async {
+                    std::future::poll_fn(|cx| self.poll(cx))
+                        .await
+                        .map_err(str::to_string)
+                },
+                async {
+                    if let Some(timeout) = timeout {
+                        async_io::Timer::at(timeout).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+    }
 }
 
 impl Drop for ConnectionWaiter {
@@ -225,6 +265,7 @@ struct HostConnectionOutput {
     failures: Sender<String>,
     pending: Option<ReliableResponse>,
     inflight: VecDeque<ResponseLease>,
+    sent_before_draw: usize,
     acknowledged: u64,
     completed: Arc<AtomicU64>,
     released: Arc<AtomicBool>,
@@ -233,6 +274,31 @@ struct HostConnectionOutput {
     ingress: Receiver<HostConnectionMessage>,
     queued: Arc<AtomicUsize>,
     throttled: Arc<AtomicBool>,
+}
+
+impl HostConnectionOutput {
+    /// Queue one reliable response without waiting. A full socket retains
+    /// its head response and lease until the next opportunity to flush.
+    fn forward(&mut self, reply: ReliableResponse) -> Result<bool, ()> {
+        debug_assert!(self.pending.is_none());
+        let (bytes, lease) = reply.into_parts();
+        match self.sender.try_send(bytes) {
+            Ok(()) => {
+                self.inflight.push_back(lease);
+                self.notify.notify();
+                Ok(true)
+            }
+            Err(error) => {
+                let closed = matches!(error, TrySendError::Closed(_));
+                self.pending = Some(ReliableResponse::from_parts(error.into_inner(), lease));
+                if closed {
+                    Err(())
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
 }
 
 // Shared production coordination used by the listener and transport test driver.
@@ -285,6 +351,7 @@ impl<P: HostServices> NativeConnectionHost<P> {
                             failures,
                             pending: None,
                             inflight: VecDeque::new(),
+                            sent_before_draw: 0,
                             acknowledged: 0,
                             completed,
                             released,
@@ -345,7 +412,28 @@ impl<P: HostServices> NativeConnectionHost<P> {
                 self.host.close_connection(id);
             }
         }
-        for (id, error) in self.host.tick_worlds(dt)? {
+        let outputs = &mut self.outputs;
+        let failures = self
+            .host
+            .tick_worlds_with_input_output(dt, |id, responses| {
+                let Some(output) = outputs.get_mut(&id) else {
+                    return;
+                };
+                // Never bypass an older response waiting for socket capacity.
+                if output.failed || output.pending.is_some() {
+                    return;
+                }
+
+                for reply in responses.take(OUTPUT_MESSAGES - output.sent_before_draw) {
+                    if !matches!(output.forward(reply), Ok(true)) {
+                        // A blocked or closed socket is handled at the ordinary
+                        // flush boundary, outside the Host's frame.
+                        break;
+                    }
+                    output.sent_before_draw += 1;
+                }
+            })?;
+        for (id, error) in failures {
             if let Some(output) = self.outputs.get_mut(&id) {
                 output.failed = true;
                 output.pending = None;
@@ -355,6 +443,26 @@ impl<P: HostServices> NativeConnectionHost<P> {
             self.host.close_connection(id);
         }
         Ok(())
+    }
+
+    fn presentation_retry_wait(&self, last_frame: Instant, now: Instant) -> Duration {
+        // Count evaluation and output work against the retry interval. A slow
+        // turn, including work for another World, already gave the GPU time.
+        let budget = PRESENTATION_RETRY.saturating_sub(now.duration_since(last_frame));
+        let wait = self
+            .host
+            .presentation_retry_wait(now.duration_since(self.started), budget);
+        if !wait.is_zero()
+            && self.outputs.values().any(|output| {
+                !output.failed
+                    && !output.throttled.load(Ordering::Acquire)
+                    && !output.ingress.is_empty()
+            })
+        {
+            return Duration::ZERO;
+        }
+
+        wait
     }
 
     fn flush(&mut self) {
@@ -371,7 +479,8 @@ impl<P: HostServices> NativeConnectionHost<P> {
             if output.failed {
                 continue;
             }
-            for _ in 0..OUTPUT_MESSAGES {
+            let sent = std::mem::take(&mut output.sent_before_draw);
+            for _ in sent..OUTPUT_MESSAGES {
                 let Some(bytes) = output
                     .pending
                     .take()
@@ -379,17 +488,10 @@ impl<P: HostServices> NativeConnectionHost<P> {
                 else {
                     break;
                 };
-                let (bytes, lease) = bytes.into_parts();
-                match output.sender.try_send(bytes) {
-                    Ok(()) => {
-                        output.inflight.push_back(lease);
-                        output.notify.notify();
-                    }
-                    Err(TrySendError::Full(bytes)) => {
-                        output.pending = Some(ReliableResponse::from_parts(bytes, lease));
-                        break;
-                    }
-                    Err(TrySendError::Closed(_)) => {
+                match output.forward(bytes) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(()) => {
                         closed.push(id);
                         break;
                     }
@@ -483,6 +585,16 @@ pub fn serve_with<P: HostServices>(
     options: ServeOptions,
     ready: impl FnOnce(std::net::SocketAddr) -> io::Result<()>,
 ) -> io::Result<()> {
+    serve_with_services::<P>(listener, options, |address, _| ready(address))
+}
+
+/// As [`serve_with`], exposing the initialized platform services while
+/// publishing readiness so the Host may connect a presentation observer.
+pub fn serve_with_services<P: HostServices>(
+    listener: TcpListener,
+    options: ServeOptions,
+    ready: impl FnOnce(std::net::SocketAddr, &mut P) -> io::Result<()>,
+) -> io::Result<()> {
     let log_level = crate::diagnostics::level_from_env()?;
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(io::Error::new(
@@ -555,7 +667,7 @@ pub fn serve_with<P: HostServices>(
         }
     });
     let mut connection_tasks: Vec<TaskHandle<()>> = Vec::new();
-    ready(address)?;
+    ready(address, host.host.services_mut())?;
     let frame_interval = if options.uncapped {
         Duration::ZERO
     } else {
@@ -600,9 +712,12 @@ pub fn serve_with<P: HostServices>(
                 .map_err(|_| io::Error::other("session identity space exhausted"))?;
             let events = events.clone();
             let thread = host_thread.clone();
+            let wake_on_progress = !options.uncapped;
             connection_tasks.push(io.spawn(async move {
                 let _guard = guard;
-                if let Err(error) = connection(stream, session_id, &events, thread).await {
+                if let Err(error) =
+                    connection(stream, session_id, &events, thread, wake_on_progress).await
+                {
                     crate::diagnostics::install(log_level, session_id);
                     diagnostic!(
                         Error,
@@ -638,11 +753,19 @@ pub fn serve_with<P: HostServices>(
             host.tick(dt).map_err(io::Error::other)?;
         }
         host.flush();
+        let finished = Instant::now();
         if frame_due {
-            next_frame = advance_frame_deadline(next_frame, Instant::now(), frame_interval);
+            next_frame = advance_frame_deadline(next_frame, finished, frame_interval);
         }
         if !frame_interval.is_zero() {
             std::thread::park_timeout(next_frame.saturating_duration_since(Instant::now()));
+        } else if accepted_connections.is_empty() && incoming.is_empty() {
+            let wait = host.presentation_retry_wait(last_frame, finished);
+            if !wait.is_zero() {
+                // Ingress, reliable replies and Host tasks all unpark this
+                // thread. A wake between inspection and park leaves a token.
+                std::thread::park_timeout(wait);
+            }
         }
     }
 }
@@ -652,6 +775,7 @@ async fn connection(
     session_id: u64,
     events: &Sender<HostConnectionEvent>,
     host_thread: std::thread::Thread,
+    wake_on_progress: bool,
 ) -> Result<(), String> {
     let released = Arc::new(AtomicBool::new(false));
     let _output_lifetime = SocketOutputLifetime {
@@ -795,8 +919,12 @@ async fn connection(
             Err(error) => return Err(error.to_string()),
         };
         if flushed {
-            completed.store(submitted, Ordering::Release);
-            host_thread.unpark();
+            // Avoid waking the uncapped loop for an empty flush. A blocked
+            // socket that recovered must release its Host leases promptly.
+            if wake_on_progress || blocked_since.is_some() {
+                completed.store(submitted, Ordering::Release);
+                host_thread.unpark();
+            }
             blocked_since = None;
             for _ in 0..OUTPUT_MESSAGES {
                 let reply = match responses.try_recv() {
@@ -808,6 +936,11 @@ async fn connection(
                 submitted = submitted
                     .checked_add(1)
                     .ok_or("socket delivery identity exhausted")?;
+                // Each evaluation produces another supersedable progress
+                // message. Waking an uncapped Host on its own progress would
+                // turn a full GPU queue into a continuous retry loop. The
+                // next turn reclaims its one lease within the retry budget.
+                let wake = wake_on_progress || !matches!(reply, ResponseBytes::Frame(_));
                 let bytes = match reply {
                     ResponseBytes::Owned(bytes) => bytes.into(),
                     ResponseBytes::Frame(bytes) => {
@@ -821,7 +954,9 @@ async fn connection(
                 match socket.send(Message::Binary(bytes)) {
                     Ok(()) => {
                         completed.store(submitted, Ordering::Release);
-                        host_thread.unpark();
+                        if wake {
+                            host_thread.unpark();
+                        }
                     }
                     // This frame is already retained by Tungstenite: do not resend.
                     Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -859,41 +994,9 @@ async fn connection(
             // No periodic connection polling: only readiness and Host notifications.
             blocked_since.map(|since| since + Duration::from_secs(30))
         };
-        futures_lite::future::or(
-            async {
-                // A connection has exactly one I/O task. Use the reactor's
-                // persistent single-task slot, retaining read interest when a
-                // Host notification wins this race without any socket input.
-                let stream = &socket.get_ref().stream;
-                if readable {
-                    std::future::poll_fn(|cx| stream.poll_readable(cx))
-                        .await
-                        .map_err(|error| error.to_string())
-                } else if blocked_since.is_some() {
-                    std::future::poll_fn(|cx| stream.poll_writable(cx))
-                        .await
-                        .map_err(|error| error.to_string())
-                } else {
-                    std::future::pending().await
-                }
-            },
-            futures_lite::future::or(
-                async {
-                    std::future::poll_fn(|cx| notified.poll(cx))
-                        .await
-                        .map_err(str::to_string)
-                },
-                async {
-                    if let Some(timeout) = timeout {
-                        async_io::Timer::at(timeout).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                    Ok(())
-                },
-            ),
-        )
-        .await?;
+        notified
+            .wait(&socket.get_ref().stream, readable, blocked_since, timeout)
+            .await?;
     }
 }
 
@@ -916,6 +1019,8 @@ async fn wait_socket(stream: &BudgetedStream, deadline: Instant) -> Result<(), S
 }
 
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+/// Maximum uncapped retry interval when the selected device is full.
+const PRESENTATION_RETRY: Duration = Duration::from_micros(100);
 #[cfg(test)]
 const IO_POLL_INTERVAL: Duration = Duration::from_millis(2);
 

@@ -1886,6 +1886,27 @@ fn a_retained_box_can_grow_and_lose_its_only_paint() {
 }
 
 #[test]
+fn changed_box_reuses_storage_and_replaces_the_tinted_paint() {
+    let device = Rc::new(RefCell::new(MockGuiDevice::default()));
+    let mut cache = GuiBatchRenderCache::new(device);
+    let mut boxes = box_run(1..=1);
+    draw_run_frame(&mut cache, &boxes, RUN_CLIP);
+    let records = &cache.cpu_primitives.values().next().unwrap().records;
+    assert_eq!(records.capacity(), 1);
+    let ptr = records.as_ptr();
+
+    for red in [0.25, 0.75, 0.1] {
+        set_fill(&mut boxes[0], red);
+        let stats = draw_run_frame(&mut cache, &boxes, RUN_CLIP);
+        assert_eq!(stats.statistics.gui_rebuilds, 1);
+        let records = &cache.cpu_primitives.values().next().unwrap().records;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records.as_ptr(), ptr);
+        assert_eq!(records[0].color0[0], red * 0.2);
+    }
+}
+
+#[test]
 fn large_runs_split_into_bounded_batches_at_identity_boundaries() {
     let device = Rc::new(RefCell::new(MockGuiDevice::default()));
     let mut cache = GuiBatchRenderCache::new(device.clone());

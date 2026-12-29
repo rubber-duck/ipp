@@ -16,17 +16,39 @@ from .processes import blender
 
 OUTPUT = ROOT / "target/blender"
 SOURCE = ROOT / "integrations/blender/ipp_blender"
+WHEELS = OUTPUT / "wheels"
+PLATFORMS = {
+    ("Linux", "x86_64"): "linux-x64",
+    ("Darwin", "arm64"): "macos-arm64",
+}
+
+
+def extension_platform() -> str | None:
+    # Catalog discovery must also work on machines that cannot package the addon.
+    return PLATFORMS.get((platform.system(), platform.machine()))
+
+
+def archive_path() -> Path:
+    return OUTPUT / f"ipp_blender-0.1.0-{extension_platform() or 'unsupported'}.zip"
+
+
+def wheel_lock() -> dict[str, str]:
+    target = extension_platform()
+    if not target:
+        raise ValueError("Blender packaging requires Linux x64 or Apple Silicon macOS")
+    return json.loads((SOURCE.parent / f"wheels-{target}.json").read_text())
+
+
+def verify_wheels(lock: dict[str, str]) -> None:
+    for name, digest in lock.items():
+        if hashlib.sha256((WHEELS / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Wheel checksum mismatch: {name}")
 
 
 def prepare() -> dict[str, str]:
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-        raise SystemExit(
-            "The initial wheel lock targets Linux x64 / Blender Python 3.13"
-        )
-    wheels = OUTPUT / "wheels"
-    wheels.mkdir(parents=True, exist_ok=True)
-    lock = json.loads((ROOT / "integrations/blender/wheels-linux-x64.json").read_text())
-    if not all((wheels / name).is_file() for name in lock):
+    lock = wheel_lock()
+    WHEELS.mkdir(parents=True, exist_ok=True)
+    if not all((WHEELS / name).is_file() for name in lock):
         subprocess.run(
             [
                 sys.executable,
@@ -34,7 +56,7 @@ def prepare() -> dict[str, str]:
                 "pip",
                 "download",
                 "--dest",
-                str(wheels),
+                str(WHEELS),
                 "--python-version",
                 "3.13",
                 "--only-binary=:all:",
@@ -43,14 +65,11 @@ def prepare() -> dict[str, str]:
             ],
             check=True,
         )
-    for name, digest in lock.items():
-        path = wheels / name
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise SystemExit(f"Wheel checksum mismatch: {name}")
+    verify_wheels(lock)
     dependencies = OUTPUT / "dependencies"
     dependencies.mkdir(parents=True, exist_ok=True)
     for name in lock:
-        with zipfile.ZipFile(wheels / name) as archive:
+        with zipfile.ZipFile(WHEELS / name) as archive:
             archive.extractall(dependencies)
     return lock
 
@@ -60,12 +79,12 @@ def package() -> None:
     manifest = (SOURCE / "blender_manifest.toml").read_text()
     # Top-level wheel/platform keys must precede the permissions table.
     metadata = (
-        'platforms = ["linux-x64"]\nwheels = [\n'
+        f'platforms = ["{extension_platform()}"]\nwheels = [\n'
         + "".join(f'  "./wheels/{name}",\n' for name in lock)
         + "]\n\n"
     )
     manifest = manifest.replace("[permissions]", metadata + "[permissions]")
-    destination = OUTPUT / "ipp_blender-0.1.0-linux-x64.zip"
+    destination = archive_path()
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in SOURCE.rglob("*"):
             if (
@@ -76,7 +95,7 @@ def package() -> None:
                 archive.write(path, path.relative_to(SOURCE))
         archive.writestr("blender_manifest.toml", manifest)
         for name in lock:
-            archive.write(OUTPUT / "wheels" / name, f"wheels/{name}")
+            archive.write(WHEELS / name, f"wheels/{name}")
     print(destination)
 
 

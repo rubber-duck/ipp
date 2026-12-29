@@ -1,4 +1,4 @@
-name: Native macOS window and CEF
+name: Native macOS window and browser rendering
 on:
   pull_request:
     paths:
@@ -17,6 +17,16 @@ on:
       - "tests/rendering/metal-camera.native.test.ts"
       - "tests/rendering/webgpu-camera.native.test.ts"
       - "tests/rendering/metal-cef.native.test.ts"
+      - "tests/rendering/metal-browser.native.test.ts"
+      - "tests/rendering/scenarios/metal-browser.ts"
+      - "tests/rendering/metal-webkit.native.test.ts"
+      - "tests/rendering/metal-webkit-input.test.mjs"
+      - "tests/gallery/cockpit.native.test.ts"
+      - "tests/gallery/drivers/native-cockpit.ts"
+      - "tests/gallery/scenarios/cockpit-native-browser.ts"
+      - "tests/rendering/scenarios/metal-webkit.ts"
+      - "tests/rendering/fixtures/metal-webkit/**"
+      - "examples/ios-gallery/web/**"
       - "tests/rendering/scenarios/metal-composition.ts"
       - "tests/rendering/scenarios/metal-camera.ts"
       - "tests/rendering/scenarios/metal-canvas-retention.ts"
@@ -67,7 +77,7 @@ jobs:
           done
           echo "IPP_EGL_LIBRARY_DIR=$ipp_angle/lib" >> "$GITHUB_ENV"
       - name: Exercise native window and offscreen clients
-        run: python tools/ipp.py regression --only test:native-window:macos --only test:shared-host:native --only test:native-cef:macos --only test:webgpu-camera:native --only test:metal-camera:native --only test:plots:ordering-metal --only test:metal-cef:macos
+        run: python tools/ipp.py regression --only test:native-window:macos --only test:shared-host:native --only test:native-cef:macos --only test:webgpu-camera:native --only test:metal-camera:native --only test:plots:ordering-metal --only test:metal-cef:macos --only test:metal-browser:macos --only test:metal-webkit:macos --only test:metal-webkit:input --only test:metal-webkit:cockpit --only test:native-cef:cockpit
       - name: Preserve frame and failure evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -78,8 +88,12 @@ jobs:
             target/integration-artifacts/plots/
             target/integration-artifacts/native-window/
             target/integration-artifacts/native-cef/
+            target/integration-artifacts/metal-webkit-input/
+            target/integration-artifacts/ipp-integration-native-cockpit-browser-*/
             target/integration-artifacts/shared-host/
             target/integration-artifacts/ipp-integration-metal-cef-*/
+            target/integration-artifacts/ipp-integration-metal-browser-*/
+            target/integration-artifacts/ipp-integration-metal-webkit-*/
             target/integration-artifacts/ipp-integration-webgpu-camera-*/
             target/integration-artifacts/ipp-integration-metal-host-*/
             target/integration-artifacts/ipp-integration-metal-host-instrumentation-*/

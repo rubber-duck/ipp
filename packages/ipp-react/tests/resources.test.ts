@@ -353,7 +353,19 @@ test("immutable asset inputs encode only after data or encoder identity changes"
   };
   assert.equal(tree.describe().signature, first.signature);
   assert.equal(calls, 3);
+  assert.equal(tree.describe().assets[0]!.bytes, first.assets[0]!.bytes);
+  assert.equal(calls, 3, "the replacement encoder is now cached");
+
+  const changed = new Uint8Array([0, 1, 2, 4, 0]);
+  asset.props = { ...asset.props, data: changed.subarray(1, 4) };
+  const lastByte = tree.describe();
+  assert.notEqual(lastByte.signature, first.signature);
+  assert.notEqual(lastByte.assets[0]!.bytes, first.assets[0]!.bytes);
+  changed[3] = 9;
+  assert.deepEqual([...lastByte.assets[0]!.bytes], [1, 2, 4]);
+  assert.equal(calls, 4);
+
   asset.props = { ...asset.props, data: new Uint8Array([4]) };
   assert.notEqual(tree.describe().signature, first.signature);
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
 });

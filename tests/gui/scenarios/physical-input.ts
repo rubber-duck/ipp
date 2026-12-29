@@ -247,7 +247,7 @@ export async function preparePhysicalInput(
     return {
       width: 96,
       height: 64,
-      pixels: [...new Uint8Array(capture.pixels)],
+      pixels: new Uint8Array(capture.pixels),
       sequence: capture.sequence,
       publication: capture.publication,
     };
@@ -660,7 +660,7 @@ export async function preparePhysicalInput(
           return {
             width: 96,
             height: 64,
-            pixels: [...pixels],
+            pixels,
             sequence: capture.sequence,
             publication: capture.publication,
           };
@@ -671,11 +671,21 @@ export async function preparePhysicalInput(
       }
     },
     async observed(expected: number) {
+      // Enter can leave the button the same colour. A matching frame alone
+      // does not establish that the routed press reached the observer.
+      const presses = () =>
+        effects.filter((effect) => effect.effect.kind === "pressed").length;
+      const deadline = performance.now() + 10_000;
+      while (
+        presses() < expected &&
+        failures.length === 0 &&
+        performance.now() < deadline
+      )
+        await host.presentation.frame(view);
       const page = await fieldsOf(childClient, aliasId(authored, 2), control);
       check(
-        effects.filter((effect) => effect.effect.kind === "pressed").length ===
-          expected,
-        `Wrong routed press count: ${effects.map((effect) => effect.effect.kind)}`,
+        presses() === expected,
+        `Expected ${expected} routed presses: ${effects.map((effect) => effect.effect.kind)}; failures=${failures}`,
       );
       check(
         effects.every(

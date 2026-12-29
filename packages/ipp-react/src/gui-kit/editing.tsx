@@ -118,7 +118,7 @@ export function OtpInput({
     if (complete) onComplete?.(code);
   }
   return (
-    <Column id={id}>
+    <Column id={id} gap="label">
       <TextField
         {...props}
         id={`${id}/code`}

@@ -22,6 +22,12 @@ function rotateQuaternion(
   { qx = 0, qy = 0, qz = 0, qw = 1 }: TransformProps,
   [x, y, z]: Vec3,
 ): Vec3 {
+  assert.ok(
+    typeof qx === "number" &&
+      typeof qy === "number" &&
+      typeof qz === "number" &&
+      typeof qw === "number",
+  );
   const tx = 2 * (qy * z - qz * y);
   const ty = 2 * (qz * x - qx * z);
   const tz = 2 * (qx * y - qy * x);
@@ -80,8 +86,11 @@ test("Transform distinguishes an explicit zero Euler rotation from omitted rotat
   const quarterTurn = Transform({ ry: Math.PI / 2 }).props;
   assert.equal(quarterTurn.qx, 0);
   assert.equal(quarterTurn.qz, 0);
-  assert.ok(Math.abs(quarterTurn.qy! - Math.SQRT1_2) < 1e-12);
-  assert.ok(Math.abs(quarterTurn.qw! - Math.SQRT1_2) < 1e-12);
+  assert.ok(
+    typeof quarterTurn.qy === "number" && typeof quarterTurn.qw === "number",
+  );
+  assert.ok(Math.abs(quarterTurn.qy - Math.SQRT1_2) < 1e-12);
+  assert.ok(Math.abs(quarterTurn.qw - Math.SQRT1_2) < 1e-12);
 });
 
 test("Transform rejects every mixed Euler/quaternion field combination, including zero", () => {

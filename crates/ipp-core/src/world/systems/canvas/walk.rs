@@ -206,6 +206,7 @@ struct CanvasWalkFrame {
 }
 
 /// One walk over a range of the canvas's tree order and its output there.
+#[derive(Default)]
 pub(super) struct CanvasWalk {
     presentation: crate::systems::hierarchy::PresentationEligibility,
     stack: Vec<CanvasWalkFrame>,
@@ -227,27 +228,21 @@ pub(super) struct CanvasWalk {
 }
 
 impl CanvasWalk {
-    /// A walk of the whole canvas.
-    pub fn new() -> Self {
-        Self::at(0, CanvasWalkMarks::default())
-    }
-
-    /// A walk starting at walk position `first`, whose output follows `base`.
-    pub fn at(first: usize, base: CanvasWalkMarks) -> Self {
-        Self {
-            presentation: Default::default(),
-            stack: Vec::new(),
-            base,
-            first,
-            entries: Vec::new(),
-            hits: Vec::new(),
-            plot_hits: Vec::new(),
-            controls: Vec::new(),
-            overlays: Vec::new(),
-            records: Vec::new(),
-            bounds: Vec::new(),
-            layout_changed: false,
-        }
+    /// Re-enter a disjoint subtree during the same evaluation. Unwinding
+    /// leaves seeded ancestors on the stack. Only the eligibility memo can
+    /// be shared across roots, since they read the same World inputs.
+    pub fn restart(&mut self, first: usize, base: CanvasWalkMarks) {
+        self.stack.clear();
+        self.first = first;
+        self.base = base;
+        self.entries.clear();
+        self.hits.clear();
+        self.plot_hits.clear();
+        self.controls.clear();
+        self.overlays.clear();
+        self.records.clear();
+        self.bounds.clear();
+        self.layout_changed = false;
     }
 
     /// Seed the stack with an ancestor of the walked range from its record.
@@ -481,26 +476,28 @@ impl CanvasSystem {
             content_placement.position[0] += mapping.content_offset[0] * placed.scale[0];
             content_placement.position[1] += mapping.content_offset[1] * placed.scale[1];
         }
+
         if let Some(mapping) = mapping
-            && world
-                .components
-                .canvas_bounds(entity.index() as usize)
-                .is_some()
+            && let Some(current) = world.components.canvas_bounds(entity.index() as usize)
         {
             let bounds = placed.canvas_bounds([0.0, 0.0, mapping.size[0], mapping.size[1]]);
-            walk.bounds.push((
-                entity,
-                placed.observed_bounds(
-                    mapping.size,
-                    [
-                        bounds[0],
-                        bounds[1],
-                        bounds[2] - bounds[0],
-                        bounds[3] - bounds[1],
-                    ],
-                ),
-            ));
+            let observed = placed.observed_bounds(
+                mapping.size,
+                [
+                    bounds[0],
+                    bounds[1],
+                    bounds[2] - bounds[0],
+                    bounds[3] - bounds[1],
+                ],
+            );
+
+            // Text edits in fixed-size fields usually leave the layout box
+            // untouched. Skip staging a write the System would discard.
+            if *current != observed {
+                walk.bounds.push((entity, observed));
+            }
         }
+
         let control =
             gui.and_then(|_| controls::identity::entity_control(world, &world.state, entity));
         let paint = paint_target(world, entity);
@@ -1018,12 +1015,18 @@ impl CanvasSystem {
                 };
                 let material_revision = revision;
                 let entry = geometry.as_ref().map(|geometry| {
-                    Arc::new(CanvasPaintEntry::Primitive {
+                    #[cfg(feature = "instrumentation")]
+                    let _allocations =
+                        crate::profiling::AllocationScope::new(233, "canvas.leaf-entry");
+
+                    let next = CanvasPaintEntry::Primitive {
                         geometry_revision,
                         material_revision,
                         primitive: geometry.primitive(style, leaf_paint),
                         space: placed.space.clone(),
-                    })
+                    };
+                    self.entry_storage
+                        .replace(previous.and_then(|leaf| leaf.entry), next)
                 });
                 CanvasPreparedLeaf {
                     layout_size,

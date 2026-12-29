@@ -1,3 +1,4 @@
+import type { PaintImage } from "../support/paint-types.js";
 import { createRef, Suspense } from "react";
 import {
   canvasOutput,
@@ -61,13 +62,7 @@ export async function guiPresentationRetention(
     onError: (error) => errors.push(error),
   });
   const input = createRef<GuiControlHandle>();
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const report: string[] = [];
   let binding: RootBinding | undefined;
   let suspended = false;
@@ -208,7 +203,7 @@ export async function guiPresentationRetention(
           label,
           width: extent[0],
           height: extent[1],
-          pixels: Array.from(pixels),
+          pixels,
           sequence,
         });
         return pixels;

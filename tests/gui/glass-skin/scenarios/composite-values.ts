@@ -9,13 +9,6 @@ import type { GlassSkinEnvironment } from "./glass-skin.js";
 import type { RgbaImage } from "../../../../tools/shared-host/images.js";
 import { valuesSpecimen } from "../composites/values-specimen.js";
 
-function base64(bytes: Uint8Array) {
-  let result = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    result += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(result);
-}
-
 function differences(a: RgbaImage, b: RgbaImage) {
   let changedPixels = 0,
     responsePixels = 0,
@@ -52,7 +45,7 @@ export async function exerciseGlassValues(
       name,
       width: image.width,
       height: image.height,
-      rgba: base64(image.pixels),
+      rgba: image.pixels.toBase64(),
     });
   try {
     const asset = await session.assetSettled("ipp-glass/shader");

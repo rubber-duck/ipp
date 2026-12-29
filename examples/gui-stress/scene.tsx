@@ -40,6 +40,7 @@ export interface GuiStressSceneProps {
   readonly panels: number;
   readonly treeRows: number;
   readonly revision: number;
+  readonly panelRevision: number;
   readonly layoutEpoch: number;
   readonly themeIndex: number;
   readonly churnEpoch: number;
@@ -97,8 +98,8 @@ function Panel({
   const visibleRows = rows.filter(
     (index) => props.churnEpoch % 2 === 0 || index % 4 !== 0,
   );
-  const highlighted =
-    ((panel === 0 ? props.revision : 0) + panel) % Math.max(props.treeRows, 1);
+  const revision = props.panelRevision + (panel === 0 ? props.revision : 0);
+  const highlighted = (revision + panel) % Math.max(props.treeRows, 1);
   return (
     <>
       <Entity id={`stress-panel-${panel}`}>
@@ -155,7 +156,7 @@ function Panel({
                         blue={palette.accent[2]}
                       />
                       <Text
-                        text={`P${panel.toString().padStart(2, "0")} / REV ${panel === 0 ? props.revision : 0}`}
+                        text={`P${panel.toString().padStart(2, "0")} / REV ${revision}`}
                         source={props.assets.font.source}
                         font_size={0.16}
                       />

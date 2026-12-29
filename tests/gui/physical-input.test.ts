@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { runBrowserEnvironment } from "../harness/browser.js";
 import { presentingBuild, withPresentingHost } from "../harness/hosts.js";
-import { encodePng } from "../harness/images.js";
+import { encodePng, type RgbaFrame } from "../harness/images.js";
 import type { preparePhysicalInput } from "./scenarios/physical-input.js";
 
 type State = typeof globalThis & {
@@ -27,6 +27,8 @@ for (const native of [false, true]) {
       directory: native ? "target/gles-host" : "target/browser-build/render",
     });
     async function browser(native?: { url: string; presentationUrl: string }) {
+      // Keep full frames for PNG evidence outside the bounded operation log.
+      const images: RgbaFrame[] = [];
       const result = await runBrowserEnvironment(
         native ? "physical-input-gles" : "physical-input-webgl",
         {
@@ -87,7 +89,6 @@ for (const native of [false, true]) {
                 },
                 { urls: environment.urls, native },
               );
-              const images = [];
               let failure: unknown;
               // Chromium's own input pipeline, not synthetic DOM events:
               // touch points, IME composition and trusted clipboard keys.
@@ -592,7 +593,7 @@ for (const native of [false, true]) {
                   blockedScroll.image,
                   transparentScroll.image,
                 );
-                return {
+                const outcomes = {
                   blockers: {
                     blocked,
                     transparent,
@@ -630,7 +631,24 @@ for (const native of [false, true]) {
                   scroll: scroll.snapshot,
                   scrollEnd: scrollEnd.snapshot,
                   remainder,
-                  images,
+                };
+                await writeFile(
+                  resolve(environment.evidence.directory, "outcomes.json"),
+                  JSON.stringify(outcomes, (key, value: unknown) =>
+                    key === "image"
+                      ? undefined
+                      : typeof value === "bigint"
+                        ? value.toString()
+                        : value,
+                  ),
+                );
+                return {
+                  outcomes: "outcomes.json",
+                  captures: images.map(({ pixels, ...frame }, index) => ({
+                    ...frame,
+                    file: `captures/${index}.png`,
+                    bytes: pixels.byteLength,
+                  })),
                 };
               } catch (error) {
                 failure = error;
@@ -658,22 +676,9 @@ for (const native of [false, true]) {
           ),
       );
       const captures = resolve(result.evidenceDirectory, "captures");
-      await writeFile(
-        resolve(result.evidenceDirectory, "outcomes.json"),
-        JSON.stringify(result.value, (key, value: unknown) =>
-          key === "images" || key === "image"
-            ? undefined
-            : typeof value === "bigint"
-              ? value.toString()
-              : value,
-        ),
-      );
       await mkdir(captures, { recursive: true });
-      for (const [index, image] of result.value.images.entries())
-        await writeFile(
-          resolve(captures, `${index}.png`),
-          encodePng({ ...image, pixels: Uint8Array.from(image.pixels) }),
-        );
+      for (const [index, image] of images.entries())
+        await writeFile(resolve(captures, `${index}.png`), encodePng(image));
     }
     await withPresentingHost(
       "physical-input-gles-host",

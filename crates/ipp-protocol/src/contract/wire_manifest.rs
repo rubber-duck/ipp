@@ -621,6 +621,7 @@ manifest! {
 
         GuiPhysicalRequest GUI_PHYSICAL_REQUEST_OPEN = 0 => "gui-physical-open" @100 [
             view: Named => "presentation-view",
+            presented_pointer_edges: Bool,
             blockers: List(MESSAGE_BYTES / 32) => "gui-picking-blocker",
         ];
         GuiPhysicalRequest GUI_PHYSICAL_REQUEST_CLOSE = 1 => "gui-physical-close" @101 [context: U64];

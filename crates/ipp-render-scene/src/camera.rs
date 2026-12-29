@@ -28,15 +28,23 @@ pub struct SurfaceVisit<'a> {
     pub publication: WorldPublicationId,
     /// Surface-local to Camera domain.
     pub model: [f32; 16],
+    /// Visibility including separated Canvas layers.
+    pub visible: bool,
+    /// Whether this placement can receive input.
+    pub interaction_eligible: bool,
+    /// Storage request for the current placement in its Camera budget.
+    pub request: Option<crate::surface_budget::SurfaceRequest<crate::canvas_images::CanvasContent>>,
 }
 
 /// Visit only image-producing attachments of this Camera in publication order.
 pub fn surfaces<'a>(
     host: &HostRuntime,
-    source: &'a WorldPublication,
+    visit: &PublishedSceneVisit<'a, '_>,
+    planes: &[GeometryPlane; 6],
     output: OutputRef,
     placement: [f32; 16],
 ) -> impl Iterator<Item = SurfaceVisit<'a>> {
+    let source = visit.publication;
     source.attachments.iter().filter_map(move |edge| {
         if edge.mode == WorldAttachmentMode::Spatial
             || edge.placement_output.is_some_and(|owner| owner != output)
@@ -50,6 +58,13 @@ pub fn surfaces<'a>(
                 incarnation: edge.surface_incarnation.unwrap_or(0),
             },
             edge,
+            visible: crate::canvas::surface_visible(host, visit, edge, planes),
+            interaction_eligible: crate::canvas::surface_interaction_eligible(
+                host,
+                visit,
+                edge.output?,
+            ),
+            request: None,
             output: edge.output?,
             publication: host.attached_publication(edge)?.id,
             model: multiply(placement, edge.placement.map(|v| v as f32)),

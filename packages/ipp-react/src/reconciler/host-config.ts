@@ -27,6 +27,7 @@ export class ReactWorldContainer {
     | { error: unknown }
   )[] = [];
   private scheduled = false;
+  private fieldsChanged = false;
   private captured = false;
   /** The latest description this container published. */
   private described: ReactWorldDescription | undefined;
@@ -34,12 +35,23 @@ export class ReactWorldContainer {
   constructor(
     readonly tree: ReactWorldTree,
     readonly commits: ReactWorldCommits,
-  ) {}
+  ) {
+    tree.bindings.schedule = () => {
+      this.fieldsChanged = true;
+      this.schedule();
+    };
+    commits.fenceBindings = () => {
+      this.fieldsChanged = false;
+      tree.bindings.fence();
+      commits.fenceBindings = undefined;
+    };
+  }
 
   /** Describe what a commit changed in this container's tree. */
   capture(): void {
     if (this.captured && !this.tree.changed) return;
     this.captured = true;
+    this.fieldsChanged = false;
     try {
       const description = this.tree.describeCommit();
       // The commit replaced props without changing any declaration.
@@ -48,17 +60,27 @@ export class ReactWorldContainer {
       this.pending.push({ description });
     } catch (error) {
       this.described = undefined;
+      this.tree.bindings.clear();
       this.pending.push({ error });
     }
+    this.schedule();
+  }
+
+  private schedule(): void {
     if (this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => {
-      this.scheduled = false;
-      this.publish();
+      try {
+        this.publish();
+      } finally {
+        this.scheduled = false;
+        if (this.fieldsChanged || this.pending.length) this.schedule();
+      }
     });
   }
 
   publish(): void {
+    if (this.fieldsChanged) this.capture();
     const pending = this.pending;
     this.pending = [];
     for (const snapshot of pending) {
@@ -77,6 +99,8 @@ export class ReactWorldContainer {
     // Discard that recovery snapshot before it can delete acknowledged state.
     this.pending = [];
     this.described = undefined;
+    this.fieldsChanged = false;
+    this.tree.bindings.clear();
     this.tree.restructure();
     const settled = this.commits.failed(error);
     this.onFailure?.(settled);

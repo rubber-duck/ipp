@@ -12,6 +12,133 @@ use ipp_core::{
         surface::SurfaceGeometry,
     },
 };
+
+/// Interaction in a frozen spatial branch cannot override cache policy.
+/// The child and each ancestor must still accept live input.
+pub fn surface_interaction_eligible(
+    host: &HostRuntime,
+    visit: &ipp_core::PublishedSceneVisit<'_, '_>,
+    child: OutputRef,
+) -> bool {
+    host.world_fault(child.world()) == Ok(None)
+        && host.world_fault(visit.publication.world) == Ok(None)
+        && visit
+            .path
+            .iter()
+            .all(|(world, _)| host.world_fault(*world) == Ok(None))
+}
+
+/// External pixels and nested publications can change independently of
+/// Canvas revisions, so a retained image cannot rely on them alone.
+pub fn live_paint(entry: &CanvasPaintEntry) -> bool {
+    matches!(
+        entry,
+        CanvasPaintEntry::Attachment(_)
+            | CanvasPaintEntry::Primitive {
+                primitive: ipp_core::systems::canvas::CanvasPrimitive::Html { .. },
+                ..
+            }
+    )
+}
+
+/// Test an attached Surface in its enclosing camera domain. Geometry on the
+/// parent can reject the base plane, but only the resolved child knows how
+/// far its separated layers extend. Missing bounds never reject a Surface.
+pub fn surface_visible(
+    host: &HostRuntime,
+    visit: &ipp_core::PublishedSceneVisit<'_, '_>,
+    edge: &ipp_core::PublishedWorldAttachment,
+    planes: &[ipp_core::systems::geometry::GeometryPlane; 6],
+) -> bool {
+    use ipp_core::systems::geometry::{
+        GeometryBounds, GeometryPublication, GeometryShapeTransform, GeometrySystem,
+    };
+
+    let Some(shape) = visit
+        .publication
+        .chunk(GeometrySystem::ID)
+        .and_then(|chunk| chunk.data::<GeometryPublication>())
+        .and_then(|geometry| {
+            let at = geometry
+                .entities
+                .binary_search_by_key(&edge.anchor, |entry| entry.entity)
+                .ok()?;
+            geometry.entities[at].culling.as_ref()
+        })
+    else {
+        return true;
+    };
+
+    if shape.intersects_frustum(&planes.map(|plane| visit.placement.local_plane(&plane))) {
+        return true;
+    }
+
+    let depth = surface_layer_depth(host, edge);
+    if depth == 0.0 {
+        return false;
+    }
+
+    let Some(geometry) = edge.surface_geometry.as_ref() else {
+        return true;
+    };
+    let Ok(placement) = GeometryShapeTransform::new(edge.placement)
+        .and_then(|placement| placement.then(&visit.placement))
+    else {
+        return true;
+    };
+    layers_visible(geometry, depth, &placement, planes)
+}
+
+/// A culled Canvas only retains cache history while it is opted in or
+/// its separated, projected layers require images for presentation.
+pub fn tracks_surface_cache(host: &HostRuntime, edge: &ipp_core::PublishedWorldAttachment) -> bool {
+    edge.surface_cache_policy.is_some()
+        || (edge
+            .surface_geometry
+            .as_ref()
+            .is_some_and(|geometry| geometry.exact_affine(0.0).is_none())
+            && surface_layer_depth(host, edge) != 0.0)
+}
+
+/// Farthest layer of the currently attached Canvas, in Surface units.
+pub fn surface_layer_depth(host: &HostRuntime, edge: &ipp_core::PublishedWorldAttachment) -> f32 {
+    let Some(selection) = edge.output else {
+        return 0.0;
+    };
+    if edge.layer_spacing == 0.0 || selection.kind() != ipp_core::OutputKind::Canvas {
+        return 0.0;
+    }
+    let deepest = host
+        .attached_publication(edge)
+        .and_then(|child| host.output(child.id, selection))
+        .and_then(|chunk| chunk.data::<CanvasPublication>())
+        .map_or(0.0, |canvas| {
+            canvas
+                .layers
+                .iter()
+                .map(|layer| layer.offset)
+                .fold(0.0, f64::max)
+        });
+    (deepest * f64::from(edge.layer_spacing)) as f32
+}
+
+/// Test the full shell between the base and the farthest layer after a
+/// negative base-plane test. An unrepresentable bound is inconclusive.
+pub fn layers_visible(
+    geometry: &SurfaceGeometry,
+    depth: f32,
+    placement: &ipp_core::systems::geometry::GeometryShapeTransform,
+    planes: &[ipp_core::systems::geometry::GeometryPlane; 6],
+) -> bool {
+    use ipp_core::systems::geometry::GeometryBounds;
+    let depth = f64::from(depth);
+    geometry
+        .bounds([depth.min(0.0), depth.max(0.0)])
+        .map_or(true, |layers| {
+            layers.intersects_frustum(&planes.map(|plane| placement.local_plane(&plane)))
+        })
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 /// Raster input shared by the native Canvas pipelines.
@@ -939,16 +1066,18 @@ impl CanvasProjection<'_> {
 }
 
 /// Project the Surface bounds and quantize the target size under its authored cache policy.
-pub fn projected_size(
-    geometry: &ipp_core::systems::surface::SurfaceGeometry,
+pub(crate) fn projected_footprint(
+    geometry: &dyn ipp_core::systems::surface::Surface,
+    layer_depth: f32,
     matrix: [f32; 16],
     viewport: [u32; 2],
     policy: ipp_core::systems::surface::SurfaceCachePolicy,
-) -> Option<[u32; 2]> {
+) -> Option<([u32; 2], f64)> {
+    let depth = f64::from(layer_depth);
     let ipp_core::systems::geometry::GeometryShape::Box {
         min,
         max,
-    } = geometry.bounds([0.0; 2]).ok()?
+    } = geometry.bounds([depth.min(0.0), depth.max(0.0)]).ok()?
     else {
         return None;
     };
@@ -978,12 +1107,24 @@ pub fn projected_size(
             high[i] = high[i].max(ndc);
         }
     }
-    if !in_front || (0..2).any(|i| low[i] > 1.0 || high[i] < -1.0) {
+    // When the eye plane cuts the bounds the surviving corners alone
+    // are not conservative. Request full viewport support in that case.
+    if !in_front || (!behind && (0..2).any(|i| low[i] > 1.0 || high[i] < -1.0)) {
         return None;
     }
 
+    // Rank by the fraction actually inside this viewport. Texture limits
+    // and resolution scale affect the cost but never the benefit.
+    let coverage = if behind {
+        1.0
+    } else {
+        (0..2)
+            .map(|i| (f64::from(high[i]).min(1.0) - f64::from(low[i]).max(-1.0)).max(0.0) * 0.5)
+            .product()
+    };
+
     let limit = policy.texture_limit(2048);
-    Some(std::array::from_fn(|i| {
+    let size = std::array::from_fn(|i| {
         let span = if behind {
             2.0
         } else {
@@ -994,7 +1135,8 @@ pub fn projected_size(
             .clamp(1.0, limit as f32) as u32;
         // A modest allocation step absorbs small changes in projected support.
         pixels.next_multiple_of(32).min(limit)
-    }))
+    });
+    Some((size, coverage))
 }
 
 /// Local extent of a framebuffer pixel on a parallel-projected world plane.
@@ -1062,6 +1204,61 @@ mod tests {
         assert!(invalid.unlit_quad(&placement, inverse).is_none());
         placement.polygon.push([1., 15.]);
         assert!(projection.unlit_quad(&placement, inverse).is_none());
+    }
+
+    #[test]
+    fn pending_web_pixels_cannot_be_frozen_into_a_cached_image() {
+        use ipp_core::systems::canvas::{
+            CanvasPart, CanvasPrimitive, CanvasPrimitiveId, CanvasTarget,
+        };
+
+        let entry = CanvasPaintEntry::Primitive {
+            space: None,
+            geometry_revision: 1,
+            material_revision: 1,
+            primitive: CanvasPrimitive::Html {
+                style: CanvasPrimitiveStyle {
+                    identity: CanvasPrimitiveId {
+                        target: CanvasTarget {
+                            entity: ipp_core::EntityId::from_bits(1),
+                            component: 1,
+                            incarnation: 1,
+                        },
+                        part: CanvasPart::Content,
+                    },
+                    position: [0.; 2],
+                    scale: [1.; 2],
+                    color: [1.; 4],
+                    opacity: 1.,
+                    clip: [0., 0., 1., 1.],
+                    layer: 0,
+                },
+                image: None,
+                size: [1.; 2],
+            },
+        };
+        assert!(live_paint(&entry));
+    }
+
+    #[test]
+    fn projected_footprint_includes_raised_layers_and_eye_plane_crossings() {
+        use ipp_core::systems::surface::{
+            CylinderSurface, FlatSurface, SurfaceCache, SurfaceCachePolicy,
+        };
+
+        let policy = SurfaceCachePolicy::new(&SurfaceCache::default()).unwrap();
+        let cylinder = CylinderSurface::default();
+        let mut matrix = CanvasAffine::IDENTITY.matrix();
+        matrix[12] = 1.75;
+        matrix[8] = -1.;
+        assert!(projected_footprint(&cylinder, 0., matrix, [128; 2], policy).is_none());
+        assert!(projected_footprint(&cylinder, 1., matrix, [128; 2], policy).is_some());
+
+        let mut eye = CanvasAffine::IDENTITY.matrix();
+        eye[0] = 3.;
+        eye[3] = 1.;
+        eye[15] = 0.1;
+        assert!(projected_footprint(&FlatSurface::default(), 0., eye, [128; 2], policy).is_some());
     }
 
     #[test]

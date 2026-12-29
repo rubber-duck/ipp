@@ -3,6 +3,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
@@ -82,14 +83,29 @@ pub type Paint = unsafe extern "C" fn(*mut c_void, u64, *mut c_void, u32, u32);
 /// Callback-borrowed terminated browser event text.
 pub type Event = unsafe extern "C" fn(*mut c_void, u64, u32, *const c_char);
 
+// Match the windowless ceiling in engine.mm. Preserve the phase across
+// wakeup jitter, but never issue a burst of catch-up frames after a stall.
+const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
+fn frame_due(deadline: &mut Instant, now: Instant) -> bool {
+    if now < *deadline {
+        return false;
+    }
+
+    *deadline += FRAME_INTERVAL;
+    if *deadline <= now {
+        *deadline = now + FRAME_INTERVAL;
+    }
+    true
+}
+
 /// Dynamically loaded native CEF entry points.
 pub struct CefEngine {
-    /// Pump browser work on the Host thread.
-    pub pump: unsafe extern "C" fn(),
+    next_frame: Instant,
+    pump_work: unsafe extern "C" fn(),
+    begin_frame: unsafe extern "C" fn(u64),
     /// Schedule a browser for an admitted page.
     pub create: unsafe extern "C" fn(u64, *const c_char, u32, u32) -> i32,
-    /// Request an accelerated paint from a live browser.
-    pub begin_frame: unsafe extern "C" fn(u64),
     /// Close the selected browser.
     pub close: unsafe extern "C" fn(u64),
     /// Forward pointer input to a live browser.
@@ -110,6 +126,26 @@ pub struct CefEngine {
 }
 
 impl CefEngine {
+    /// Pace all live browsers on one Host clock. Always service CEF messages,
+    /// including input, pending paints and shutdown, between frame deadlines.
+    ///
+    /// # Safety
+    /// Call on the initializing thread with the callback context live and
+    /// available for exclusive use by synchronous CEF callbacks.
+    pub unsafe fn pump(&mut self, browsers: impl ExactSizeIterator<Item = u64>) {
+        if browsers.len() != 0 && frame_due(&mut self.next_frame, Instant::now()) {
+            for browser in browsers {
+                // SAFETY: The caller guarantees callback access. The engine
+                // resolves each ID to a live browser before sending a frame.
+                unsafe { (self.begin_frame)(browser) };
+            }
+        }
+
+        // SAFETY: The caller keeps the exclusive callback context live on
+        // the Host thread for the entire synchronous message pump.
+        unsafe { (self.pump_work)() };
+    }
+
     /// # Safety
     /// The exclusive callback context is stable until shutdown finishes. Both
     /// callbacks obey engine.h and never unwind or reenter CEF. Main thread only.
@@ -177,7 +213,8 @@ impl CefEngine {
         let profile_string = CString::new(profile.to_string_lossy().as_bytes())
             .map_err(|error| error.to_string())?;
         let result = Self {
-            pump: load!(c"ipp_cef_pump", unsafe extern "C" fn()),
+            next_frame: Instant::now(),
+            pump_work: load!(c"ipp_cef_pump", unsafe extern "C" fn()),
             create: load!(
                 c"ipp_cef_create",
                 unsafe extern "C" fn(u64, *const c_char, u32, u32) -> i32
@@ -222,5 +259,36 @@ impl Drop for CefEngine {
     fn drop(&mut self) {
         // The provider completes CEF shutdown before the engine is dropped.
         let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frequent_pumps_and_late_wakeups_keep_the_frame_phase() {
+        let start = Instant::now();
+        let mut next = start;
+
+        assert!(frame_due(&mut next, start));
+        assert!(!frame_due(&mut next, start));
+        assert!(!frame_due(&mut next, start + Duration::from_millis(16)));
+        assert!(frame_due(&mut next, start + Duration::from_millis(18)));
+        assert_eq!(next, start + FRAME_INTERVAL * 2);
+        assert!(frame_due(&mut next, start + FRAME_INTERVAL * 2));
+    }
+
+    #[test]
+    fn stalled_pump_skips_missed_frames() {
+        let start = Instant::now();
+        for late in [FRAME_INTERVAL, Duration::from_secs(2)] {
+            let mut next = start;
+            let now = start + late;
+
+            assert!(frame_due(&mut next, now));
+            assert!(!frame_due(&mut next, now));
+            assert_eq!(next, now + FRAME_INTERVAL);
+        }
     }
 }

@@ -26,6 +26,9 @@
 //! entries so the renderer looks only at them. Every other change walks the
 //! whole canvas. [`CanvasWork`] counts each evaluation's work.
 //!
+//! The System can [reuse storage](entry_storage) from a previous walk
+//! only after every reader of the retired paint entry has released it.
+//!
 //! Every Surface anchor is a canvas slot whose retained mapping is shared with the
 //! generic attachment-placement hook before child evaluation; spatial attachments
 //! keep their spatial placement. Completed edges must match the canvas output,
@@ -53,6 +56,7 @@ pub mod canvas_state;
 
 pub use canvas_state::{CanvasEvaluatedExtent, CanvasState, CanvasStateRecord, CanvasStateUpdate};
 mod component;
+mod entry_storage;
 mod layer_transition;
 mod layers;
 mod patch;

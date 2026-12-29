@@ -132,14 +132,13 @@ try {
           },
           controller.signal,
           async (environment) => {
-            const host = !gles
-              ? await contract.IppHostClient.connectWebSocket(environment.url)
-              : await contract.IppHostClient.connectTransport(
-                  nativePresentationTransport(
-                    environment.url,
-                    environment.presentationUrl!,
-                  ),
-                );
+            assert.ok(environment.presentationUrl);
+            const host = await contract.IppHostClient.connectTransport(
+              nativePresentationTransport(
+                environment.url,
+                environment.presentationUrl,
+              ),
+            );
             try {
               return await withMetalCamera(
                 host as unknown as Parameters<typeof withMetalCamera>[0],
@@ -164,22 +163,8 @@ try {
                     return completed;
                   };
                   await frame();
-                  const device = !gles
-                    ? (
-                        await readFile(
-                          join(
-                            environment.evidence.directory,
-                            "server-stderr.log",
-                          ),
-                          "utf8",
-                        )
-                      ).match(
-                        backend === "webgpu"
-                          ? /\[IPP WebGPU\] device=(.+)/
-                          : /\[IPP Metal\] device=(.+)/,
-                      )?.[1]
-                    : (await renderDiagnostics(host)?.statistics())?.device
-                        .renderer;
+                  const device = (await renderDiagnostics(host)?.statistics())
+                    ?.device.renderer;
                   assert.match(String(device), /Apple|Metal/i);
                   assert.doesNotMatch(String(device), /swiftshader|llvmpipe/i);
                   if (backend === "webgpu")

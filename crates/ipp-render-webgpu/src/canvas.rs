@@ -36,6 +36,9 @@ pub(super) struct Run {
     pub start: u32,
     pub end: u32,
     pub pipeline: CanvasPipeline,
+    /// Paint records referenced by the submitted vertices, in painter order.
+    pub records: std::ops::Range<usize>,
+    pub gui: bool,
     pub masked: bool,
     pub program: Option<Rc<CanvasProgram>>,
     pub image: Option<wgpu::BindGroup>,
@@ -307,10 +310,13 @@ impl CanvasPass<'_, '_> {
                 run.path = path.cloned();
             }
             run.end = end;
+            run.records.end = self.draws.records.len();
         } else {
             self.draws.runs.push(Run {
                 start: start as u32,
                 end,
+                records: slot as usize..self.draws.records.len(),
+                gui: false,
                 pipeline,
                 masked,
                 program: program.cloned(),

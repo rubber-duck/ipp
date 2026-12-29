@@ -3,10 +3,10 @@
 //! Text that the glyph atlas cannot serve (below or above the atlas band range,
 //! or while its entries are still populating) draws
 //! each glyph from its font's quadratic curves as one instance. RenderService keeps
-//! each run's packed instances resident between frames, keyed by World, Surface
-//! entity and primitive identity, and replaces them only when the run's inputs
-//! change. Unchanged runs upload nothing; with a reusable Surface paint revision
-//! they are not even hashed.
+//! bounded groups of adjacent runs resident between frames, keyed by World,
+//! Surface and the first primitive identity. Each member keeps its own hash.
+//! Unchanged groups upload nothing. A reusable Surface paint revision also
+//! avoids hashing runs whose placement in the group did not change.
 //!
 //! Streams follow the retained Surface lifecycle in [`super::surface_paint`]:
 //! a completed frame releases the streams of destroyed Surfaces and those a
@@ -35,7 +35,7 @@ pub struct AnalyticGlyphRun<'a> {
     /// Retained Surface key; a Canvas output uses [`CANVAS_SURFACE`](super::surface_paint::CANVAS_SURFACE).
     pub entity: EntityId,
     /// Evaluated style carrying the stable primitive identity.
-    pub style: &'a CanvasPrimitiveStyle,
+    pub style: CanvasPrimitiveStyle,
     /// Effective clip rectangle in Surface metres.
     pub clip: CanvasClip,
     /// Ready font asset incarnation; its curves and bounds are immutable.
@@ -79,13 +79,19 @@ impl AnalyticGlyphRun<'_> {
     }
 }
 
-/// One run's retained instance stream.
+const MAX_RUNS: usize = 32;
+
+/// One ordered group of runs sharing a draw and an instance stream.
 struct RetainedAnalyticRun<D: RenderDevice> {
     /// `None` while the run has no visible instance.
     stream: Option<D::SurfaceInstances>,
-    hash: u64,
+    members: Vec<(CanvasPrimitiveId, u64)>,
+    /// Split after two edits with the same boundary between changed and
+    /// unchanged members. The limit dies with this retained stream.
+    limit: usize,
+    candidate: Option<usize>,
     layout: u64,
-    /// Surface paint revision `hash` was computed under; zero when unknown.
+    /// Surface paint revision of the member hashes; zero when unknown.
     revision: u64,
     instances: u32,
     bytes: usize,
@@ -129,54 +135,105 @@ impl<D: RenderDevice> AnalyticGlyphCache<D> {
         self.resident = 0;
     }
 
-    /// Draw one run from its retained stream, replacing the stream first when the
-    /// run changed. `build` packs the run's visible instances into `scratch`.
+    /// Avoid repeatedly uploading a static prefix or suffix alongside live text.
+    pub fn group_limit(&self, entity: EntityId, first: CanvasPrimitiveId) -> usize {
+        self.runs
+            .get(&(entity, first))
+            .map_or(MAX_RUNS, |run| run.limit)
+    }
+
+    /// Draw a nonempty sequence of compatible runs, packing its instances
+    /// only when membership, a member's inputs or the font atlas changed.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_run(
+    pub fn draw_runs<'a>(
         &mut self,
         program: &D::Program,
         path: &D::SurfacePath,
-        run: &AnalyticGlyphRun<'_>,
-        paint: SurfacePaint,
+        runs: impl ExactSizeIterator<Item = (AnalyticGlyphRun<'a>, SurfacePaint)> + Clone,
         mvp: &[f32; 16],
         scratch: &mut Vec<SurfacePathInstance>,
-        build: impl FnOnce(&mut Vec<SurfacePathInstance>),
+        build: impl Fn(&mut Vec<SurfacePathInstance>, &AnalyticGlyphRun<'a>),
         stats: &mut RenderFrameWork,
     ) -> Result<(), RenderError> {
-        let key = (run.entity, run.style.identity);
-        let current = self.runs.get(&key).and_then(|retained| {
-            if retained.layout != run.layout {
-                return None;
-            }
-            if paint.reuses(retained.revision) {
-                return Some(retained.hash);
-            }
-
-            stats.statistics.gui_hashes += 1;
-            let hash = run.hash();
-            (retained.hash == hash).then_some(hash)
+        let (first, paint) = runs.clone().next().expect("nonempty glyph batch");
+        let key = (first.entity, first.style.identity);
+        let retained = self.runs.entry(key).or_insert_with(|| RetainedAnalyticRun {
+            stream: None,
+            members: Vec::with_capacity(runs.len()),
+            limit: MAX_RUNS,
+            candidate: None,
+            revision: 0,
+            layout: 0,
+            instances: 0,
+            bytes: 0,
+            seen: self.frame,
         });
-        let hash = match current {
-            Some(hash) => hash,
-            None => {
-                stats.statistics.gui_hashes += 1;
-                let hash = run.hash();
-                self.replace(key, path, hash, scratch, build, stats)?;
-                hash
-            }
-        };
 
-        let retained = self.runs.get_mut(&key).expect("retained analytic run");
-        retained.hash = hash;
-        retained.layout = run.layout;
+        let mut changed = retained.layout != first.layout || retained.members.len() != runs.len();
+        // Contiguous entries with unchanged paint, head and length have
+        // identical membership even if other groups moved to the atlas.
+        if changed || !paint.reusable || paint.revision != retained.revision {
+            let mut same_group = !changed;
+            let mut first_changed = false;
+            let mut split = None;
+            retained.members.truncate(runs.len());
+            for (index, (run, member_paint)) in runs.clone().enumerate() {
+                let identity = run.style.identity;
+                let edited = if let Some((previous, hash)) = retained.members.get_mut(index) {
+                    if *previous == identity && member_paint.reuses(retained.revision) {
+                        false
+                    } else {
+                        stats.statistics.gui_hashes += 1;
+                        let next = run.hash();
+                        same_group &= *previous == identity;
+                        let edited = *previous != identity || *hash != next;
+                        (*previous, *hash) = (identity, next);
+                        edited
+                    }
+                } else {
+                    stats.statistics.gui_hashes += 1;
+                    retained.members.push((identity, run.hash()));
+                    true
+                };
+                changed |= edited;
+                if index == 0 {
+                    first_changed = edited;
+                } else if edited != first_changed && split.is_none() {
+                    split = Some(index);
+                }
+            }
+
+            // Do not change membership mid-draw or partition on a transient
+            // atlas transition. The next traversal consumes any shorter prefix.
+            if !same_group {
+                retained.candidate = None;
+            } else if changed {
+                if let Some(boundary) = split
+                    && retained.candidate == split
+                {
+                    retained.limit = boundary;
+                }
+                retained.candidate = split;
+            }
+        }
+
+        retained.layout = first.layout;
         retained.revision = paint.revision;
         retained.seen = self.frame;
+        if changed {
+            scratch.clear();
+            for (run, _) in runs {
+                build(scratch, &run);
+            }
+            self.replace(key, path, scratch, stats)?;
+        }
 
+        let retained = self.runs.get(&key).expect("retained analytic group");
         let Some(stream) = &retained.stream else {
             return Ok(());
         };
 
-        let clip = run.clip;
+        let clip = first.clip;
         self.device
             .borrow_mut()
             .draw_surface_instances(program, path, stream, mvp, &clip, 0)?;
@@ -184,28 +241,15 @@ impl<D: RenderDevice> AnalyticGlyphCache<D> {
         Ok(())
     }
 
-    /// Rebuild a run's instances and replace or create its stream.
+    /// Replace the complete instance stream, leaving submitted storage valid.
     fn replace(
         &mut self,
         key: (EntityId, CanvasPrimitiveId),
         path: &D::SurfacePath,
-        hash: u64,
-        scratch: &mut Vec<SurfacePathInstance>,
-        build: impl FnOnce(&mut Vec<SurfacePathInstance>),
+        scratch: &[SurfacePathInstance],
         stats: &mut RenderFrameWork,
     ) -> Result<(), RenderError> {
-        scratch.clear();
-        build(scratch);
-
-        let retained = self.runs.entry(key).or_insert_with(|| RetainedAnalyticRun {
-            stream: None,
-            hash,
-            revision: 0,
-            layout: 0,
-            instances: 0,
-            bytes: 0,
-            seen: self.frame,
-        });
+        let retained = self.runs.get_mut(&key).expect("retained analytic group");
         self.resident -= retained.bytes;
         retained.bytes = 0;
         retained.instances = 0;

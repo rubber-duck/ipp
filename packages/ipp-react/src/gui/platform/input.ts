@@ -850,6 +850,7 @@ function sameInputConfiguration(
       left.wheelStep ?? DEFAULT_GUI_WHEEL_STEP,
       right.wheelStep ?? DEFAULT_GUI_WHEEL_STEP,
     ) &&
+    !!left.presentedPointerEdges === !!right.presentedPointerEdges &&
     left.awaitPointerDown === right.awaitPointerDown &&
     left.acceptCanvasEvent === right.acceptCanvasEvent &&
     left.submitOnEnter === right.submitOnEnter &&

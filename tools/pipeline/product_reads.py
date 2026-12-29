@@ -69,6 +69,12 @@ def imported(source: Path, specifier: str) -> Path | None:
     target = (source.parent / specifier).resolve()
     if not target.is_relative_to(ROOT):
         return None
+    # Inspect the same source before and after the TypeScript build. Native
+    # .mjs tests can import a shared driver through its emitted dist path.
+    if target.is_relative_to(ROOT / "dist") and target.suffix == ".js":
+        original = resolve_source(target.relative_to(ROOT).as_posix(), {})
+        if original is not None:
+            return original
     if target.is_file():
         return target
     stem = target.with_suffix("") if target.suffix in (".js", ".mjs") else target
@@ -79,7 +85,20 @@ def imported(source: Path, specifier: str) -> Path | None:
     return None
 
 
-def literal_reads(entry: Path) -> dict[str, Path]:
+type ModuleReads = tuple[list[str], list[Path]]
+
+
+def module_reads(source: Path) -> ModuleReads:
+    text = TYPE_ONLY.sub("", source.read_text(errors="replace"))
+    dependencies = []
+    for specifier in RELATIVE_IMPORT.findall(text):
+        dependency = imported(source, specifier)
+        if dependency is not None:
+            dependencies.append(dependency)
+    return PRODUCT.findall(text), dependencies
+
+
+def literal_reads(entry: Path, modules: dict[Path, ModuleReads]) -> dict[str, Path]:
     """Literal product paths of a source and its relative imports, by reader."""
     reads: dict[str, Path] = {}
     pending = [entry]
@@ -89,13 +108,12 @@ def literal_reads(entry: Path) -> dict[str, Path]:
         if source in seen:
             continue
         seen.add(source)
-        text = TYPE_ONLY.sub("", source.read_text(errors="replace"))
-        for match in PRODUCT.finditer(text):
-            reads.setdefault(match.group(0), source)
-        for specifier in RELATIVE_IMPORT.findall(text):
-            dependency = imported(source, specifier)
-            if dependency is not None:
-                pending.append(dependency)
+        if source not in modules:
+            modules[source] = module_reads(source)
+        products, dependencies = modules[source]
+        for product in products:
+            reads.setdefault(product, source)
+        pending.extend(dependencies)
     return reads
 
 
@@ -130,6 +148,9 @@ def undeclared_product_reads(
         return closure
 
     index = source_index()
+    # Share parsed modules across entries for this validation only. Each
+    # traversal keeps its own visited set and the first reader of each product.
+    modules: dict[Path, ModuleReads] = {}
     failures: list[str] = []
     for task in tasks.values():
         if not task.id.startswith(("test:", "check:gles-")):
@@ -142,7 +163,7 @@ def undeclared_product_reads(
                 reads.setdefault(argument, "its command")
             source = resolve_source(argument, index)
             if source is not None:
-                for path, module in literal_reads(source).items():
+                for path, module in literal_reads(source, modules).items():
                     reads.setdefault(path, str(module.relative_to(ROOT)))
         for item in unreached:
             if not any(path == item or path.startswith(f"{item}/") for path in reads):

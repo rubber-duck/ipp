@@ -39,6 +39,17 @@ fn shape(
     size: [f32; 2],
     color: [f32; 3],
 ) -> Result<EntityId> {
+    layered_shape(host, parent, position, size, color, 0)
+}
+
+pub(super) fn layered_shape(
+    host: &mut HostRuntime,
+    parent: OutputRef,
+    position: [f32; 2],
+    size: [f32; 2],
+    color: [f32; 3],
+    layer: u32,
+) -> Result<EntityId> {
     place(
         host,
         parent,
@@ -54,6 +65,7 @@ fn shape(
                 red: color[0],
                 green: color[1],
                 blue: color[2],
+                layer,
                 ..Default::default()
             }),
         ],
@@ -254,7 +266,7 @@ pub fn run<D: RenderDevice>(
     Ok(())
 }
 
-fn style(
+pub(super) fn style(
     host: &mut HostRuntime,
     world: WorldId,
     entity: EntityId,

@@ -1,4 +1,5 @@
 import { useEntityId } from "../../scope/identity.js";
+import { useGuiKit } from "../kit.js";
 import { Column } from "../layout.js";
 import { Popover } from "../overlays/popover.js";
 import type { OverlayOpenProps } from "../overlays/overlay.js";
@@ -31,6 +32,7 @@ export function DatePicker(props: DatePickerProps) {
     ...layout
   } = props;
   const id = useEntityId(providedId);
+  const kit = useGuiKit();
   const state = useApplicationValue<string | CivilRange | null>(
     value,
     defaultValue ?? null,
@@ -62,7 +64,7 @@ export function DatePicker(props: DatePickerProps) {
       visibility.change(() => false);
   }
   return (
-    <Column {...layout} id={id}>
+    <Column gap="label" {...layout} id={id}>
       {mode === "range" ? (
         <>
           <DateInput
@@ -117,7 +119,7 @@ export function DatePicker(props: DatePickerProps) {
         id={`${id}/choose`}
         title={label}
         label="Choose date"
-        contentWidth={360}
+        contentWidth={kit.unit(384)}
         open={visibility.current}
         onOpenChange={(show) => visibility.change(() => show)}
       >

@@ -1,10 +1,7 @@
-//! Release timings and ordinary-layout work counts for flat and deep GUI entity trees
-//! of 1k, 4k and 16k entities: the first layout, a paint-only refresh, a committed
-//! control value, and removing half the tree or the whole scope through core
-//! lifecycle. Work counts are asserted exactly, so the steps stay linear in the
-//! entities they must visit; timings and their 1k-to-16k growth are printed for a
-//! quiet machine (`cargo test -p ipp-core --release --test gui_entity_scaling --
-//! --nocapture`).
+//! Ordinary tests exercise flat and deep 1k trees. The scaling suite repeats the
+//! same work assertions at 1k, 4k and 16k and reports release timing growth.
+//! Run the large cases separately with
+//! `python tools/ipp.py regression --only test:scaling:gui-core`.
 
 mod support;
 
@@ -137,10 +134,28 @@ fn work(panel: &mut GuiPanel) -> GuiEntityLayoutWork {
 }
 
 #[test]
+fn ordinary_gui_layout_paint_commit_and_removal() {
+    // Both halves of the deep tree must still exceed the layout depth limit.
+    const { assert!(SIZES[0] / 2 > MAX_LAYOUT_DEPTH) };
+    exercise_trees(&SIZES[..1]);
+}
+
+#[test]
+#[ignore = "large trees run in the scaling suite"]
 fn maintained_scaling_ordinary_gui_layout_paint_commit_and_removal() {
+    // Timings are evidence for a quiet machine. Assert work counts instead.
+    for ((shape, operation), times) in exercise_trees(&SIZES) {
+        println!(
+            "gui-scaling shape={shape} operation={operation} growth_1k_to_16k={:.1}x",
+            times[2].as_secs_f64() / times[0].as_secs_f64().max(f64::MIN_POSITIVE)
+        );
+    }
+}
+
+fn exercise_trees(sizes: &[usize]) -> Timings {
     let mut timings = Timings::new();
     for shape in [Shape::Flat, Shape::Deep] {
-        for size in SIZES {
+        for &size in sizes {
             let (mut panel, half) = build(shape, size);
 
             measure(&mut timings, size, shape, "first-layout", || panel.frame());
@@ -234,12 +249,5 @@ fn maintained_scaling_ordinary_gui_layout_paint_commit_and_removal() {
         }
     }
 
-    // Timings are evidence for a quiet machine; regression runs share the host,
-    // so only the work counts above are asserted.
-    for ((shape, operation), times) in &timings {
-        println!(
-            "gui-scaling shape={shape} operation={operation} growth_1k_to_16k={:.1}x",
-            times[2].as_secs_f64() / times[0].as_secs_f64().max(f64::MIN_POSITIVE)
-        );
-    }
+    timings
 }

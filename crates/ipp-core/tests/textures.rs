@@ -59,14 +59,12 @@ fn mesh_key(uv: bool) -> MeshKey {
 }
 
 fn pixels(width: u32, height: u32) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(16 + width as usize * height as usize * 4);
-    bytes.extend(b"IPPT");
-    for value in [3, width, height] {
-        bytes.extend(value.to_le_bytes());
-    }
-    for _ in 0..width * height {
-        bytes.extend([32, 64, 128, 255]);
-    }
+    // Reserve the first four pixels' worth of space for the IPPT header.
+    let mut bytes = [32, 64, 128, 255].repeat(4 + width as usize * height as usize);
+    bytes[..4].copy_from_slice(b"IPPT");
+    bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&width.to_le_bytes());
+    bytes[12..16].copy_from_slice(&height.to_le_bytes());
     bytes
 }
 

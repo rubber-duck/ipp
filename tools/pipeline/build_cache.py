@@ -9,10 +9,12 @@ is executed and no output is restored over the checkout.
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
-from .artifacts import digest, output_records, source_records, write_json
+from .artifacts import digest, output_records, write_json
+from .environment import device_environment
 from .model import Task
 
 
@@ -20,28 +22,57 @@ def identity(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def build_environment(environment: dict) -> dict:
+    inputs = environment.copy()
+    for key in (
+        "_",
+        "SHLVL",
+        "PWD",
+        "OLDPWD",
+        "IPP_PIPELINE_RUN",
+        "BEADS_ACTOR",
+        "CODEX_TOOL_CALL_ID",
+    ):
+        inputs.pop(key, None)
+
+    # fnm creates a fresh link to the same Node installation for each shell.
+    # Keep the actual installation and PATH precedence in the build identity.
+    link = inputs.get("FNM_MULTISHELL_PATH")
+    if link and os.path.islink(link) and os.path.isdir(link):
+        installation = os.path.realpath(link)
+        inputs["FNM_MULTISHELL_PATH"] = installation
+        if "PATH" in inputs:
+            inputs["PATH"] = os.pathsep.join(
+                os.path.join(installation, "bin")
+                if entry == os.path.join(link, "bin")
+                else entry
+                for entry in inputs["PATH"].split(os.pathsep)
+            )
+    return inputs
+
+
 class BuildCache:
-    def __init__(self, root: Path, report: dict, environment: dict, *, enabled: bool):
+    def __init__(
+        self,
+        root: Path,
+        report: dict,
+        environment: dict,
+        *,
+        sources: dict[str, str],
+        enabled: bool,
+    ):
         self.root = root
         self.report = report
         self.enabled = enabled
-        self.sources = source_records(root)
         self.external_gallery_app = bool(environment.get("SANDCASTLE_DIST"))
-        self.environment = identity(
-            {
-                key: value
-                for key, value in environment.items()
-                if key
-                not in {
-                    "_",
-                    "SHLVL",
-                    "PWD",
-                    "OLDPWD",
-                    "IPP_PIPELINE_RUN",
-                    "BEADS_ACTOR",
-                }
-            }
-        )
+        self.sources = sources
+        inputs = build_environment(environment)
+        # A browser scenario selects a device for every child, but only
+        # products that actually launch Chromium consume that selection.
+        self.browser_environment = identity(inputs)
+        for key in device_environment(None):
+            inputs.pop(key, None)
+        self.environment = identity(inputs)
         self.configuration = self.external_configuration(environment)
 
     def external_configuration(self, environment: dict) -> dict:
@@ -120,7 +151,9 @@ class BuildCache:
                 "tools": environment,
                 "python": [sys.executable, sys.version],
                 "platform": self.report["platform"],
-                "environment": self.environment,
+                "environment": self.browser_environment
+                if "browser" in requirements
+                else self.environment,
                 "configuration": self.configuration,
             }
         )
@@ -142,9 +175,21 @@ class BuildCache:
             manifest = json.loads(path.read_text())
             if manifest["task"] != task.id or manifest.get("buildKey") != key:
                 return None
+            # Timing consumers check the complete checkout stamped into
+            # build-identity.json, even when compilation has narrower inputs.
+            if (
+                self.report["command"] == "benchmark"
+                and manifest["source"] != self.report["source"]
+            ):
+                return None
             if output_records(self.root, task.outputs) != manifest["artifacts"]:
                 return None
-            return {"manifest": str(path), "source": manifest["source"]}
+            # Use exactly the output records just checked for this run's manifest.
+            return {
+                "manifest": str(path),
+                "source": manifest["source"],
+                "artifacts": manifest["artifacts"],
+            }
         except OSError, ValueError, KeyError, TypeError:
             return None
 

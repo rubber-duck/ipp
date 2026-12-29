@@ -34,6 +34,11 @@ impl GlesSubmissionState {
 
 impl GlesRenderDevice {
     pub(super) fn use_program(&self, program: u32) {
+        self.restore_provoking_vertex();
+        self.bind_program(program);
+    }
+
+    pub(super) fn bind_program(&self, program: u32) {
         if self.submission.program.replace(Some(program)) != Some(program) {
             // SAFETY: The current context owns the live program. All renderer
             // program changes use this helper; deletion and Host entry invalidate

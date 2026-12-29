@@ -17,6 +17,7 @@ import type { RenderDeviceInfo } from "../../packages/ipp-client/src/presentatio
 async function exercise(
   env: BrowserEnvironmentContext,
   connection: Record<string, unknown>,
+  webgpu = false,
 ) {
   let device: RenderDeviceInfo | undefined;
   const module = `${env.urls.origin}/target/surface-build/gpu-profiling-fixture.js`;
@@ -68,6 +69,94 @@ async function exercise(
     await call("initialize", [
       { generatedModuleUrl: env.urls.generated, ...connection },
     ]);
+    if (webgpu) {
+      const first = await call<string>("profileStart", ["all"]);
+      await call("allocationPanels", [false]);
+      await call("awaitSurfaceRepaints", [2]);
+      const cached = await capture("worker-cached");
+      assert.equal(cached.statistics?.device.api, "WebGPU");
+      assert.equal(cached.statistics?.surfaces.surfaceCaches.length, 2);
+      assert.ok(cached.statistics.surfaces.surfaceCacheResidentBytes > 0);
+
+      await call("surfaceCacheBudget", [0]);
+      const direct = await capture("worker-direct");
+      assert.equal(direct.statistics?.surfaces.surfaceCacheFallbacks, 2);
+      const before = await call<string[]>("profileWorldIds");
+      await call("profileDestroyWorkloadWorlds");
+      const after = await call<string[]>("profileWorldIds");
+      const removed = before.filter((id) => !after.includes(id));
+      assert.ok(removed.length >= 2);
+
+      const profile = await call<ProfileCapture>("profileStop");
+      await artifact("webgpu-capture.json", profile);
+      assert.equal(profile.captureId, first);
+      const gpu = profile.gpu!;
+      assert.equal(gpu.glCalls, null);
+      assert.equal(gpu.sampling, "all");
+      if (cached.statistics.device.timestampQueries) {
+        assert.equal(gpu.capability, "timestamps");
+        for (const record of gpu.records) {
+          assert.equal(record.captureId, first);
+          assert.equal(record.hostId, profile.hostId);
+          assert.notEqual(record.availability.status, "pending");
+        }
+        const measured = gpu.records.filter(
+          (record) => record.availability.status === "available",
+        );
+        const frames = new Set(
+          measured
+            .filter((record) => record.scope === "frame")
+            .map((record) => record.frameId),
+        );
+        assert.ok(
+          measured.some(
+            (record) =>
+              record.scope === "camera" &&
+              frames.has(record.frameId) &&
+              record.world === null &&
+              record.surface === null,
+          ),
+        );
+        for (const id of removed)
+          assert.ok(
+            gpu.records.some(
+              (record) =>
+                record.scope === "cache-repaint" &&
+                record.world?.id === id &&
+                record.world.compositionId !== null,
+            ),
+          );
+      } else {
+        assert.equal(gpu.capability, "unsupported");
+        assert.equal(gpu.records.length, 0);
+        assert.notEqual(process.env.IPP_PROFILE_REQUIRE_GPU, "1");
+      }
+
+      await call("profileRelease");
+      await call("surfaceCacheBudget", [64 << 20]);
+      await call("profileStart", ["passes"]);
+      await call("allocationPanels", [false]);
+      await call("awaitSurfaceRepaints", [4]);
+      await call("profileRelease");
+      const next = await call<string>("profileStart", ["frame"]);
+      await capture("worker-replacement");
+      const replacement = await call<ProfileCapture>("profileStop");
+      await artifact("webgpu-replacement.json", replacement);
+      assert.notEqual(next, first);
+      assert.equal(replacement.captureId, next);
+      if (gpu.capability === "timestamps")
+        assert.ok(replacement.gpu!.records.length > 0);
+      assert.ok(
+        replacement.gpu!.records.every(
+          (record) =>
+            record.captureId === next &&
+            record.scope === "frame" &&
+            record.availability.status !== "pending",
+        ),
+      );
+      return;
+    }
+
     const captureId = await call<string>("profileStart", ["passes", true]);
     for (let sequence = 0; sequence < 3; sequence++) {
       await call("workload", [
@@ -224,46 +313,51 @@ async function exercise(
   }
 }
 
-for (const arrangement of ["browser", "native"] as const)
+for (const arrangement of ["browser", "webgpu", "native"] as const)
   test(`gpu-profiling:${arrangement}: real frames preserve GPU capture and lifetime identity`, {
     timeout: 600000,
   }, async (context) => {
     const workspace = process.cwd();
+    const worker = arrangement !== "native";
+    const name =
+      arrangement === "webgpu"
+        ? ("webgpu-instrumentation" as const)
+        : worker
+          ? ("render-instrumentation" as const)
+          : ("gles" as const);
     const directory = resolve(
-      arrangement === "browser"
-        ? "target/browser-build/render-instrumentation"
+      worker
+        ? `target/browser-build/${name}`
         : "target/gles-host-instrumentation",
     );
     const executable = resolve(directory, "gles_host");
     const build = {
-      name:
-        arrangement === "browser"
-          ? ("render-instrumentation" as const)
-          : ("gles" as const),
+      name,
       generatedModule: resolve(directory, "generated.js"),
-      runtimeWasm:
-        arrangement === "browser"
-          ? resolve(directory, "runtime.wasm")
-          : executable,
+      runtimeWasm: worker ? resolve(directory, "runtime.wasm") : executable,
       contractArtifact: resolve(directory, "contract.bin"),
     };
     const browser = {
       workspace,
       build,
-      rendering: arrangement === "browser",
+      rendering: worker,
       operationTimeoutMs: 30000,
       evidenceParent: resolve("target/integration-artifacts/gpu-profiling"),
     };
-    if (arrangement === "browser")
+    if (worker)
       await runBrowserEnvironment(
-        "gpu-profiling-worker",
+        `gpu-profiling-${arrangement}`,
         browser,
         context.signal,
         (env) =>
-          exercise(env, {
-            workerScriptUrl: env.urls.workerScript,
-            wasmUrl: env.urls.wasm,
-          }),
+          exercise(
+            env,
+            {
+              workerScriptUrl: env.urls.workerScript,
+              wasmUrl: env.urls.wasm,
+            },
+            arrangement === "webgpu",
+          ),
       );
     else
       await runNativeEnvironment(

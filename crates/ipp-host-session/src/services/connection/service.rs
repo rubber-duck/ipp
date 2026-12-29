@@ -18,6 +18,18 @@ impl HostConnectionService {
 }
 
 impl HostConnectionState {
+    /// The dedicated input stream has no World replies to interleave. Offer
+    /// only the already settled FIFO prefix. The transport may stop at any
+    /// point, leaving the rest for ordinary output service.
+    pub(crate) fn offer_input_output(
+        &self,
+        offer: impl FnOnce(u64, &mut dyn Iterator<Item = ReliableResponse>),
+    ) {
+        if self.sessions.is_empty() && self.failure.is_none() && self.outbox.has_responses() {
+            offer(self.id, &mut std::iter::from_fn(|| self.outbox.pop_front()));
+        }
+    }
+
     fn pending_requests(&self, sessions: &BTreeMap<u64, WorldSession>) -> usize {
         self.pending.len()
             + self.presentation_pending

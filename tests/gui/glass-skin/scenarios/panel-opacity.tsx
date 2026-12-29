@@ -157,16 +157,11 @@ export async function exercisePanelOpacity(
       ["bright", bright],
       ["light-moved", movedLight],
     ] as const) {
-      let binary = "";
-      for (let offset = 0; offset < frame.pixels.length; offset += 0x8000)
-        binary += String.fromCharCode(
-          ...frame.pixels.subarray(offset, offset + 0x8000),
-        );
       await environment.capture({
         name: `panel-opacity-${name}`,
         width: frame.width,
         height: frame.height,
-        rgba: btoa(binary),
+        rgba: frame.pixels.toBase64(),
       });
     }
     for (const index of [0, 2])

@@ -140,7 +140,7 @@ export async function assembleBrowserHost(
       ? ["render-worker.ts", "html-worker.ts", "presentation.ts"]
       : []),
     ...(instrumentation ? ["profile-worker.ts"] : []),
-    ...(rendering && !webgpu && instrumentation ? ["render-testing.ts"] : []),
+    ...(rendering && instrumentation ? ["render-testing.ts"] : []),
   ];
   // Reusing an output directory must remove worker modules this configuration
   // omits; the client support modules beside it stay.

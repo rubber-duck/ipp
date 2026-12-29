@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+use ipp_core::systems::render::plot_presentation::RenderEntity;
 use ipp_core::{
     HostRuntime, OutputKind, OutputPublicationObservation, OutputRef, PublishedSceneTraversal,
     WorldViewport,
@@ -11,6 +12,7 @@ use ipp_core::{
     },
 };
 use ipp_render_scene::screen_damage::ScreenDamage;
+use ipp_render_scene::statistics::{RenderStatistics, SurfaceCacheDiagnostic};
 
 use super::{
     BACKGROUND, DrawResources, ImageKey, MetalFrameSummary, MetalPresentation, MetalRenderError,
@@ -20,7 +22,7 @@ use crate::{
     assets,
     canvas::{CanvasPlacement, CanvasProjection, CanvasScene},
     canvas_batches::CanvasBatches,
-    canvas_images::{CachedCanvas, ProjectedPaint},
+    canvas_images::{ProjectedPaint, SurfaceActivity},
     derived_meshes::DerivedMeshes,
     device::{Device, Material, Object},
     lighting::LightSelections,
@@ -33,6 +35,10 @@ use crate::{
 /// Metal device and resource loaders for one Host's offscreen presentation.
 pub struct MetalRenderService {
     pub(super) device: Rc<Device>,
+    pub(super) statistics: RenderStatistics,
+    pub(super) readback_ms: f64,
+    pub(super) surfaces: Vec<(RenderEntity, SurfaceCacheDiagnostic)>,
+    pub(super) surface_scratch: Vec<(RenderEntity, SurfaceCacheDiagnostic)>,
     pub(super) traversal: PublishedSceneTraversal,
     viewport: Option<(u32, u32)>,
     pub(super) instances: Vec<Material>,
@@ -42,15 +48,16 @@ pub struct MetalRenderService {
     pub(super) plot_layouts: BTreeMap<OutputRef, PlotLabelLayoutState>,
     pub(super) light_selections: LightSelections,
     pub(super) targets: BTreeMap<ImageKey, RetainedImage>,
-    pub(super) cached_canvases: BTreeMap<OutputRef, CachedCanvas>,
     pub(super) projected_paints: BTreeMap<(OutputRef, OutputRef), ProjectedPaint>,
     pub(super) canvas_batches: RefCell<CanvasBatches>,
     root_damage: Option<ScreenDamage<crate::canvas_batches::Recording>>,
     pub(super) frame_number: u64,
+    pub(super) surface_budget: usize,
+    pub(super) surface_activity: BTreeMap<RenderEntity, SurfaceActivity>,
     pub(super) shadows: BTreeMap<OutputRef, (u32, u64, Rc<Object>)>,
     pub(super) web_images: WebImages,
     #[cfg(feature = "instrumentation")]
-    gpu_timing: bool,
+    gpu_timing: crate::device::gpu_timing::GpuTiming,
 }
 
 impl MetalRenderService {
@@ -78,6 +85,10 @@ impl MetalRenderService {
         )?;
         Ok(Self {
             device,
+            statistics: RenderStatistics::default(),
+            readback_ms: 0.0,
+            surfaces: Vec::new(),
+            surface_scratch: Vec::new(),
             sprites: Vec::new(),
             traversal: PublishedSceneTraversal::default(),
             viewport: None,
@@ -87,15 +98,16 @@ impl MetalRenderService {
             plot_layouts: BTreeMap::new(),
             light_selections: LightSelections::default(),
             targets: BTreeMap::new(),
-            cached_canvases: BTreeMap::new(),
             projected_paints: Default::default(),
             canvas_batches: RefCell::default(),
             root_damage: None,
             frame_number: 0,
+            surface_budget: 4 * ipp_render_scene::surface_budget::TARGET_PIXELS as usize,
+            surface_activity: BTreeMap::new(),
             shadows: BTreeMap::new(),
             web_images: WebImages::default(),
             #[cfg(feature = "instrumentation")]
-            gpu_timing: false,
+            gpu_timing: Default::default(),
         })
     }
 
@@ -117,8 +129,11 @@ impl MetalRenderService {
         }
 
         self.root_damage = None;
+        self.statistics = RenderStatistics::default();
+        self.readback_ms = 0.0;
+        self.surfaces.clear();
+        self.surface_activity.clear();
         self.targets.clear();
-        self.cached_canvases.clear();
         self.projected_paints.clear();
         *self.canvas_batches.get_mut() = CanvasBatches::default();
         self.shadows.clear();
@@ -129,6 +144,12 @@ impl MetalRenderService {
         self.plot_layouts.clear();
         self.light_selections = LightSelections::default();
         self.device.replace(device);
+        #[cfg(feature = "instrumentation")]
+        {
+            // Counter buffers are specific to the device that created them.
+            let (frame, passes) = self.gpu_timing.enabled();
+            self.set_gpu_timing(frame, passes);
+        }
 
         let resources = host.asset_resources_mut();
         let graphics: Vec<_> = resources
@@ -175,6 +196,26 @@ impl MetalRenderService {
         web_images::reserve(host, request, size)
     }
 
+    /// Allocate the Core Animation destination after reserving its staging budget.
+    pub fn web_layer(
+        &self,
+        size: [u32; 2],
+        byte_budget: usize,
+    ) -> Result<crate::MetalWebLayer, String> {
+        if size.contains(&0)
+            || size.iter().any(|&axis| axis > Self::MAX_VIEWPORT)
+            || web_images::private_bytes(size) / 2 > byte_budget
+        {
+            return Err("Invalid WebKit staging dimensions or budget".into());
+        }
+        self.device.web_layer(size, byte_budget)
+    }
+
+    /// Finish all preceding Core Animation writes and normalize the bottom-up layer.
+    pub fn import_web_layer(&self, layer: &crate::MetalWebLayer) -> Result<MetalWebImage, String> {
+        MetalWebImage::from_layer(&self.device, layer)
+    }
+
     /// Import callback-borrowed BGRA IOSurface data into a private texture through Metal.
     ///
     /// # Safety
@@ -203,16 +244,30 @@ impl MetalRenderService {
         self.web_images.complete(host, request, image, texture)
     }
 
+    /// Test the byte limit on optional Canvas images independently of the
+    /// separate child Camera and renderer working storage limits.
+    #[cfg(any(test, feature = "instrumentation"))]
+    pub fn set_surface_cache_budget(&mut self, bytes: usize) {
+        self.surface_budget = bytes;
+    }
+
+    /// Current optional Canvas image limit in bytes.
+    #[cfg(any(test, feature = "instrumentation"))]
+    pub fn surface_cache_budget(&self) -> usize {
+        self.surface_budget
+    }
+
     /// Actual GPU identity reported by Metal.
     pub fn device_name(&self) -> String {
         self.device.name()
     }
 
-    /// Read command-buffer GPU duration for future completed frames.
+    /// Select command-buffer and render-pass timing for subsequent draws
+    /// without readback. Return the independently enabled capabilities.
     #[cfg(feature = "instrumentation")]
-    pub fn set_gpu_timing(&mut self, requested: bool) -> bool {
-        self.gpu_timing = requested && Device::gpu_timing_available();
-        self.gpu_timing
+    pub fn set_gpu_timing(&mut self, frame: bool, passes: bool) -> (bool, bool) {
+        self.gpu_timing = self.device.gpu_timing(frame, passes);
+        self.gpu_timing.enabled()
     }
 
     /// Allocate or retain the exact offscreen extent before a surface rebind.
@@ -247,6 +302,18 @@ impl MetalRenderService {
             .map_err(MetalRenderError::Device)
     }
 
+    /// Synchronously sample the retained offscreen target immediately after a validated
+    /// presentation. This queues only a copy and leaves ordinary capture timing untouched.
+    pub fn read_region(
+        &self,
+        origin: [u32; 2],
+        size: [u32; 2],
+        pixels: &mut [u8],
+    ) -> Result<(), MetalRenderError> {
+        objc2::rc::autoreleasepool(|_| self.device.read_region(origin, size, pixels))
+            .map_err(MetalRenderError::Device)
+    }
+
     /// Present an exact output publication and optionally read back top-left RGBA8.
     pub fn draw(
         &mut self,
@@ -258,7 +325,7 @@ impl MetalRenderService {
         let result =
             objc2::rc::autoreleasepool(|_| self.draw_frame(host, view, capture, observations));
         if result.is_err() {
-            self.cached_canvases.clear();
+            self.surface_activity.clear();
             self.projected_paints.clear();
             *self.canvas_batches.get_mut() = CanvasBatches::default();
         }
@@ -279,6 +346,10 @@ impl MetalRenderService {
             time,
         } = view;
         #[cfg(feature = "instrumentation")]
+        let _profile_context = host.profile_scope();
+        #[cfg(feature = "instrumentation")]
+        let _draw_allocations = ipp_core::profiling::AllocationScope::render_draw();
+        #[cfg(feature = "instrumentation")]
         let _cpu_trace = ipp_core::profiling::CpuTraceScope::new("MetalRenderService.draw");
 
         if self.viewport != Some((viewport.width, viewport.height)) {
@@ -294,8 +365,6 @@ impl MetalRenderService {
                 .and_then(|publication| host.output(publication, output))
                 .is_some()
         });
-        self.cached_canvases
-            .retain(|_, canvas| self.frame_number - canvas.frame <= 1);
         self.projected_paints
             .retain(|_, p| self.frame_number - p.frame <= 1);
         self.targets
@@ -311,6 +380,10 @@ impl MetalRenderService {
             None
         };
         let mut frame = self.device.frame().map_err(MetalRenderError::Device)?;
+        #[cfg(feature = "instrumentation")]
+        if capture.is_none() {
+            frame.enable_gpu_timing(&self.gpu_timing);
+        }
         let mut summary = MetalFrameSummary::default();
         let mut draw = DrawResources {
             root: output,
@@ -321,10 +394,12 @@ impl MetalRenderService {
             frame: &mut frame,
             summary: &mut summary,
             images: BTreeMap::new(),
+            surfaces: std::mem::take(&mut self.surface_scratch),
             fullscreen: root_canvas.and_then(|scene| fullscreen_camera(host, scene)),
             included: BTreeMap::new(),
             viewport: [viewport.width, viewport.height],
             target_pixels: 0,
+            cached_pixels: 0,
             time,
         };
         let source = OutputSource {
@@ -332,7 +407,7 @@ impl MetalRenderService {
             publication,
         };
         let extent = draw.viewport.map(f64::from);
-        self.prepare_children(host, source, &mut draw, 0)?;
+        self.prepare_children(host, source, extent, &mut draw, 0)?;
         if let Some(scene) = root_canvas {
             let repaint = draw.root_repaint(host, scene, None);
             if repaint.is_none()
@@ -351,6 +426,11 @@ impl MetalRenderService {
                     &CanvasProjection::viewport(scene.canvas.logical_extent),
                     &mut draw,
                 )?;
+            }
+            #[cfg(feature = "instrumentation")]
+            if draw.fullscreen.is_none() {
+                draw.frame
+                    .gpu_scope(crate::MetalGpuScope::Canvas, output.world(), None);
             }
             if let Some((background, extent)) = draw.fullscreen {
                 self.camera_pass(host, background, extent, None, &mut draw)?;
@@ -378,28 +458,24 @@ impl MetalRenderService {
         }
         let next_damage = draw.next_damage;
         let included = draw.included;
+        let surfaces = draw.surfaces;
 
-        #[cfg(feature = "instrumentation")]
-        let mut seconds = 0.0;
-        #[cfg(feature = "instrumentation")]
-        let gpu_seconds = self.gpu_timing.then_some(&mut seconds);
-        #[cfg(not(feature = "instrumentation"))]
-        let gpu_seconds = None;
         self.paths
             .get_mut()
             .rasterize_glyphs(&self.device)
             .map_err(|error| MetalRenderError::Device(error.into()))?;
-        let (merged, mask_draws, mask_triangles) = frame
-            .finish(capture, gpu_seconds)
-            .map_err(MetalRenderError::Device)?;
+        let work = frame.finish(capture).map_err(MetalRenderError::Device)?;
         summary.draw_calls = summary
             .draw_calls
-            .saturating_sub(merged)
-            .saturating_add(mask_draws);
-        summary.triangles = summary.triangles.saturating_add(mask_triangles);
+            .saturating_sub(work.merged)
+            .saturating_add(work.mask_draws);
+        summary.triangles = summary.triangles.saturating_add(work.mask_triangles);
+        self.finish_statistics(work.statistics, work.readback_ms, surfaces);
         #[cfg(feature = "instrumentation")]
-        if seconds.is_finite() && seconds > 0.0 {
-            summary.gpu_elapsed_ns = Some((seconds * 1e9).round() as u64);
+        {
+            summary.gpu_elapsed_ns = work.gpu.elapsed_ns;
+            summary.gpu_passes = work.gpu.passes;
+            summary.gpu_dropped = work.gpu.dropped;
         }
 
         summary.glyphs = self.paths.get_mut().glyph_statistics();

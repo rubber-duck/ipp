@@ -5,6 +5,7 @@ import type {
   OutputReference,
   PresentedCapture,
 } from "@ipp/client";
+import { renderDiagnostics } from "../../../packages/ipp-client/src/diagnostics.js";
 import type {
   HostProfiling,
   ProfileCapture,
@@ -272,12 +273,23 @@ export async function metalCamera(
       afterOutputs: [output],
     });
     assert.ok(after.sequence > capture.sequence);
+    const diagnostics = renderDiagnostics(host);
+    assert.ok(diagnostics);
+    const statistics = await diagnostics.statistics();
+    assert.ok(statistics.device.renderer);
+    assert.ok(
+      statistics.frame.totalUploadedBytes >= statistics.frame.uploadedBytes,
+    );
+    assert.ok(Number.isSafeInteger(statistics.frame.totalUploadedBytes));
+    assert.ok(
+      Number.isFinite(statistics.readbackMs) && statistics.readbackMs >= 0,
+    );
     let profile: ProfileCapture | undefined;
     if (profiler) {
       const id = await profiler.start({
         counters: false,
         trace: { maxEvents: 2000 },
-        gpu: "frame",
+        gpu: "all",
       });
       try {
         await host.presentation.frame(resized, {
@@ -285,6 +297,21 @@ export async function metalCamera(
           afterSequence: after.sequence,
         });
         profile = await profiler.stop();
+        assert.ok(profile.gpu);
+        if (profile.gpu.capability === "timestamps") {
+          for (const scope of ["frame", "camera"]) {
+            assert.ok(
+              profile.gpu.records.some(
+                (record) =>
+                  record.scope === scope &&
+                  record.availability.status === "available" &&
+                  Number(record.availability.duration) > 0,
+              ),
+              scope,
+            );
+          }
+          assert.equal(profile.gpu.droppedRecords, "0");
+        }
       } finally {
         await profiler.release(id);
       }

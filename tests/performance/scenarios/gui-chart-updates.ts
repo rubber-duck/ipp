@@ -40,6 +40,7 @@ export async function chartUpdates(
     }),
   );
   return {
+    kind: "chart" as const,
     rowCount: sources.reduce((sum, s) => sum + s.rows.length, 0),
     changes(cycle: number) {
       const updates = sources.map((s) => {

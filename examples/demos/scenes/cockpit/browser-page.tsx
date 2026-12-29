@@ -39,8 +39,10 @@ export function BrowserPage({
     let subscription: GuiEffectSubscription | undefined;
     void scope.client.subscribeGuiEffects!(
       (event) => {
-        if (!stopped && event.effect.kind === "input")
-          input.input(event.effect.input);
+        if (stopped) return;
+        if (event.effect.kind === "input") input.input(event.effect.input);
+        if (event.effect.kind === "focusChanged" && !event.effect.focused)
+          input.blur?.();
       },
       { inputTarget: control.target },
     )

@@ -153,6 +153,7 @@ export async function exercisePlotAxisSupport(
     const binding = await host.setRootOutput(chart.binding.output, EXTENT);
     const center = place([5, 2.5, 5]);
     const pitch = -0.4;
+    let firstView = true;
     const render = async (label: string, turn: number, height = HEIGHT) => {
       const yaw = angle + turn;
       const eye = [
@@ -173,7 +174,11 @@ export async function exercisePlotAxisSupport(
         qz: -sy * sx,
         qw: cy * cx,
       });
-      const frame = await capture.afterMotion(label, binding, chart.client);
+      // The first view has no previous station to animate away from.
+      const frame = firstView
+        ? await capture(label, binding)
+        : await capture.afterMotion(label, binding, chart.client);
+      firstView = false;
       // Independently project authored frame stations; do not read the renderer's
       // selected support edge, model matrices or label-layout metadata.
       const project = (point: readonly number[]) => {

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal monitor</title>
+<style>
+  body { margin: 0; background: transparent; color: white; font: 600 12px system-ui; }
+  main { position: absolute; inset: 0 10px 0 0; background: #102139; padding: 18px 16px; }
+  body::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 10px; background: rgba(255,0,0,.5); }
+  header { letter-spacing: 2px; }
+  #light { position: absolute; left: 0; top: 0; width: 24px; height: 8px; background: lime; }
+  canvas { position: absolute; bottom: 12px; left: 16px; }
+  @media (max-width: 175px) { main { background: #30214f; } }
+</style>
+<main>
+  <header>SIGNAL</header>
+  <div id="light"></div>
+  <canvas width="128" height="56"></canvas>
+</main>
+<script>
+  const bars = document.querySelector("canvas").getContext("2d");
+  let tick = 0;
+  function paint() {
+    document.getElementById("light").style.background = tick % 2 ? "red" : "lime";
+    bars.clearRect(0, 0, 128, 56);
+    bars.fillStyle = "#ff8000";
+    for (let i = 0; i < 16; i++) {
+      const height = 30 + 22 * Math.sin((i + tick) / 3);
+      bars.fillRect(i * 8, 56 - height, 6, height);
+    }
+    tick++;
+  }
+  paint();
+  setInterval(paint, 600);
+</script>
+</html>

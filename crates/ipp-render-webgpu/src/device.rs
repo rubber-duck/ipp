@@ -6,7 +6,12 @@ use crate::assets::MeshLayout;
 use wgpu::util::DeviceExt;
 
 use ipp_core::services::asset_management::MAX_SKIN_JOINTS;
-use ipp_render_scene::lighting::MAX_DOMAIN_LIGHTS;
+use ipp_render_scene::{lighting::MAX_DOMAIN_LIGHTS, statistics::RenderUploadCounter};
+
+#[cfg(feature = "instrumentation")]
+pub(super) use crate::gpu_timing::FrameEncoder;
+#[cfg(not(feature = "instrumentation"))]
+pub(super) use wgpu::CommandEncoder as FrameEncoder;
 
 pub(super) const PALETTE_BYTES: u64 = (MAX_SKIN_JOINTS * size_of::<[f32; 16]>()) as u64;
 pub(super) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -17,6 +22,7 @@ pub(super) struct Graphics {
     pub web_images: std::cell::RefCell<crate::web_images::WebImages>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub uploads: RenderUploadCounter,
     pub pipeline: wgpu::RenderPipeline,
     pub plot: [wgpu::RenderPipeline; 2],
     pub rigid_unlit: [wgpu::RenderPipeline; 2],
@@ -69,6 +75,8 @@ impl Graphics {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("IPP WebGPU"),
+                #[cfg(feature = "instrumentation")]
+                required_features: crate::gpu_timing::features(adapter.features()),
                 required_limits: wgpu::Limits {
                     max_storage_buffers_per_shader_stage: if can_mask {
                         3
@@ -253,7 +261,10 @@ impl Graphics {
             address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
+        let uploads = RenderUploadCounter::default();
+        uploads.add(std::mem::size_of_val(vertices.as_slice()) + 6 * size_of::<u16>());
         Ok(Self {
+            uploads,
             #[cfg(target_arch = "wasm32")]
             web_images: Default::default(),
             device,
@@ -416,6 +427,12 @@ impl Graphics {
         (buffer, bind)
     }
 
+    /// Account the source payload once, independently of reserved GPU capacity.
+    pub fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        self.queue.write_buffer(buffer, offset, bytes);
+        self.uploads.add(bytes.len());
+    }
+
     pub fn texture(
         &self,
         width: u32,
@@ -438,6 +455,7 @@ impl Graphics {
             rgba,
         );
         let view = texture.create_view(&Default::default());
+        self.uploads.add(rgba.len());
         let canvas = self.canvas.bind(&self.device, &view);
         Some((
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -544,35 +562,6 @@ impl Target {
             color,
             depth: depth.create_view(&Default::default()),
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn copy(
-        &self,
-        gpu: &Graphics,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> (wgpu::Buffer, usize) {
-        let extent = self.color.size();
-        let stride = (extent.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("IPP capture"),
-            size: u64::from(stride) * u64::from(extent.height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            self.color.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: None,
-                },
-            },
-            extent,
-        );
-        (buffer, stride as usize)
     }
 }
 

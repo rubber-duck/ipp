@@ -56,12 +56,13 @@ compositeTests<typeof prepare>(
         await step("event", "page/2");
         await click("score/rating", 0.46);
         await step("event", "score/2.5");
+        await step("field", "score/mark/2", "CanvasText", "text", "\u{f04d0}");
         await page.keyboard.press("ArrowRight");
         await step("event", "score/3");
         await page.mouse.move(...(await point("score/rating", 0.99)));
-        await step("field", "score/mark/4", "CanvasText", "text", "★");
+        await step("field", "score/mark/4", "CanvasText", "text", "\u{f04ce}");
         await page.mouse.move(...(await point("pin")));
-        await step("field", "score/mark/4", "CanvasText", "text", "☆");
+        await step("field", "score/mark/4", "CanvasText", "text", "\u{f04d2}");
         const before = await run.capture("meter-quarter");
         const small = await step("itemBounds", "load/fill");
         await click("sample");

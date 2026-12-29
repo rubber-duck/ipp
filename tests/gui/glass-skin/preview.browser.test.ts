@@ -48,16 +48,10 @@ test("glass preview follows browser size and pixel density", {
           const result = await window.glassPreview.capture();
           const canvas = document.querySelector("canvas")!;
           const box = canvas.getBoundingClientRect();
-          const bytes = new Uint8Array(result.pixels);
-          let binary = "";
-          for (let offset = 0; offset < bytes.length; offset += 0x8000)
-            binary += String.fromCharCode(
-              ...bytes.subarray(offset, offset + 0x8000),
-            );
           return {
             ...result.view.binding.viewport,
             failedDrawCalls: result.failedDrawCalls,
-            rgba: btoa(binary),
+            rgba: new Uint8Array(result.pixels).toBase64(),
             css: { width: box.width, height: box.height },
             backing: { width: canvas.width, height: canvas.height },
           };

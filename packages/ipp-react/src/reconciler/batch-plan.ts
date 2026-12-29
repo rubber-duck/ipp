@@ -238,7 +238,8 @@ export function planChanges(
   writes: ComponentWrites,
   changes: UnappliedChanges,
 ): PlannedCommand[] | undefined {
-  const entities: [EntityRecord, ReactEntityDescription][] = [];
+  // Validate the entire set before changing records. A missing record
+  // falls back to structural planning against the previous acknowledgement.
   for (const entity of changes.entities.values()) {
     const record = records.entities.get(entity.identity);
     if (
@@ -246,25 +247,31 @@ export function planChanges(
       record.description.kind !== entity.kind
     )
       return undefined;
-    entities.push([record, entity]);
   }
-  const components: [ComponentRecord, ReactComponentDescription][] = [];
-  for (const index of [...changes.components.keys()].sort((a, b) => a - b)) {
-    const declared = changes.components.get(index)!;
+  for (const declared of changes.components.values()) {
     const record = records.components.get(declared.identity);
     if (
       record?.description.component !== declared.component ||
       records.entities.get(declared.entity) !== record.entity
     )
       return undefined;
-    components.push([record, declared]);
   }
-  for (const [record, entity] of entities) record.description = entity;
+  for (const entity of changes.entities.values())
+    records.entities.get(entity.identity)!.description = entity;
   const entityRef = (identity: number): EntityRef =>
     recordRef(records.entities.get(identity)!);
-  return components.flatMap(([record, declared]) =>
-    writes.update(record, declared, entityRef),
-  );
+  const plan: PlannedCommand[] = [];
+  // Coalesced changes can arrive out of tree order.
+  for (const index of [...changes.components.keys()].sort((a, b) => a - b)) {
+    const declared = changes.components.get(index)!;
+    writes.update(
+      plan,
+      records.components.get(declared.identity)!,
+      declared,
+      entityRef,
+    );
+  }
+  return plan;
 }
 
 /** Delete declared entities and optionally remove components from bound entities. */

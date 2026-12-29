@@ -7,6 +7,7 @@ use ipp_core::{HostRuntime, OutputRef, WorldPublicationId, WorldViewport};
 use ipp_host_session::{HostPresentationFailure, HostServices, PresentationDrawSummary};
 use ipp_protocol::host::presentation::{PresentationError, PresentationSurface};
 use ipp_render_gl::{GlesRenderDevice, RenderError, RenderService};
+use ipp_server::presentation::pixel_trace::{PixelOrigin, PixelTrace};
 use ipp_server::services::NativeHostServices;
 
 use super::channel::{PresentationControl, PresentationOutput, PresentationTesting};
@@ -39,6 +40,7 @@ pub(crate) struct GlesHostServices {
     limits: (u32, u32),
     totals: StatisticsTotals,
     device: [String; 3],
+    pixel_trace: Option<PixelTrace>,
     readback_ms: f64,
 }
 
@@ -202,6 +204,7 @@ impl HostServices for GlesHostServices {
             limits: (0, 0),
             totals: StatisticsTotals::default(),
             device: [0, 1, 2].map(|index| device.get(index).cloned().unwrap_or_default()),
+            pixel_trace: PixelTrace::from_environment(setup.window)?,
             readback_ms: 0.0,
         };
         services.refresh_limits();
@@ -238,9 +241,20 @@ impl HostServices for GlesHostServices {
         if let Some(window) = &mut self.window {
             window.resize_surface(viewport.width, viewport.height);
             self.context.resize_bounds(viewport.width, viewport.height);
+        } else {
+            self.renderer.select_offscreen_target();
         }
         self.viewport = (viewport.width, viewport.height);
         Ok(())
+    }
+
+    fn presentation_ready(&mut self) -> Result<bool, HostPresentationFailure> {
+        if self.window.is_some() {
+            return Ok(true);
+        }
+        self.renderer
+            .offscreen_frame_ready()
+            .map_err(presentation_failure)
     }
 
     fn prepare_presentation(
@@ -272,17 +286,20 @@ impl HostServices for GlesHostServices {
         if self.viewport != (viewport.width, viewport.height) {
             return Err(presentation_failure(RenderError::InvalidViewport));
         }
-        let summary = self
-            .renderer
-            .draw_observed(
-                host,
-                output,
-                publication,
-                viewport,
-                presentation_time,
-                outputs,
-            )
-            .map_err(presentation_failure)?;
+        let summary = self.renderer.draw_observed(
+            host,
+            output,
+            publication,
+            viewport,
+            presentation_time,
+            outputs,
+        );
+        if self.window.is_none() {
+            self.renderer
+                .finish_offscreen_submission(&summary)
+                .map_err(presentation_failure)?;
+        }
+        let summary = summary.map_err(presentation_failure)?;
         if summary.invalid_camera {
             return Err(HostPresentationFailure {
                 scope: ipp_protocol::world::RuntimeFailureScope::Draw,
@@ -321,6 +338,16 @@ impl HostServices for GlesHostServices {
         })
     }
 
+    fn observe_presentation(&mut self, frame: &ipp_protocol::host::presentation::PresentedFrame) {
+        if let Some(trace) = &mut self.pixel_trace {
+            trace.observe(
+                frame,
+                PixelOrigin::BottomLeft,
+                |[x, y], [width, height], bytes| self.context.read_rgba(x, y, width, height, bytes),
+            );
+        }
+    }
+
     fn prepare_task_poll(&mut self, host: &mut HostRuntime) -> Result<(), String> {
         if let Err(error) = self.context.ensure_current() {
             self.renderer.set_asset_context_active(false);
@@ -348,6 +375,7 @@ impl HostServices for GlesHostServices {
         }
 
         if let Some(window) = &mut self.window {
+            let mut overflow = false;
             for &event in window.pump()? {
                 if event.kind == 8 {
                     self.window_metrics = Some(event);
@@ -356,25 +384,28 @@ impl HostServices for GlesHostServices {
                     self.shutdown
                         .store(true, std::sync::atomic::Ordering::Release);
                 }
-                if self.window_events.len() == 256 {
-                    // Release input capture on overflow; retain current metrics.
-                    let metrics = self
-                        .window_events
-                        .iter()
-                        .rev()
-                        .find(|event| event.kind == 8)
-                        .copied();
-                    self.window_events.clear();
-                    self.window_events.push(crate::window::WindowEvent {
-                        kind: 7,
-                        ..Default::default()
-                    });
-                    self.window_events.extend(metrics);
-                }
+
                 if event.kind == 1 && self.window_events.last().is_some_and(|last| last.kind == 1) {
                     self.window_events.pop();
                 }
-                self.window_events.push(event);
+
+                if self.window_events.len() == 256 {
+                    overflow = true;
+                } else if !overflow {
+                    self.window_events.push(event);
+                }
+            }
+
+            if overflow {
+                // A mark or insertion may occupy several contiguous records.
+                // Discard the whole burst rather than delivering a suffix.
+                self.window_events.clear();
+                self.window_events.push(crate::window::WindowEvent {
+                    kind: 7,
+                    ..Default::default()
+                });
+                self.window_events.extend(self.window_metrics);
+                window.text_owner(0, [0.0; 4]);
             }
         }
         self.receive_controls(host);
@@ -423,7 +454,7 @@ impl GlesHostServices {
         host: &mut HostRuntime,
     ) -> Result<(), String> {
         match control {
-            PresentationControl::Cef {
+            PresentationControl::NativeHtml {
                 connection,
                 id,
                 bytes,
@@ -439,7 +470,7 @@ impl GlesHostServices {
                     let _ = bytes;
                     Err("Native CEF provider is not implemented on this platform".into())
                 };
-                let _ = self.output.send(PresentationOutput::Cef {
+                let _ = self.output.send(PresentationOutput::NativeHtml {
                     connection,
                     id,
                     result,
@@ -454,34 +485,53 @@ impl GlesHostServices {
                     .store(true, std::sync::atomic::Ordering::Release);
                 Ok(())
             }
-            PresentationControl::CefDisconnect => {
+            PresentationControl::Disconnect => {
+                if let Some(window) = &mut self.window {
+                    window.text_owner(0, [0.0; 4]);
+                    self.window_events.clear();
+                }
                 #[cfg(target_os = "macos")]
                 if let Some(cef) = &mut self.cef {
                     cef.disconnect(host);
                 }
                 Ok(())
             }
+            PresentationControl::WindowText {
+                token,
+                caret,
+            } => {
+                self.window
+                    .as_mut()
+                    .ok_or("Host has no native window")?
+                    .text_owner(token, caret);
+                Ok(())
+            }
             PresentationControl::WindowEvents {
+                connection,
                 id,
             } => {
                 if self.window.is_none() {
                     return Err("Host has no native window".into());
                 }
-                // Transfer only actual events, retaining the input queue's
-                // capacity across client polls and later bursts.
-                let mut events = self.window_events.clone();
+
+                // A new connection starts with current metrics only. Never replay
+                // input queued while the previous client was being replaced.
+                let events = if id == 1 {
+                    self.window_metrics.into_iter().collect()
+                } else {
+                    self.window_events.clone()
+                };
                 self.window_events.clear();
-                if id == 1 && !events.iter().any(|event| event.kind == 8) {
-                    if events.len() == 256 {
-                        events.remove(0);
-                    }
-                    if let Some(metrics) = self.window_metrics {
-                        events.insert(0, metrics);
-                    }
+
+                let mut encoded = Vec::new();
+                encoded.extend_from_slice(&(events.len() as u32).to_le_bytes());
+                for event in events {
+                    event.encode(&mut encoded);
                 }
                 let _ = self.output.send(PresentationOutput::WindowEvents {
+                    connection,
                     id,
-                    events,
+                    events: encoded,
                 });
                 Ok(())
             }
@@ -504,17 +554,26 @@ impl GlesHostServices {
                 }
             }
             PresentationControl::Statistics {
+                connection,
                 id,
             } => {
                 let output = self.rendered_output.ok_or("no completed presentation")?;
+                let mut records = Vec::new();
+                self.renderer
+                    .surface_cache_diagnostics(output.world().id(), &mut records);
                 let statistics = super::statistics::snapshot(
-                    &mut self.renderer,
-                    output.world().id(),
+                    self.renderer.statistics(),
+                    &records,
                     &self.totals,
                     self.readback_ms,
-                    &self.device,
+                    super::statistics::DeviceInfo {
+                        api: "OpenGL ES",
+                        version: &self.device[0],
+                        renderer: &self.device[2],
+                    },
                 );
                 let _ = self.output.send(PresentationOutput::Statistics {
+                    connection,
                     id,
                     snapshot: statistics,
                 });
@@ -567,6 +626,9 @@ impl GlesHostServices {
                 if self.active {
                     #[cfg(feature = "instrumentation")]
                     self.renderer.invalidate_gpu_context();
+                    self.renderer
+                        .drain_offscreen_frames()
+                        .map_err(|error| error.to_string())?;
                     // The same recovery path as the WASM detach export: context
                     // state goes, the Host and its Worlds keep their logical assets.
                     self.renderer

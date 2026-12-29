@@ -78,16 +78,23 @@ def select(catalog: dict[str, Task], requested: list[str]) -> tuple[Task, ...]:
 
     for name in catalog:
         visit(name)
-    products: list[tuple[Path, str]] = []
+    # Index the whole catalog first so a parent declared after its child also
+    # conflicts. Only the output itself and its ancestors can be owners.
+    products: dict[Path, str] = {}
     for task in catalog.values():
         for output in task.outputs:
             path = Path(output)
-            for existing, owner in products:
-                if path.is_relative_to(existing) or existing.is_relative_to(path):
-                    raise ValueError(
-                        f"Overlapping products: {task.id} ({output}) and {owner} ({existing})"
-                    )
-            products.append((path, task.id))
+            if path in products:
+                raise ValueError(
+                    f"Overlapping products: {task.id} and {products[path]} ({path})"
+                )
+            products[path] = task.id
+    for path, owner in products.items():
+        for parent in path.parents:
+            if parent in products:
+                raise ValueError(
+                    f"Overlapping products: {owner} ({path}) and {products[parent]} ({parent})"
+                )
     complete.clear()
     ordered.clear()
     for name in requested:

@@ -136,6 +136,7 @@ Under `tests/`, `harness/` holds the shared native and browser environments and 
 
 ## Iteration loop
 
+- Never run iOS Simulator or launch it indirectly through tests or tooling. Coordinate physical device access with the user before running iOS tests. While awaiting access, continue with compile-only checks and other independent work.
 - Choose the [iteration environment](docs/development/workflow.md#choose-an-iteration-environment) when claiming or delegating work. Default generic client/React/GUI/scene iteration to a persistent Node session on a compatible shared native GLES Host; name its owner and checkout. Escalate to browser/WASM, a separate Host or broader checks for a concrete changed boundary, and keep required delivery evidence explicit.
 - Read the relevant code, finish a coherent change, then run the smallest check that answers the next correctness question. An early compiler check or focused test is useful for a concrete uncertainty; do not interrupt every small edit with a routine build/test chain.
 - Keep formatting, Clippy, repository checks and broader caller validation at meaningful checkpoints and handoff. Do not default to `edit → format → check → test → Clippy` after each edit. Complete the required validation below and reuse passing evidence while its inputs remain unchanged.

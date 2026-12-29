@@ -384,6 +384,29 @@ test("controlled choices preserve pending async acceptance through repeated retu
   }
 });
 
+test("Segment hit targets track frame height and restore the skin size", async () => {
+  const { world, root, draw } = await render(space({ height: 64 }), {
+    fontSize: 20,
+  });
+  try {
+    const check = (height: number) => {
+      for (const name of ["space", "space/world", "space/local", "space/view"])
+        assert.equal(
+          world.fields(name, "GuiLayout").get("height"),
+          height,
+          name,
+        );
+    };
+    check(64);
+    await draw(space({ height: 48, layout: { height: 72 } }));
+    check(72);
+    await draw(space());
+    check(50);
+  } finally {
+    await root.unmount();
+  }
+});
+
 test("SegmentedControl shares one frame among segments cut only at its ends", async () => {
   const changes: string[] = [];
   const { world, root } = await render(

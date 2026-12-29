@@ -1188,6 +1188,20 @@ test("callback refresh retains captured pointer and text owner and invokes curre
   assert.equal(h.dom.body.children.length, 2);
 });
 
+test("presented pointer routing only reopens the context on a policy change", async (test) => {
+  const h = ownerHarness(test);
+  await h.owner.select(h.input.view);
+  await h.owner.update({ ...h.options, presentedPointerEdges: false });
+  assert.equal(h.opened.length, 1);
+  await h.owner.update({ ...h.options, presentedPointerEdges: true });
+  assert.deepEqual(h.closed, [1n]);
+  assert.equal(h.opened[1]!.options.presentedPointerEdges, true);
+  await h.owner.update(h.options);
+  assert.deepEqual(h.closed, [1n, 2n]);
+  assert.equal(h.opened.length, 3);
+  await h.owner.close();
+});
+
 test("pending acquisition is closed before the latest configuration and view can open", async (test) => {
   const h = ownerHarness(test);
   const pending = deferred<GuiPhysicalContext>();

@@ -13,8 +13,8 @@ use ipp_core::services::asset_management::{
 use ipp_core::services::world_serialization::WorldLoadOptions;
 use ipp_core::systems::animation::*;
 use ipp_core::systems::canvas::{
-    CanvasBitmap, CanvasBox, CanvasGlyphRow, CanvasGlyphRun, CanvasPart, CanvasPrimitive,
-    CanvasPublication, CanvasStyle, CanvasText,
+    CanvasBitmap, CanvasBox, CanvasGlyphRow, CanvasGlyphRun, CanvasPaintEntry, CanvasPart,
+    CanvasPrimitive, CanvasPublication, CanvasStyle, CanvasText,
 };
 use ipp_core::systems::gui::local::GuiLocalAction;
 use ipp_core::systems::surface::SurfaceCachePolicy;
@@ -343,8 +343,7 @@ fn numeric_leaf_animation_advances_the_paint_revision_until_the_clip_holds() {
     assert!(Arc::ptr_eq(&panel.output().entries, &held.entries));
 }
 
-#[test]
-fn font_readiness_and_replacement_advance_the_resource_revision() {
+fn ready_text_label() -> (GuiPanel, EntityId, AssetSource) {
     let mut panel = GuiPanel::with_canvas(PANEL, None);
     panel
         .host
@@ -383,6 +382,60 @@ fn font_readiness_and_replacement_advance_the_resource_revision() {
             break;
         }
     }
+
+    (panel, label, ready)
+}
+
+#[test]
+fn text_edits_leave_old_publications_and_independent_readers_unchanged() {
+    let (mut panel, label, _) = ready_text_label();
+    let edit = |panel: &mut GuiPanel, text: &str| {
+        panel
+            .set(
+                label,
+                ComponentValue::CANVAS_TEXT,
+                offset_of!(CanvasText, text),
+                FieldValue::String(text.into()),
+            )
+            .result
+            .unwrap();
+        panel.output()
+    };
+    let glyph_count = |entry: &CanvasPaintEntry| match primitive(entry) {
+        CanvasPrimitive::Glyphs {
+            glyphs,
+            ..
+        } => glyphs.len(),
+        _ => panic!("missing label"),
+    };
+
+    let original = panel.output();
+    let first = edit(&mut panel, "A").entries[0].clone();
+    let second = edit(&mut panel, "AAA");
+    let stable = edit(&mut panel, "AAA");
+    // GUI layout can advance on a text write even when the paint is identical.
+    assert_eq!(second.paint_revision, stable.paint_revision);
+    assert_eq!(second.resource_revision, stable.resource_revision);
+    assert!(Arc::ptr_eq(&second.entries[0], &stable.entries[0]));
+
+    let mut revision = second.paint_revision;
+    for text in ["AAAA", "A", "AA", "AAA", "A", "AAAA"] {
+        let view = edit(&mut panel, text);
+        assert!(view.paint_revision > revision);
+        assert_eq!(view.resource_revision, original.resource_revision);
+        assert_eq!(view.paint_changes.as_ref().unwrap().base, revision);
+        assert_eq!(glyph_count(&view.entries[0]), text.len());
+        revision = view.paint_revision;
+    }
+
+    assert_eq!(glyph_count(&original.entries[0]), 2);
+    assert_eq!(glyph_count(&first), 1);
+    assert_eq!(glyph_count(&second.entries[0]), 3);
+}
+
+#[test]
+fn font_readiness_and_replacement_advance_the_resource_revision() {
+    let (mut panel, label, ready) = ready_text_label();
     let first = panel.output();
     let first_font = content(&first, label).unwrap().resource().unwrap();
     let set_source = |panel: &mut GuiPanel, source: &str| {

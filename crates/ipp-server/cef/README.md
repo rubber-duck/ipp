@@ -1,8 +1,10 @@
 # Native CEF engine
 
-This optional native GLES Host engine owns CEF browser objects and helper processes. The [Host adapter](../examples/cef/provider.rs) owns scoped source names, exact producer requests, input and message pumping. [Web-content architecture](../../../docs/architecture/web-content.md) owns the lifetime and immutable-publication contracts.
+This optional engine owns CEF browser objects and helper processes. The [GLES](../examples/cef/provider.rs) and [Metal](../../ipp-metal-host/src/cef.rs) Host adapters own source registrations and producer requests. Their [shared CEF adapter](../src/services/cef.rs) sends external BeginFrame to all live pages at 60 Hz and keeps pumping messages between frames. Missed intervals are skipped after a stall. [Web-content architecture](../../../docs/architecture/web-content.md) owns the lifetime and immutable-publication contracts.
 
 The implemented platform is macOS Apple Silicon with ANGLE Metal. Linux keeps its separate maintained DMA-BUF prototype; connecting that producer to the native demo remains separate work. No CEF Cargo feature, new renderer backend or production Rust dependency is introduced. The engine is loaded only when explicitly selected.
+
+Run `python tools/ipp.py test metal-browser` for the [isolated Metal test](../../../tests/rendering/metal-browser.native.test.ts). It runs WebKit and CEF separately with a 1920 × 1080 page below an IPP address strip. Local pages exercise repainting, navigation and return without a network connection or a 3D scene.
 
 ```sh
 brew install cmake ninja

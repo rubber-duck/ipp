@@ -20,4 +20,8 @@ pub mod particles;
 pub mod path_cache;
 pub mod path_masks;
 pub mod paths;
+pub mod readback;
 pub mod screen_damage;
+pub mod statistics;
+pub mod surface_budget;
+pub mod surface_cache;

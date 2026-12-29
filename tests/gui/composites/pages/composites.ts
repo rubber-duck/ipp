@@ -1104,11 +1104,7 @@ export async function openCompositePage(
     /** The presented canvas, as base64 RGBA rows. */
     async capture() {
       const capture = await host.presentation.capture(view);
-      const bytes = new Uint8Array(capture.pixels);
-      let binary = "";
-      for (let index = 0; index < bytes.length; index += 0x8000)
-        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-      return { ...extent, rgba: btoa(binary) };
+      return { ...extent, rgba: new Uint8Array(capture.pixels).toBase64() };
     },
     close,
   };

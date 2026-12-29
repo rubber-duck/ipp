@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr
 import errno
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -16,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipeline.artifacts import source_identity, workspace_lock
+from pipeline.artifacts import source_identity, source_snapshot, workspace_lock
 from pipeline.environment import Requirement, probe
 from pipeline.model import ROOT, Plan, Task
 from pipeline.runner import retry_ids, run_plan
@@ -112,6 +113,27 @@ class ExecutionTests(unittest.TestCase):
         second = source_identity(self.root)
         self.assertEqual(first["revision"], second["revision"])
         self.assertNotEqual(first["sourceSha256"], second["sourceSha256"])
+
+    def test_source_digest_uses_the_link_while_build_inputs_follow_it(self):
+        target = self.root / "target"
+        target.mkdir(exist_ok=True)
+        referent = target / "original"
+        referent.write_bytes(b"first")
+        (self.root / "link").symlink_to("target/original")
+        first, records = source_snapshot(self.root)
+        ignore = (
+            hashlib.sha256((self.root / ".gitignore").read_bytes()).hexdigest().encode()
+        )
+        expected = hashlib.sha256(
+            b".gitignore\0" + ignore + b"\0link\0link:target/original\0"
+        )
+        self.assertEqual(first["sourceSha256"], expected.hexdigest())
+        referent.write_bytes(b"second")
+        second, changed = source_snapshot(self.root)
+        self.assertEqual(first, second)
+        self.assertNotEqual(records["link"], changed["link"])
+        referent.unlink()
+        self.assertTrue(source_snapshot(self.root)[1]["link"].endswith(":missing"))
 
     def test_evidence_directories_are_unique(self):
         one = self.run_tasks([self.command("ok", "pass")])

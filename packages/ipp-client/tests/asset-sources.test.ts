@@ -361,6 +361,48 @@ test("each command is encoded once and pages are assembled from those bytes", ()
   );
 });
 
+test("direct command encoding preserves page limits and preflights every command once", () => {
+  const limits = { commands: 10, bytes: 64 };
+  const encodings: number[] = [];
+  const codec = new CommandPageCodec(
+    encodePage,
+    limits,
+    (operation, maxBytes) => {
+      assert.equal(maxBytes, 32);
+      assert.equal(operation.kind, "create");
+      encodings.push(operation.alias);
+      const bytes = new Uint8Array(operation.alias === 4 ? maxBytes + 1 : 16);
+      new DataView(bytes.buffer).setUint32(0, operation.alias, true);
+      return bytes;
+    },
+  );
+  encodedCommands = 0;
+  const pages = encodeCommandPages([command(1), command(2), command(3)], codec);
+  assert.equal(encodedCommands, 1, "first command verifies the target header");
+  assert.deepEqual(encodings, [2, 3]);
+  assert.deepEqual(
+    pages.map((page) => page.operations.length),
+    [2, 1],
+  );
+  assert.throws(
+    () => encodeCommandPages([command(4)], codec),
+    /command page byte limit/,
+  );
+  assert.deepEqual(
+    codec.message(9n, 0n, 7, false, pages[0]!),
+    encodePage({
+      session: 9n,
+      requestId: 0n,
+      body: {
+        kind: "submitBatch",
+        batchId: 7,
+        last: false,
+        operations: [command(1), command(2)],
+      },
+    }),
+  );
+});
+
 test("a target whose pages are not a counted header refuses to page", () => {
   const unpaged = new CommandPageCodec(
     (request) =>

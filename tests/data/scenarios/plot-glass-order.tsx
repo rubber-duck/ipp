@@ -146,10 +146,10 @@ export async function assertPlotTriangleOrder(
   await root.render(
     <>
       <ShaderAsset id="ordering" recipe={{}} parameters={{}}>
-        <VertexShader>
+        <VertexShader backend="ipp" requiredAttributes={1}>
           {"void materialVertex(){ippDefaultVertex();}"}
         </VertexShader>
-        <FragmentShader>
+        <FragmentShader backend="ipp" requiredAttributes={1}>
           {"vec4 materialFragment(){return vec4(v_color,.5);}"}
         </FragmentShader>
       </ShaderAsset>

@@ -1,45 +1,37 @@
 // Build actual target exports and shared production support for focused codec tests.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assembleClientSupport } from "../../../packages/ipp-client/tools/assemble.mjs";
 
 export async function generateClient(name, transformContract) {
   const root = resolve(import.meta.dirname, "../../..");
-  const output = resolve(root, "target/protocol-client-tests", name);
-  mkdirSync(output, { recursive: true });
+  const tools = resolve(root, "target/protocol-client-tools");
+  // Two suite entries can run the same codec test concurrently.
+  const parent = resolve(root, "target/protocol-client-tests");
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(resolve(parent, `${name}-`));
+  process.once("exit", () => rmSync(output, { recursive: true, force: true }));
   const contractPath = resolve(output, "native.contract");
-  const exported = execFileSync(
-    "cargo",
-    [
-      "run",
-      "--quiet",
-      "-p",
-      "ipp-protocol",
-      "--example",
-      "export_contract",
-      "--locked",
-    ],
-    { cwd: root, timeout: 180_000 },
-  );
+  const exported = readFileSync(resolve(tools, "native.contract"));
   writeFileSync(
     contractPath,
     transformContract ? transformContract(new Uint8Array(exported)) : exported,
   );
   execFileSync(
-    "cargo",
-    [
-      "run",
-      "--quiet",
-      "-p",
-      "ipp-schema-gen",
-      "--locked",
-      "--",
-      contractPath,
-      resolve(output, "generated.ts"),
-    ],
+    resolve(
+      tools,
+      process.platform === "win32" ? "ipp-schema-gen.exe" : "ipp-schema-gen",
+    ),
+    [contractPath, resolve(output, "generated.ts")],
     { cwd: root, timeout: 180_000 },
   );
   assembleClientSupport(output);

@@ -6,6 +6,8 @@ interface ElementImage {
 }
 
 interface BrowserGpuDevice {
+  readonly features: ReadonlySet<string>;
+  readonly adapterInfo?: { description?: string; vendor?: string };
   readonly lost: Promise<{ reason: string; message: string }>;
   readonly queue: {
     drawElementImageToTexture?(
@@ -91,7 +93,12 @@ export async function createWebGpuDevice(
         readback.getImageData(0, 0, canvas.width, canvas.height).data.buffer,
       );
     },
-    info: () => ({ api: "WebGPU" }),
+    info: () => ({
+      api: "WebGPU",
+      renderer: device?.adapterInfo?.description,
+      unmaskedVendor: device?.adapterInfo?.vendor,
+      timestampQueries: device?.features.has("timestamp-query") ?? false,
+    }),
     isContextLost: () => lost,
     dispose() {
       disposed = true;

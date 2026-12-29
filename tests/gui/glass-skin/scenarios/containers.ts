@@ -20,13 +20,6 @@ import {
   containerChangedPixels,
 } from "../composites/containers-oracle.js";
 
-function base64(bytes: Uint8Array) {
-  let text = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(text);
-}
-
 /** Real native/worker rendering, ordinary callbacks and authoritative scroll values. */
 export async function exerciseGlassContainers(
   host: HostClientBase<Client>,
@@ -49,7 +42,7 @@ export async function exerciseGlassContainers(
       name,
       width: frame.width,
       height: frame.height,
-      rgba: base64(frame.pixels),
+      rgba: frame.pixels.toBase64(),
     });
   const frame = async (options: ContainerOptions = {}) => {
     await session.update({

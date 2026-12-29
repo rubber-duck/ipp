@@ -2,9 +2,11 @@
 // straight color and store premultiplied linear pixels in renderer-owned storage.
 kernel void import_web_image(texture2d<float, access::read> source [[texture(0)]],
                              texture2d<half, access::write> destination [[texture(1)]],
+                             constant uint& flip_y [[buffer(0)]],
                              uint2 point [[thread_position_in_grid]]) {
     if (point.x >= source.get_width() || point.y >= source.get_height()) return;
-    float4 pixel = source.read(point);
+    uint2 sample_point = flip_y ? uint2(point.x, source.get_height() - 1 - point.y) : point;
+    float4 pixel = source.read(sample_point);
     float3 straight = pixel.a > 0.0 ? clamp(pixel.rgb / pixel.a, 0.0, 1.0) : float3(0.0);
     float3 linear = select(
         pow((straight + 0.055) / 1.055, float3(2.4)),

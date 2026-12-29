@@ -115,6 +115,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         evidence.join("surface-frame.txt"),
         format!("center={center:?}\nbitmap={bitmap:?}\n"),
     )?;
+    // Place a program with genuinely per-vertex flat data immediately after
+    // an eligible bitmap. Both TRIANGLE_STRIP primitives must take the last
+    // vertex (green), even though this uses the same Surface submission path.
+    let flat_program = device.create_program(
+        r#"#version 300 es
+        flat out highp int v_id;
+        void main() {
+            v_id = gl_VertexID;
+            vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+            gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+        }"#,
+        r#"#version 300 es
+        precision highp float;
+        flat in highp int v_id;
+        out vec4 o_color;
+        void main() {
+            o_color = v_id >= 2 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+        }"#,
+    )?;
+    device.begin_frame(WIDTH, HEIGHT, &[0.0, 0.0, 0.0, 1.0])?;
+    for program in [&bitmap_program, &flat_program] {
+        device.draw_surface_bitmap(
+            program,
+            &texture,
+            &identity,
+            &[0.75, -0.07, 0.14, 0.14],
+            &clip,
+            &[1.0; 4],
+        )?;
+    }
+    device.end_frame()?;
+    device.delete_program(flat_program);
+    let flat = context.capture()?;
+    for x in [WIDTH / 4, WIDTH * 3 / 4] {
+        let offset = ((HEIGHT / 2 * WIDTH + x) * 4) as usize;
+        if flat[offset..offset + 4] != [0, 255, 0, 255] {
+            return Err("custom flat output lost the GLES last-vertex convention".into());
+        }
+    }
+    std::fs::write(evidence.join("surface-provoking-vertex.rgba"), flat)?;
+
     // Raw font-unit lines: a line stores its end as its control point, which
     // must force a stable direct line intersection rather than a quadratic solve.
     let line = |to| QuadraticSegment::Line {

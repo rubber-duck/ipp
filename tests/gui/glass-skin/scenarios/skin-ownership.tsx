@@ -111,6 +111,7 @@ export async function exerciseSkinOwnership(
           <SkinProvider
             id="selection"
             skin={skin}
+            retainSkins={[glass, broken]}
             contract={contract}
             font={lab.font}
             fontSize={16}
@@ -253,14 +254,11 @@ export async function exerciseSkinOwnership(
     world: "client-skin-ownership",
   });
   const save = async (name: string, frame: RgbaImage) => {
-    let text = "";
-    for (let i = 0; i < frame.pixels.length; i += 0x8000)
-      text += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(text),
+      rgba: frame.pixels.toBase64(),
     });
   };
   try {
@@ -426,6 +424,10 @@ export async function exerciseSkinOwnership(
           fields[i]![field] === values[i]![field],
           `Reskin changed ${field}`,
         );
+      const material = (await client.inspect()).entities.find(
+        (entity) => entity.metadata.symbolicId === "selection/material",
+      );
+      check(material, "Selected skin lacks its material entity");
       await session.update({ specimen: specimen(broken) });
       check(
         (await session.assetSettled("selection/resources/1/shader")).status ===
@@ -451,6 +453,22 @@ export async function exerciseSkinOwnership(
           sameTarget(targets[i]!, control(names[i]!).target),
           `Restoration replaced ${names[i]}`,
         );
+      const inactive = (await client.inspect()).entities;
+      check(
+        inactive.some((entity) => entity.id === material.id) &&
+          !inactive.some(
+            (entity) =>
+              entity.metadata.symbolicId === "selection/resources/1/material",
+          ),
+        "Only the ready skin bundle should remain after switching away",
+      );
+      await session.update({ specimen: specimen(glass) });
+      const warm = image(await capture());
+      check(
+        differences(glassFrame, warm, [20, 100, 120, 40]) === 0 &&
+          sameTarget(targets[0]!, control("action").target),
+        "Reselecting a prepared skin changed its appearance or control identity",
+      );
       // An explicit Skin added after the native declaration replaces its whole
       // appearance; removing it restores context without remounting the control.
       await session.update({ specimen: specimen(cybertron, true) });

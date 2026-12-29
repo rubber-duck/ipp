@@ -416,19 +416,50 @@ impl Context {
         }
 
         self.finish()?;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        self.read_rgba(0, 0, width, height, &mut pixels)?;
+
+        let stride = width as usize * 4;
+        for y in 0..height as usize / 2 {
+            let (top, bottom) = pixels.split_at_mut((height as usize - y - 1) * stride);
+            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        Ok(pixels)
+    }
+
+    /// Synchronously sample the current pbuffer in GL coordinates without a separate finish.
+    pub fn read_rgba(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        pixels: &mut [u8],
+    ) -> Result<()> {
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none_or(|right| right > self.width)
+            || y.checked_add(height).is_none_or(|top| top > self.height)
+            || (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                != Some(pixels.len())
+        {
+            return Err("invalid pbuffer read region".into());
+        }
+
         let read = entry!(
             self.gl(c"glReadPixels"),
             unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void)
         );
         let error = entry!(self.gl(c"glGetError"), unsafe extern "system" fn() -> u32);
-        let mut pixels = vec![0; width as usize * height as usize * 4];
         // SAFETY: Pbuffer is current with no pixel-pack buffer bound. RGBA/u8
         // rows are 4-byte aligned and fit the exclusive output allocation. GL
         // finishes and copies synchronously, retaining no CPU pointer.
         unsafe {
             read(
-                0,
-                0,
+                x as i32,
+                y as i32,
                 width as i32,
                 height as i32,
                 0x1908,
@@ -441,12 +472,7 @@ impl Context {
             }
         }
 
-        let stride = width as usize * 4;
-        for y in 0..height as usize / 2 {
-            let (top, bottom) = pixels.split_at_mut((height as usize - y - 1) * stride);
-            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
-        }
-        Ok(pixels)
+        Ok(())
     }
 
     /// Present the completed native drawable. Readback occurs before this swap.

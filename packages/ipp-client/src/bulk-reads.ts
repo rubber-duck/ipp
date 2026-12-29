@@ -175,16 +175,16 @@ export class BulkReadClient {
     return { offset, eof: final === 1, bytes };
   }
 
-  /** Each next() consumes the previous yielded window. Returning releases unread data. */
+  /** Each next() consumes the previous chunk. Returning releases unread data. */
   async *chunks(
     descriptor: BulkReadDescriptor,
     options: BulkReadOptions = {},
   ): AsyncGenerator<Uint8Array<ArrayBuffer>> {
     let consumed = 0n;
     let complete = false;
-    const abort = () => {
-      void this.release(descriptor.reference).catch(() => {});
-    };
+    let releasing: Promise<void> | undefined;
+    const abort = () =>
+      (releasing ??= this.release(descriptor.reference).catch(() => {}));
     options.signal?.addEventListener("abort", abort, { once: true });
     try {
       while (!complete) {
@@ -211,6 +211,7 @@ export class BulkReadClient {
             ),
           ),
         );
+        let eof = false;
         for (const result of results) {
           if (result.status === "rejected") throw result.reason;
           const chunk = result.value;
@@ -225,13 +226,17 @@ export class BulkReadClient {
             throw new Error("Bulk length changed");
           yield chunk.bytes;
           consumed = next;
-          await this.acknowledge(descriptor.reference, consumed, chunk.eof);
-          complete = chunk.eof;
+          eof = chunk.eof;
         }
+        // The Host accepts a cumulative prefix. Only advance it once the
+        // caller has consumed the entire bounded window, including its tail.
+        options.signal?.throwIfAborted();
+        await this.acknowledge(descriptor.reference, consumed, eof);
+        complete = eof;
       }
     } finally {
       options.signal?.removeEventListener("abort", abort);
-      if (!complete) await this.release(descriptor.reference).catch(() => {});
+      if (!complete) await abort();
     }
   }
 

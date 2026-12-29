@@ -260,6 +260,47 @@ for (const [name, element, target = id] of specimens) {
   });
 }
 
+test("Composite controls use label spacing within a field and preserve explicit overrides", async () => {
+  const content = (props: Kit.GuiKitFlowLayoutProps = {}) =>
+    h(
+      Kit.Column,
+      { id: "form" },
+      h(Kit.Rating, {
+        id: "rating",
+        label: "Quality",
+        defaultValue: 1.5,
+        precision: 0.5,
+        ...props,
+      }),
+      h(Kit.Calendar, { id: "days", defaultMonth: "2024-05-01", ...props }),
+      h(Kit.TimeInput, { id: "time", defaultValue: "08:42", ...props }),
+      h(Kit.FileInput, { id: "file", ...props }),
+    );
+  const { world, root, draw } = await render(content(), { fontSize: 20 });
+  const check = (gap: number) => {
+    assert.equal(world.fields("form", "GuiLayout").get("gap"), 20);
+    for (const name of ["rating", "days", "time", "file"])
+      assert.equal(world.fields(name, "GuiLayout").get("gap"), gap, name);
+  };
+  try {
+    check(10);
+    assert.equal(world.fields("days/days", "GuiLayout").get("gap"), 5);
+    for (const [i, mark] of ["\u{f04ce}", "\u{f04d0}", "\u{f04d2}"].entries())
+      assert.equal(
+        world.fields("rating/mark/" + i, "CanvasText").get("text"),
+        mark,
+      );
+    await draw(content({ gap: "compact" }));
+    check(5);
+    await draw(content({ gap: "field", layout: { gap: 0 } }));
+    check(0);
+    await draw(content());
+    check(10);
+  } finally {
+    await root.unmount();
+  }
+});
+
 test("text field gap overrides reach labels, help and errors and restore the role", async () => {
   const field = (props: Kit.TextFieldProps) =>
     h(Kit.TextField, {
@@ -406,4 +447,53 @@ test("container roles and explicit dimensions remain distinct at non-default tex
   } finally {
     await root.unmount();
   }
+});
+
+test("reduced motion writes disclosure endpoints without held layout controllers", async () => {
+  const regions = (open: boolean) => [
+    h(
+      Kit.Collapsible,
+      {
+        id: "history",
+        key: "history",
+        label: "History",
+        expanded: open,
+      },
+      h(Kit.TextLine, { text: "Entry" }),
+    ),
+    h(Kit.Accordion, {
+      id: "sections",
+      key: "sections",
+      expanded: open ? ["one"] : [],
+      items: [
+        {
+          key: "one",
+          label: "One",
+          content: h(Kit.TextLine, { text: "Entry" }),
+        },
+      ],
+    }),
+  ];
+  const { world, draw } = await render(regions(false), { reducedMotion: true });
+  const ids = ["history/region", "sections/one/body"];
+  const fractions = () =>
+    ids.map((id) => world.fields(id, "GuiLayout").get("height_fraction"));
+  assert.deepEqual(fractions(), [0, 0]);
+  assert.equal(world.controllers.size, 0);
+  await draw(regions(true), { reducedMotion: true });
+  assert.deepEqual(fractions(), [1, 1]);
+  assert.equal(world.controllers.size, 0);
+  await draw(regions(true), { reducedMotion: false });
+  assert.deepEqual(fractions(), [0, 0]);
+  assert.deepEqual(
+    [...world.controllers.values()]
+      .map((controller) => world.symbol(controller.drivers[0]!.target))
+      .sort(),
+    ids,
+  );
+  await draw(regions(true), { reducedMotion: true });
+  assert.deepEqual(fractions(), [1, 1]);
+  assert.equal(world.controllers.size, 0);
+  await draw(regions(false), { reducedMotion: true });
+  assert.deepEqual(fractions(), [0, 0]);
 });

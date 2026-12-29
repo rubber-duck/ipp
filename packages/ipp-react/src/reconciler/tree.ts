@@ -1,3 +1,4 @@
+import { ReactFieldBindings } from "./field-bindings.js";
 import type { RESOURCES_HOST_TYPE } from "../resources.js";
 import type {
   DATA_SOURCE_HOST_TYPE,
@@ -154,6 +155,7 @@ export interface ReactWorldDescriptionChanges {
 
 /** Host instances, invalidation and incremental updates relative to the last description. */
 export class ReactWorldTree {
+  readonly bindings = new ReactFieldBindings();
   children: ReactWorldInstance[] = [];
   /** A commit inserted, removed, hid or revealed an instance. */
   private structural = true;
@@ -224,6 +226,10 @@ export class ReactWorldTree {
       throw error;
     }
     if (!description) return this.describe();
+    if (this.declarations.hasBindings)
+      for (const instance of this.touched)
+        if (this.described.roles.get(instance)?.kind === "component")
+          this.bindings.sync(instance, this.declarations.bindings(instance));
     this.touched.clear();
     return description;
   }
@@ -248,11 +254,13 @@ export class ReactWorldTree {
         if (!this.declarations.validation.unchanged(instance)) return undefined;
         continue;
       }
-      if (
-        instance.type === "ipp-presentation-gate" ||
-        this.builder.isHidden(instance)
-      )
-        return undefined;
+      if (this.builder.isHidden(instance)) return undefined;
+      // Hide and reveal are structural commits. An unchanged, visible gate
+      // cannot alter retention just because its parent rendered again.
+      if (instance.type === "ipp-presentation-gate") {
+        if (!this.declarations.validation.unchanged(instance)) return undefined;
+        continue;
+      }
       const role = described.roles.get(instance);
       // A hidden or removed instance is not described.
       if (!role) continue;
@@ -382,6 +390,12 @@ export class ReactWorldTree {
     this.touched.clear();
     this.structural = true;
     this.described = this.builder.describe(this.children, this.described);
+    if (this.declarations.hasBindings) {
+      this.bindings.clear();
+      for (const [instance, role] of this.described.roles)
+        if (role.kind === "component" && !this.builder.isHidden(instance))
+          this.bindings.sync(instance, this.declarations.bindings(instance));
+    }
     this.structural = false;
     return this.described.description;
   }

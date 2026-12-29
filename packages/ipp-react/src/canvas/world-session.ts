@@ -227,6 +227,7 @@ export class CanvasWorldSession implements IppCanvasHandle {
         binding.isClosing
           ? Promise.reject(new Error("The React root is unmounted"))
           : binding.render(element),
+      flushBindings: () => this.enqueue(() => binding.root.flushBindings()),
       flush: () => this.enqueue(() => binding.root.flush()),
       unmount: () => binding.close(),
     };

@@ -26,7 +26,6 @@ import { decodePng, encodePng } from "./png.js";
 import {
   findSession,
   readSessions,
-  request,
   serveCapture,
   serveSession,
   sessionDirectory,
@@ -34,10 +33,12 @@ import {
   stopSession,
   type CaptureReply,
 } from "./session.js";
+import { request } from "./session-request.js";
 
 const USAGE = `Usage: node tools/shared-host/shared-host.mjs <command>
 
   host start [--egl-dir DIR] [--no-build] [--gallery] [--window] [--cef]
+  host start --gallery --webkit            macOS offscreen Metal with interactive pages
   host start --io-read PREFIX DIRECTORY   authorize a read-only asset root (repeatable)
   host status                              Host, Worlds, sessions, lock holder
   host list                                discover Hosts in linked worktrees
@@ -76,6 +77,7 @@ const COMMON = {
   gallery: "boolean",
   window: "boolean",
   cef: "boolean",
+  webkit: "boolean",
 } as const;
 
 type Common = { -readonly [Key in keyof typeof COMMON]?: string | boolean } & {
@@ -167,6 +169,7 @@ async function hostCommand(
       ...(gallery ? { assetProducts: galleryAssetProducts } : {}),
       window: common.window === true,
       cef: common.cef === true,
+      webkit: common.webkit === true,
       ioRead: [
         ...(common.ioRead ?? []),
         ...(gallery ? galleryReadSources(join(workspace, "target")) : []),

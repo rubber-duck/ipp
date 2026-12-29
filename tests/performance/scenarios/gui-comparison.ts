@@ -1,5 +1,20 @@
 /** Pair within repetition so drift between sweeps does not become a removal cost. */
 type Backend = "metal" | "gles" | "webgpu";
+const inputMetrics = {
+  firstFeedbackMs: "first_feedback",
+  releaseToCheckMs: "release_to_check",
+  scheduledFeedbackMs: "scheduled_feedback",
+  dispatchDelayMs: "dispatch_delay",
+  releaseDispatchDelayMs: "release_dispatch_delay",
+  scheduledReleaseToCheckMs: "scheduled_release_to_check",
+  scheduledReleaseToCallbackMs: "scheduled_release_to_callback",
+  scheduledConfirmationMs: "scheduled_confirmation",
+  callbackMs: "callback",
+  confirmationMs: "confirmation",
+} as const;
+type InputMetric = keyof typeof inputMetrics;
+type Percentiles = { p50: number; p95: number };
+
 interface GuiResult {
   readonly name: string;
   readonly theme: string;
@@ -8,8 +23,11 @@ interface GuiResult {
   readonly gpuFrameMs?: { p50?: number; count: number; recorded: number };
   readonly dynamic?: {
     rowsPerUpdate: number;
-    updateToFrameMs: { p50: number; p95: number };
-    commitMs: { p50: number };
+    input?: Partial<Record<InputMetric, Percentiles>> & {
+      load?: { batchesPerSecond: number };
+    };
+    updateToFrameMs?: Percentiles;
+    commitMs?: { p50: number };
   };
   readonly scroll?: { p50: number; p95: number };
 }
@@ -43,6 +61,20 @@ export function compareGuiRuns(
   const hasWebGpu = runs.some((r) => r.backend === "webgpu");
   const cases = [...selections.values()];
   const withUpdates = !instrumented && cases.some((r) => r.dynamic);
+  const inputBackends: Backend[] = cases.some((r) => r.dynamic?.input)
+    ? hasWebGpu
+      ? ["metal", "gles", "webgpu"]
+      : ["metal", "gles"]
+    : [];
+  const inputColumns = inputBackends.flatMap((backend) =>
+    (Object.keys(inputMetrics) as InputMetric[]).flatMap((metric) =>
+      (["p50", "p95"] as const).map((percentile) => ({
+        backend,
+        metric,
+        percentile,
+      })),
+    ),
+  );
   const withScroll = !instrumented && cases.some((r) => r.scroll);
   const rows = cases.map(({ name, theme, projection, dynamic }) => {
     const times = {
@@ -122,12 +154,37 @@ export function compareGuiRuns(
               edits.gles,
               ...(hasWebGpu ? [edits.webgpu] : []),
             ].flatMap((samples) => [
-              median(samples.map((r) => r.updateToFrameMs.p50)),
-              median(samples.map((r) => r.updateToFrameMs.p95)),
-              median(samples.map((r) => r.commitMs.p50)),
+              median(
+                samples.flatMap((r) =>
+                  r.updateToFrameMs ? [r.updateToFrameMs.p50] : [],
+                ),
+              ),
+              median(
+                samples.flatMap((r) =>
+                  r.updateToFrameMs ? [r.updateToFrameMs.p95] : [],
+                ),
+              ),
+              median(
+                samples.flatMap((r) => (r.commitMs ? [r.commitMs.p50] : [])),
+              ),
             ]),
           ]
         : []),
+      ...inputBackends.map((backend) =>
+        median(
+          edits[backend].flatMap((row) =>
+            row.input?.load ? [row.input.load.batchesPerSecond] : [],
+          ),
+        ),
+      ),
+      ...inputColumns.map(({ backend, metric, percentile }) =>
+        median(
+          edits[backend].flatMap((row) => {
+            const values = row.input?.[metric];
+            return values ? [values[percentile]] : [];
+          }),
+        ),
+      ),
       ...(withScroll
         ? [
             wheels.metal,
@@ -176,6 +233,11 @@ export function compareGuiRuns(
               ),
             ]
           : []),
+        ...inputBackends.map((backend) => backend + "_grid_batches_per_second"),
+        ...inputColumns.map(
+          ({ backend, metric, percentile }) =>
+            backend + "_" + inputMetrics[metric] + "_" + percentile + "_ms",
+        ),
         ...(withScroll
           ? [
               "metal_scroll_to_frame_p50_ms",

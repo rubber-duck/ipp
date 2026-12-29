@@ -1,0 +1,14 @@
+{
+  "aiohappyeyeballs-2.7.1-py3-none-any.whl": "9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472",
+  "aiohttp-3.14.3-cp313-cp313-macosx_11_0_arm64.whl": "11fb37ef075669eee52ab1928fbf6e1741fada40409fa309ebde9607a962aebf",
+  "aiosignal-1.4.0-py3-none-any.whl": "053243f8b92b990551949e63930a839ff0cf0b0ebbe0597b0f3fb19e1a0fe82e",
+  "attrs-26.1.0-py3-none-any.whl": "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309",
+  "cffi-2.1.1-cp313-cp313-macosx_11_0_arm64.whl": "19ee6127ee34de7d83ce3d371ebc5ed91addbdcc39f9ab15ce4eb35a4e534971",
+  "cryptography-50.0.1-cp311-abi3-macosx_11_0_arm64.whl": "b8f852c65863251b9e3a1b8c150ce21e59b522dbb6a7d4bc80e680d38388e986",
+  "frozenlist-1.8.0-cp313-cp313-macosx_11_0_arm64.whl": "f21f00a91358803399890ab167098c131ec2ddd5f8f5fd5fe9c9f2c6fcd91e40",
+  "idna-3.19-py3-none-any.whl": "815e7be7a7806d54abb586dc943addc79e8b2ee16915059658cbeff4b1b43bf4",
+  "multidict-6.7.1-cp313-cp313-macosx_11_0_arm64.whl": "935434b9853c7c112eee7ac891bc4cb86455aa631269ae35442cb316790c1445",
+  "propcache-0.5.2-cp313-cp313-macosx_11_0_arm64.whl": "fc299c129490f55f254cd90be0deca4764e36e9a7c08b4aa588479a3bbed3098",
+  "pycparser-3.0-py3-none-any.whl": "b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992",
+  "yarl-1.24.5-cp313-cp313-macosx_11_0_arm64.whl": "92ab3e11448f2ff7bf53c5a26eff0edc086898ec8b21fb154b85839ce1d88075"
+}

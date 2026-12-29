@@ -100,9 +100,14 @@ impl GlesRenderDevice {
             gpu_queries::GlesGpuQueries::load(&gl, reset_status, &mut loader)
         });
 
+        // SAFETY: The same current context and loader cover optional ANGLE entry points.
+        let provoking_vertex = unsafe { provoking_vertex::ProvokingVertex::load(&gl, &mut loader) };
+
         let device = Self {
+            provoking_vertex,
             readbacks: Vec::new(),
             completion_fences: Default::default(),
+            offscreen: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             texture_extents: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -121,6 +126,7 @@ impl GlesRenderDevice {
             instance_count: 0,
             linear_target: None,
             presentation_target: None,
+            root_scissor: None,
             max_viewport,
             max_texture_size,
             max_renderbuffer_size,

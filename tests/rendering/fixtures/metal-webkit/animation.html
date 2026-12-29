@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offscreen animation</title>
+<style>
+  body { margin: 0; background: red; }
+</style>
+<canvas width="192" height="128"></canvas>
+<script>
+  // Only a visible document with both scheduling mechanisms can paint
+  // successive phases. Leave red behind if the view becomes hidden.
+  const context = document.querySelector("canvas").getContext("2d");
+  let phase = 0;
+  setInterval(() => {
+    phase++;
+    requestAnimationFrame(() => {
+      context.fillStyle = document.hidden ? "red" : phase % 2 ? "cyan" : "magenta";
+      context.fillRect(0, 0, 192, 128);
+    });
+  }, 100);
+</script>

@@ -102,6 +102,10 @@ pub struct RenderService<D: RenderDevice> {
     pub(super) shadow_map: Option<D::ShadowMap>,
     pub(super) shadow_map_size: u32,
     pub(super) fullscreen_camera: Option<super::outputs::fullscreen::FullscreenCamera>,
+    // Only the offscreen GLES Host owns a persistent root target. Its last
+    // complete paint list is valid for one physical selection and context.
+    pub(super) retain_root_canvas: bool,
+    pub(super) root_damage: Option<ipp_render_scene::screen_damage::ScreenDamage<()>>,
     pub(super) camera_targets: BTreeMap<ipp_core::OutputRef, CameraTarget<D::SurfaceCacheTarget>>,
     pub(super) camera_completed: super::outputs::selection_set::OutputSelectionSet,
     pub(super) debug: crate::services::render::frame::debug_geometry::DebugGeometryRenderCache<D>,

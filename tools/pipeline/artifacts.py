@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from typing import Iterator
@@ -35,42 +36,43 @@ def source_names(root: Path) -> list[str]:
     return sorted(set(os.fsdecode(result.stdout).split("\0")) - {""})
 
 
-def source_records(root: Path) -> dict[str, str]:
-    """Current tracked/unignored source, including additions, deletions and modes."""
+def source_snapshot(
+    root: Path, *, build_inputs: bool = True
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read each file once for both the public source digest and local build keys.
+
+    Public identities describe the link itself. Builds also depend on its target
+    and on file permissions. Always take a fresh snapshot after execution.
+    """
+    hasher = hashlib.sha256()
     records = {}
     for name in source_names(root):
         path = root / name
-        if path.is_symlink():
-            # Also hash the referent: compilers can follow source symlinks.
-            value = "link:" + os.fsdecode(path.readlink())
-            value += ":" + (
-                f"{path.stat().st_mode & 0o777}:{digest(path)}"
-                if path.is_file()
-                else "missing"
-            )
-            if path.is_dir():
-                value = "directory-link:" + value
-        elif path.is_file():
-            value = f"{path.stat().st_mode & 0o777}:{digest(path)}"
-        else:
-            value = "missing"
-        records[name] = value
-    return records
-
-
-def source_identity(root: Path) -> dict:
-    """Hash current tracked/unignored source bytes, including dirty and new files."""
-    # Preserve the existing source identity format used by performance tooling.
-    hasher = hashlib.sha256()
-    for name in source_names(root):
-        path = root / name
         hasher.update(name.encode() + b"\0")
-        if path.is_symlink():
-            hasher.update(b"link:" + os.fsencode(path.readlink()))
-        elif path.is_file():
-            hasher.update(digest(path).encode())
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError, NotADirectoryError:
+            mode = 0
+        if stat.S_ISLNK(mode):
+            link = "link:" + os.fsdecode(path.readlink())
+            hasher.update(os.fsencode(link))
+            if build_inputs:
+                if path.is_file():
+                    value = f"{path.stat().st_mode & 0o777}:{digest(path)}"
+                else:
+                    value = "missing"
+                records[name] = (
+                    ("directory-link:" if path.is_dir() else "") + link + ":" + value
+                )
+        elif stat.S_ISREG(mode):
+            content = digest(path)
+            hasher.update(content.encode())
+            if build_inputs:
+                records[name] = f"{mode & 0o777}:{content}"
         else:
             hasher.update(b"missing")
+            if build_inputs:
+                records[name] = "missing"
         hasher.update(b"\0")
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -79,7 +81,11 @@ def source_identity(root: Path) -> dict:
         text=True,
         check=True,
     ).stdout.strip()
-    return {"revision": revision, "sourceSha256": hasher.hexdigest()}
+    return {"revision": revision, "sourceSha256": hasher.hexdigest()}, records
+
+
+def source_identity(root: Path) -> dict[str, str]:
+    return source_snapshot(root, build_inputs=False)[0]
 
 
 def output_records(root: Path, outputs: tuple[str, ...]) -> list[dict]:
@@ -94,12 +100,13 @@ def output_records(root: Path, outputs: tuple[str, ...]) -> list[dict]:
             else [path]
         )
         for item in paths:
+            info = item.stat()
             records.append(
                 {
                     "path": item.relative_to(root).as_posix(),
-                    "bytes": item.stat().st_size,
+                    "bytes": info.st_size,
                     "sha256": digest(item),
-                    "mode": item.stat().st_mode & 0o777,
+                    "mode": info.st_mode & 0o777,
                 }
             )
     return records

@@ -59,7 +59,7 @@ export const controls = [
     [
       "glass-panel",
       136,
-      <K.Panel width={202} height={130}>
+      <K.Panel width={202} height={130} padding="inset">
         <K.TextLine text="Receiver status" />
       </K.Panel>,
     ],
@@ -176,7 +176,7 @@ export const controls = [
     ],
     [
       "rating",
-      50,
+      72,
       <K.Rating label="Quality" defaultValue={3.5} precision={0.5} />,
     ],
   ]),
@@ -203,7 +203,7 @@ export const controls = [
     ],
     [
       "combobox",
-      42,
+      54,
       <K.Combobox label="Route" options={options} defaultValue={["North"]} />,
     ],
     ["listbox", 90, <K.Listbox options={options} defaultValue={["West"]} />],
@@ -220,7 +220,7 @@ export const controls = [
   ...family("navigation", [
     ["tabs", 64, <K.Tabs tabs={pages} height={58} />],
     ["stepper", 68, <K.Stepper steps={pages} />],
-    ["carousel", 94, <K.Carousel width={190} height={62} slides={sections} />],
+    ["carousel", 116, <K.Carousel width={190} height={62} slides={sections} />],
     ["accordion", 92, <K.Accordion items={sections} />],
     [
       "collapsible",

@@ -68,7 +68,7 @@ fn warm_path_pixels_follow_projection_page_and_tint() {
                 }
             ));
             let mut pixels = vec![0; 47 * 31 * 4];
-            let (_, builds, _) = frame.finish(Some(&mut pixels), None).unwrap();
+            let builds = frame.finish(Some(&mut pixels)).unwrap().mask_draws;
             (pixels, builds)
         };
 

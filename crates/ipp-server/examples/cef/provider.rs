@@ -10,6 +10,7 @@ use ipp_render_gl::{
     GlesIOSurfaceImage, GlesIOSurfaceImport, GlesRenderDevice, RenderService, WebImageCompletion,
     WebImageReservation,
 };
+use ipp_server::presentation::native_html::{NativeHtmlCommand, NativeHtmlInput, append_event};
 use ipp_server::services::cef::{CefEngine, page_url};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -168,19 +169,15 @@ impl CefProvider {
     /// Bounded development bridge: source registration, withdrawal, input and
     /// event delivery. World authoring still uses the common generated client.
     pub fn command(&mut self, host: &mut HostRuntime, bytes: &[u8]) -> Result<Vec<u8>, String> {
-        if bytes.len() < 5 {
-            return Err("Truncated CEF command".into());
-        }
-        let operation = bytes[0];
-        let id = u32::from_le_bytes(bytes[1..5].try_into().unwrap());
-        let data = &bytes[5..];
-        match operation {
-            1 => {
-                if id == 0 || self.sources.contains_key(&id) || self.sources.len() >= 32 {
+        match NativeHtmlCommand::decode(bytes)? {
+            NativeHtmlCommand::Register {
+                id,
+                page,
+            } => {
+                if self.sources.contains_key(&id) || self.sources.len() >= 32 {
                     return Err("CEF source capacity or identity conflict".into());
                 }
-                let name = std::str::from_utf8(data).map_err(|e| e.to_string())?;
-                let url = page_url(&self.root, std::path::Path::new(name))?;
+                let url = page_url(&self.root, std::path::Path::new(page))?;
                 self.next_source = self
                     .next_source
                     .checked_add(1)
@@ -196,29 +193,16 @@ impl CefProvider {
                 );
                 Ok(name.into_bytes())
             }
-            2 if data.is_empty() => {
+            NativeHtmlCommand::Release(id) => {
                 if let Some(source) = self.sources.remove(&id) {
                     host.web_content_mut().revoke_source(source.authority);
                 }
                 Ok(Vec::new())
             }
-            3 => {
-                if data.len() < 41 {
-                    return Err("Truncated CEF input".into());
-                }
-                let kind = data[0];
-                let a = u32::from_le_bytes(data[1..5].try_into().unwrap());
-                let b = u32::from_le_bytes(data[5..9].try_into().unwrap());
-                let values: [f64; 4] = std::array::from_fn(|i| {
-                    f64::from_le_bytes(data[9 + i * 8..17 + i * 8].try_into().unwrap())
-                });
-                if values
-                    .iter()
-                    .any(|v| !v.is_finite() || v.abs() > 1_000_000.0)
-                {
-                    return Err("Invalid CEF input coordinates".into());
-                }
-                let text = CString::new(&data[41..]).map_err(|e| e.to_string())?;
+            NativeHtmlCommand::Input {
+                id,
+                event,
+            } => {
                 // A source binds one input consumer. Ambiguous shared sources
                 // cannot guess which request has authority for an input event.
                 let mut pages = self.pages.values().filter(|page| page.source == id);
@@ -232,35 +216,44 @@ impl CefProvider {
                 // SAFETY: Engine owns the live browser; all borrowed text is
                 // copied synchronously and callbacks cannot access a World.
                 unsafe {
-                    match kind {
-                        1..=4 => (self.engine.pointer)(
+                    match event {
+                        NativeHtmlInput::Pointer {
+                            kind,
+                            button,
+                            values,
+                        } => (self.engine.pointer)(
                             browser,
                             u32::from(kind),
-                            a,
+                            button,
                             values[0],
                             values[1],
                             values[2],
                             values[3],
                         ),
-                        5 => (self.engine.key)(browser, a, b),
-                        6 => (self.engine.text)(browser, text.as_ptr()),
-                        7 => (self.engine.focus)(browser, a as i32),
-                        _ => return Err("Unknown CEF input kind".into()),
+                        NativeHtmlInput::Key {
+                            code,
+                            modifiers,
+                        } => (self.engine.key)(browser, code, modifiers),
+                        NativeHtmlInput::Text(text) => {
+                            let text = CString::new(text).map_err(|e| e.to_string())?;
+                            (self.engine.text)(browser, text.as_ptr());
+                        }
+                        NativeHtmlInput::Blur => (self.engine.focus)(browser, 0),
                     }
                 }
                 Ok(Vec::new())
             }
-            4 if data.is_empty() => {
+            NativeHtmlCommand::Poll => {
                 let mut bytes = Vec::new();
                 for (source, kind, text) in self.events.drain(..) {
-                    bytes.extend_from_slice(&source.to_le_bytes());
-                    bytes.extend_from_slice(&kind.to_le_bytes());
-                    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
-                    bytes.extend_from_slice(text.as_bytes());
+                    append_event(&mut bytes, source, kind, &text);
                 }
                 Ok(bytes)
             }
-            _ => Err("Unknown CEF command".into()),
+            NativeHtmlCommand::Disconnect => {
+                self.disconnect(host);
+                Ok(Vec::new())
+            }
         }
     }
 
@@ -349,10 +342,8 @@ impl CefProvider {
         // SAFETY: Scoped exclusive borrows are available only to callbacks. No
         // renderer, context or World method runs concurrently with CEF calls.
         unsafe {
-            for page in self.pages.values() {
-                (self.engine.begin_frame)(page.browser);
-            }
-            (self.engine.pump)();
+            self.engine
+                .pump(self.pages.values().map(|page| page.browser));
         }
         self.callbacks.renderer = std::ptr::null_mut();
         self.callbacks.context = std::ptr::null();
@@ -379,7 +370,7 @@ impl Drop for CefProvider {
         // closed and CefShutdown has finished. No World or GPU borrow is active.
         unsafe {
             while (self.engine.shutdown)() == 0 {
-                (self.engine.pump)();
+                self.engine.pump(std::iter::empty());
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }

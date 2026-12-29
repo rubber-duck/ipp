@@ -70,13 +70,37 @@ const MIN_SLOT_GROWTH: usize = 4;
 /// Most records a fresh slot reserves to grow.
 const MAX_SLOT_GROWTH: usize = 16;
 
-/// Storage holding more than this many records is replaced when its pieces use less
-/// than a quarter of it.
+/// Only larger allocations are candidates for shrinking.
 const SHRINK_THRESHOLD: usize = 1024;
 
 /// Records a fresh slot of `len` reserves after its piece.
 fn slot_growth(len: usize) -> usize {
     (len / 4).clamp(MIN_SLOT_GROWTH, MAX_SLOT_GROWTH)
+}
+
+/// Leave room for appending pieces in addition to the growth space in each slot.
+fn storage_capacity(end: usize) -> usize {
+    end + end / 4
+}
+
+fn should_shrink(capacity: usize, pieces: &[GuiPiece]) -> bool {
+    if capacity <= SHRINK_THRESHOLD {
+        return false;
+    }
+
+    // A one-glyph run uses only one of its five reserved records. Such a Surface
+    // can be less than a quarter full immediately after allocation.
+    let mut used = 0;
+    let mut end = 0;
+    for piece in pieces {
+        used += piece.len;
+        if used * 4 >= capacity {
+            return false;
+        }
+        end += piece.len + slot_growth(piece.len);
+    }
+
+    storage_capacity(end) < capacity
 }
 
 /// Retained GPU storage of one Surface's GUI pieces of one record kind.
@@ -203,9 +227,8 @@ pub(crate) fn commit_surface_storage<D: RenderDevice, R: GuiRecord>(
         return Ok(());
     }
 
-    let used: usize = pieces.iter().map(|piece| piece.len).sum();
     let placed = storage.as_ref().is_some_and(|current| {
-        (current.capacity <= SHRINK_THRESHOLD || used * 4 >= current.capacity)
+        !should_shrink(current.capacity, pieces)
             && plan_slots(&current.slots, pieces, current.capacity, scratch)
     });
 
@@ -401,9 +424,8 @@ fn replace_storage<D: RenderDevice, R: GuiRecord>(
         scratch.starts.push(end);
         end += piece.len + slot_growth(piece.len);
     }
-    // Room for appended work, so a growing Surface does not replace its storage on
-    // every addition.
-    let capacity = end + end / 4;
+
+    let capacity = storage_capacity(end);
 
     if let Some(old) = storage.take() {
         old.delete(device);
@@ -519,6 +541,18 @@ mod tests {
             crate::services::render::retained::records::GuiGlyphRecord,
         >::default();
         plan_slots(old, pieces, capacity, &mut scratch).then_some(scratch.starts)
+    }
+
+    #[test]
+    fn sparse_glyph_slots_only_shrink_when_replacement_saves_space() {
+        let pieces: Vec<_> = (0..1000).map(|i| piece(i, 1)).collect();
+        let capacity = storage_capacity(1000 * (1 + slot_growth(1)));
+        assert_eq!(capacity, 6250);
+        assert!(!should_shrink(capacity, &pieces));
+        assert!(!should_shrink(capacity - 1, &pieces));
+        assert!(should_shrink(capacity, &pieces[..500]));
+        assert!(!should_shrink(SHRINK_THRESHOLD, &pieces[..10]));
+        assert!(!should_shrink(2048, &[piece(1, 512)]));
     }
 
     #[test]

@@ -19,10 +19,15 @@ for (const [part, command, minimumFrames] of [
   ["presentation", "exercise", 17],
   ["wheel", "wheel", 3],
   ["forms", "forms", 6],
+  ["browser-webkit", "browser", 6],
+  ["browser-cef", "browser", 6],
 ] as const) {
+  const webkit = part === "browser-webkit";
   for (const [label, args] of [
     ["wide", []],
-    ...(part === "framing" ? [] : [["narrow", ["narrow"]] as const]),
+    ...(part === "framing" || command === "browser"
+      ? []
+      : [["narrow", ["narrow"]] as const]),
     ...(part === "spatial"
       ? ([
           ["ultrawide", ["ultrawide"]],
@@ -33,10 +38,13 @@ for (const [part, command, minimumFrames] of [
   ] as const) {
     // Each viewport owns its Host, budget and cleanup; one slow layout fails alone.
     test(`native cockpit ${part} ${label} routes projected controls and releases its Worlds`, {
+      skip: command === "browser" && process.platform !== "darwin",
       timeout: 420_000,
     }, async (context) => {
       const workspace = process.cwd();
-      const product = resolve("target/gles-host");
+      const product = resolve(
+        webkit ? "target/metal-host" : "target/gles-host",
+      );
       const eglDirectory = process.env.IPP_EGL_LIBRARY_DIR ?? "/lib64";
       const ioRead = [
         { prefix: "ipp-gallery://assets/", directory: resolve("target") },
@@ -44,15 +52,30 @@ for (const [part, command, minimumFrames] of [
       await runNativeEnvironment(
         `native-cockpit-${part}-${label}`,
         {
-          executable: join(product, "gles_host"),
+          executable: join(product, webkit ? "ipp-metal-host" : "gles_host"),
           schemaArtifact: join(product, "contract.bin"),
           workingDirectory: workspace,
           readinessTimeoutMs: 30_000,
           operationTimeoutMs: 360_000,
           closeTimeoutMs: 5_000,
           extraArguments: [
-            "--egl-dir",
-            eglDirectory,
+            ...(webkit
+              ? [
+                  "--webkit",
+                  resolve("target/cef-demo-pages"),
+                  "--webkit-input",
+                  "--webkit-https",
+                  "--webkit-fps",
+                  "60",
+                ]
+              : ["--egl-dir", eglDirectory]),
+            ...(part === "browser-cef"
+              ? [
+                  "--cef",
+                  resolve("target/cef-engine"),
+                  resolve("target/cef-demo-pages"),
+                ]
+              : []),
             ...ioRead.flatMap(({ prefix, directory }) => [
               "--io-read",
               prefix,
@@ -70,6 +93,9 @@ for (const [part, command, minimumFrames] of [
           )) as HostContract;
           const host: HostState = {
             pid: process.pid,
+            ...(command === "browser"
+              ? { nativeHtml: webkit ? "webkit" : "cef" }
+              : {}),
             url: environment.url,
             presentationUrl: environment.presentationUrl!,
             worktree: workspace,

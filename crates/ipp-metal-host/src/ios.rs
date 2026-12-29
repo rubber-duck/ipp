@@ -1,7 +1,7 @@
 //! Run the Metal Host on the UIKit application's dedicated rendering thread.
 use std::{
     cell::RefCell,
-    ffi::{CStr, OsStr, c_char},
+    ffi::{CStr, OsStr, c_char, c_void},
     net::TcpListener,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -43,6 +43,21 @@ pub struct IosReadSource {
     directory: *const c_char,
 }
 
+/// Borrowed WebKit source table from the embedding application.
+#[repr(C)]
+pub struct IosWebPage {
+    name: *const c_char,
+    file: *const c_char,
+}
+
+#[repr(C)]
+pub struct IosWebContent {
+    container: *mut c_void,
+    directory: *const c_char,
+    pages: *const IosWebPage,
+    count: usize,
+}
+
 fn serve(
     sources: Vec<(String, PathBuf)>,
     port: u16,
@@ -77,7 +92,9 @@ fn serve(
 /// # Safety
 /// UIKit lends a live layer, two terminated paths and an immutable array of
 /// `count` sources with terminated strings for the duration of this call.
-/// A zero count permits a null array pointer.
+/// A zero count permits a null array pointer. A non-null web configuration
+/// lends a live attached container, directory and page table with terminated
+/// strings through return. The main queue must remain available for UI work.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ipp_ios_run(
     layer: *mut CAMetalLayer,
@@ -86,6 +103,7 @@ pub unsafe extern "C" fn ipp_ios_run(
     port: u16,
     sources: *const IosReadSource,
     count: usize,
+    web: *const IosWebContent,
 ) -> bool {
     // SAFETY: UIKit owns the layer during entry and this retain keeps it alive on the Host thread.
     let Some(layer) = (unsafe { Retained::retain(layer) }) else {
@@ -114,6 +132,42 @@ pub unsafe extern "C" fn ipp_ios_run(
             prefix.to_owned(),
             root.join(OsStr::from_bytes(directory.to_bytes())),
         ));
+    }
+
+    // SAFETY: UIKit lends the optional immutable configuration through Host shutdown.
+    if let Some(web) = unsafe { web.as_ref() } {
+        if web.container.is_null()
+            || web.directory.is_null()
+            || web.pages.is_null()
+            || web.count == 0
+        {
+            return false;
+        }
+        // SAFETY: The caller guarantees a terminated directory and count readable entries.
+        let (directory, entries) = unsafe {
+            (
+                CStr::from_ptr(web.directory),
+                std::slice::from_raw_parts(web.pages, web.count),
+            )
+        };
+        let mut pages = Vec::with_capacity(entries.len());
+        for entry in entries {
+            // SAFETY: Both strings are borrowed from the live immutable table and copied below.
+            let (name, file) = unsafe { (CStr::from_ptr(entry.name), CStr::from_ptr(entry.file)) };
+            let Ok(name) = name.to_str() else {
+                return false;
+            };
+            pages.push((
+                name.to_owned(),
+                PathBuf::from(OsStr::from_bytes(file.to_bytes())),
+            ));
+        }
+
+        crate::webkit::configure(crate::webkit::Setup {
+            root: PathBuf::from(OsStr::from_bytes(directory.to_bytes())),
+            pages,
+            parent: web.container,
+        });
     }
 
     match serve(

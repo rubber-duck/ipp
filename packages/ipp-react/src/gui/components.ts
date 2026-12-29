@@ -4,6 +4,7 @@ import type { AssetReference } from "../assets/declarations.js";
 import {
   componentContract,
   type ComponentFields,
+  type ReactiveFields,
   type ComponentProps,
 } from "../components.js";
 import type { GuiVisibleChangeListener } from "./callbacks.js";
@@ -13,7 +14,7 @@ export function Bounds() {
   return createElement(componentContract.CanvasBounds.host);
 }
 
-export type StyleProps = ComponentProps & ComponentFields<"CanvasStyle">;
+export type StyleProps = ComponentProps & ReactiveFields<"CanvasStyle">;
 
 export function Style(props: StyleProps) {
   return createElement(componentContract.CanvasStyle.host, props);
@@ -46,7 +47,7 @@ export function Overlay(props: OverlayProps) {
   return createElement(componentContract.GuiOverlay.host, props);
 }
 
-export type TextProps = ComponentProps & ComponentFields<"CanvasText">;
+export type TextProps = ComponentProps & ReactiveFields<"CanvasText">;
 
 export function Text(props: TextProps) {
   return createElement(componentContract.CanvasText.host, props);
@@ -77,7 +78,7 @@ export function Html(props: HtmlProps) {
   return createElement(componentContract.CanvasHtml.host, props);
 }
 
-export type BoxProps = ComponentProps & ComponentFields<"CanvasBox">;
+export type BoxProps = ComponentProps & ReactiveFields<"CanvasBox">;
 
 export function Box(props: BoxProps) {
   return createElement(componentContract.CanvasBox.host, props);
@@ -126,7 +127,7 @@ export function Behavior(props: BehaviorProps) {
  * (default), single 1 or follow 2, kept in the items' `selected` fields.
  */
 export function Measurement(
-  props: ComponentProps & ComponentFields<"GuiMeter">,
+  props: ComponentProps & ReactiveFields<"GuiMeter">,
 ) {
   return createElement(componentContract.GuiMeter.host, props);
 }

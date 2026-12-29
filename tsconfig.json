@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "lib": ["ES2024", "DOM"],
+    "lib": ["ES2024", "ESNext.TypedArrays", "DOM"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "paths": {

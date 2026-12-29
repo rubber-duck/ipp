@@ -2,12 +2,14 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from pipeline import product_reads
 from pipeline.catalog import (
     REGRESSION_GROUPS,
     catalog,
@@ -134,9 +136,7 @@ class CatalogTests(unittest.TestCase):
         # Its hosts are prebuilt, so it never holds the scheduler's Cargo slot.
         self.assertNotIn("rust", task.requirements)
         self.assertIn("build:gles-host-instrumentation", task.dependencies)
-        ids, _ = affected(
-            ["crates/ipp-server/examples/gles_presentation/channel.rs"], []
-        )
+        ids, _ = affected(["crates/ipp-server/src/presentation/channel.rs"], [])
         self.assertEqual(
             [id_ for id_ in ids if id_.startswith("check:gles-")],
             ["check:gles-retained-gui"],
@@ -166,12 +166,21 @@ class CatalogTests(unittest.TestCase):
             "check:cef-cache",
         }
         group_expected = (
-            {"test:native-cef:macos", "check:cef-cache"}
+            {"test:native-cef:macos", "test:metal-browser:macos", "check:cef-cache"}
             if sys.platform == "darwin"
             else expected
         )
         self.assertTrue(group_expected.issubset(regression_group_ids(["cef"])))
         self.assertTrue(group_expected.issubset(regression_ids(catalog(), full=True)))
+
+    def test_webkit_input_reads_the_driver_source_without_requiring_dist(self):
+        entry = ROOT / "tests/rendering/metal-webkit-input.test.mjs"
+        self.assertEqual(
+            product_reads.imported(
+                entry, "../../dist/tests/rendering/drivers/native-cef.js"
+            ),
+            ROOT / "tests/rendering/drivers/native-cef.ts",
+        )
 
     def test_native_cef_and_linux_prototype_select_their_own_platform(self):
         for platform, included, excluded in (
@@ -235,6 +244,40 @@ class CatalogTests(unittest.TestCase):
             ):
                 validate_catalog()
 
+    def test_shared_imports_are_read_once_per_validation_and_rechecked_after_edits(
+        self,
+    ):
+        tasks = {
+            "build:asset": Task(
+                "build:asset", "asset", ("build",), outputs=("target/asset",)
+            ),
+            "test:a": Task("test:a", "a", ("node", "tests/a.ts"), ("build:asset",)),
+            "test:b": Task("test:b", "b", ("node", "tests/b.ts")),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tests = root / "tests"
+            tests.mkdir()
+            for entry in ("a.ts", "b.ts"):
+                (tests / entry).write_text('import "./shared.js";')
+            shared = tests / "shared.ts"
+            shared.write_text('import "./a.js"; const path = "target/asset/file";')
+            with (
+                patch.object(product_reads, "ROOT", root),
+                patch.object(
+                    product_reads, "module_reads", wraps=product_reads.module_reads
+                ) as read,
+            ):
+                self.assertEqual(
+                    product_reads.undeclared_product_reads(tasks, {}),
+                    [
+                        "test:b reads target/asset/file (tests/shared.ts) without build:asset"
+                    ],
+                )
+                self.assertEqual(read.call_count, 3)
+                shared.write_text('import "./a.js";')
+                self.assertEqual(product_reads.undeclared_product_reads(tasks, {}), [])
+
     def test_groups_keep_all_full_checks_reachable_and_benchmarks_separate(self):
         tasks = catalog("/example/egl")
         grouped = regression_group_ids(list(REGRESSION_GROUPS))
@@ -276,14 +319,24 @@ class CatalogTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "within the workspace"):
             Task("a", "a", command, outputs=("../outside",))
-        with self.assertRaisesRegex(ValueError, "Overlapping products"):
-            select(
-                {
-                    "a": Task("a", "a", command, outputs=("target/shared",)),
-                    "b": Task("b", "b", command, outputs=("target/shared/child",)),
-                },
-                ["a"],
-            )
+
+    def test_product_overlap_is_checked_across_the_whole_catalog(self):
+        def products(first, second):
+            return {
+                "a": Task("a", "a", ("build",), outputs=(first,)),
+                "b": Task("b", "b", ("build",), outputs=(second,)),
+            }
+
+        for first, second in (
+            ("target/shared", "target/shared/child"),
+            ("target/shared/subdir/child", "target/shared"),
+            ("target/shared", "target/./shared"),
+        ):
+            with self.subTest(first=first, second=second):
+                with self.assertRaisesRegex(ValueError, "Overlapping products"):
+                    select(products(first, second), ["a"])
+        siblings = products("target/shared", "target/shared-other")
+        self.assertEqual(select(siblings, ["a"]), (siblings["a"],))
 
 
 if __name__ == "__main__":

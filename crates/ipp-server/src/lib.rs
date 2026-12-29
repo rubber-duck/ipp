@@ -13,6 +13,8 @@ macro_rules! diagnostic {
 
 pub mod diagnostics;
 
+pub mod presentation;
+
 pub mod services;
 
 pub mod websocket;

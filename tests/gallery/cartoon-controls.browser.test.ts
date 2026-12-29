@@ -28,10 +28,18 @@ test("Cartoon gallery presents every section and varies a segment on reselection
       );
       const wait = <T>(label: string, read: () => Promise<T>) =>
         until(read, Boolean, label, { intervalMs: 75, timeoutMs: 25_000 });
-      const control = async (id: string, selected?: boolean) => {
-        const result = await wait(id, () =>
+      const control = async (
+        id: string,
+        selected?: boolean,
+        previousVariant?: string,
+      ) => {
+        const label =
+          previousVariant === undefined
+            ? id
+            : `${id} switches from theme ${previousVariant}`;
+        const result = await wait(label, () =>
           page.evaluate(
-            async ({ id, selected }) => {
+            async ({ id, selected, previousVariant }) => {
               const canvas = window.ippDemoCanvas;
               if (!canvas) return;
               const client = canvas.client;
@@ -59,6 +67,14 @@ test("Cartoon gallery presents every section and varies a segment on reselection
                   fields("GuiButton")?.selected !== selected)
               )
                 return;
+              // VariantSkin changes the theme in a layout effect after selection.
+              // Require both observations in one snapshot before taking the image.
+              const theme = fields("GuiSkin")?.theme;
+              if (
+                previousVariant !== undefined &&
+                (theme === undefined || String(theme) === previousVariant)
+              )
+                return;
               const bounds = fields("CanvasBounds");
               if (
                 !bounds ||
@@ -72,13 +88,13 @@ test("Cartoon gallery presents every section and varies a segment on reselection
                 width: Number(bounds.width),
                 height: Number(bounds.height),
                 rotation: Number(fields("CanvasStyle")?.rotation ?? 0),
-                variant: String(fields("GuiSkin")?.theme),
+                variant: String(theme),
                 bar: Number(fields("GuiScrollView")?.bar_thickness ?? 0),
                 offsetY: (fields("GuiScrollView") ?? fields("GuiVirtualList"))
                   ?.offset_y,
               };
             },
-            { id, selected },
+            { id, selected, previousVariant },
           ),
         );
         assert.ok(result);
@@ -202,10 +218,7 @@ test("Cartoon gallery presents every section and varies a segment on reselection
       await press("difficulty/easy");
       await control("difficulty/easy", true);
       await page.keyboard.press("ArrowRight");
-      assert.notEqual(
-        (await control("difficulty/normal", true)).variant,
-        normal.variant,
-      );
+      await control("difficulty/normal", true, normal.variant);
       await page.screenshot({
         path: join(evidence.directory, "cartoon-settings.png"),
       });
@@ -392,10 +405,7 @@ test("Cartoon gallery presents every section and varies a segment on reselection
               page.evaluate(journalOutline, bounds),
             );
           }
-          assert.notEqual(
-            (await control("journal-tabs/tab/map", true)).variant,
-            map.variant,
-          );
+          await control("journal-tabs/tab/map", true, map.variant);
         }
         if (section === "inventory") {
           assert.equal(

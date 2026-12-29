@@ -449,10 +449,9 @@ globalThis.onmessage = (event: MessageEvent<unknown>) => {
         if (!(init.canvas instanceof OffscreenCanvas))
           throw new Error("Expected a transferred OffscreenCanvas");
         const { RenderWorkerService } = await import("./render-worker.js");
-        const testing =
-          IPP_INSTRUMENTATION && !IPP_WEBGPU
-            ? await import("./render-testing.js")
-            : undefined;
+        const testing = IPP_INSTRUMENTATION
+          ? await import("./render-testing.js")
+          : undefined;
         if (closed) return;
         const created = await RenderWorkerService.create(
           init.canvas,

@@ -63,7 +63,7 @@ impl HostServices for WasmHostServices {
 
     #[cfg(all(
         feature = "instrumentation",
-        feature = "render",
+        any(feature = "render", feature = "webgpu"),
         target_arch = "wasm32"
     ))]
     fn render_profile_start(
@@ -77,7 +77,7 @@ impl HostServices for WasmHostServices {
 
     #[cfg(all(
         feature = "instrumentation",
-        feature = "render",
+        any(feature = "render", feature = "webgpu"),
         target_arch = "wasm32"
     ))]
     fn render_profile_stop(
@@ -89,7 +89,7 @@ impl HostServices for WasmHostServices {
 
     #[cfg(all(
         feature = "instrumentation",
-        feature = "render",
+        any(feature = "render", feature = "webgpu"),
         target_arch = "wasm32"
     ))]
     fn render_profile_cancel(&mut self, capture: u64) {

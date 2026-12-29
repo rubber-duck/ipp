@@ -132,6 +132,7 @@ pub(super) struct RunId {
 pub(super) struct CanvasBatches {
     runs: BTreeMap<RunId, Run>,
     bytes: usize,
+    gui_bytes: usize,
     frame: u64,
     now: Instant,
 }
@@ -141,6 +142,7 @@ impl Default for CanvasBatches {
         Self {
             runs: BTreeMap::new(),
             bytes: 0,
+            gui_bytes: 0,
             frame: 0,
             now: Instant::now(),
         }
@@ -148,15 +150,21 @@ impl Default for CanvasBatches {
 }
 
 impl CanvasBatches {
+    pub(super) fn gui_bytes(&self) -> usize {
+        self.gui_bytes
+    }
+
     pub(super) fn begin_frame(&mut self, frame: u64) {
         self.frame = frame;
         self.now = Instant::now();
         if frame.is_multiple_of(32) {
             let bytes = &mut self.bytes;
+            let gui_bytes = &mut self.gui_bytes;
             self.runs.retain(|_, run| {
                 let keep = frame - run.last_frame <= 120;
                 if !keep && let Some(recording) = &run.recording {
                     *bytes -= recording.bytes;
+                    *gui_bytes -= recording.buffer.retained_gui_bytes();
                 }
                 keep
             });
@@ -201,6 +209,7 @@ impl CanvasBatches {
 
         if let Some(old) = self.runs.remove(&id).and_then(|run| run.recording) {
             self.bytes -= old.bytes;
+            self.gui_bytes -= old.buffer.retained_gui_bytes();
         }
         if self.runs.len() < MAX_RUNS {
             self.runs.insert(
@@ -248,6 +257,7 @@ impl CanvasBatches {
         run.required_bytes = bytes;
         if bytes <= MAX_RETAINED_BYTES.saturating_sub(self.bytes) {
             self.bytes += bytes;
+            self.gui_bytes += buffer.retained_gui_bytes();
             run.recording = Some(Recording {
                 buffer,
                 bytes,

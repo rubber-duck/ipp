@@ -3,6 +3,7 @@ import { Children, Entity, PresentationGate } from "../../components.js";
 import { Behavior, Bounds, Group, Layout } from "../../gui/components.js";
 import { useEntityId } from "../../scope/identity.js";
 import { Button } from "../button.js";
+import { useGuiKit } from "../kit.js";
 import { Column, Toolbar, type ContainerProps } from "../layout.js";
 import { useApplicationValue } from "../selection/application-value.js";
 import { FieldMotion } from "../values/field-motion.js";
@@ -15,26 +16,37 @@ interface RegionProps {
   label: string;
 }
 function Region({ id, open, content, unmount, label }: RegionProps) {
+  const { reducedMotion } = useGuiKit();
   if (!open && unmount) return null;
+  // The spring contributes its fraction to a zero base. With motion
+  // disabled, write the endpoint once and leave no controller driving layout.
+  const fraction = open ? 1 : 0;
   return (
     <Entity id={id}>
       <PresentationGate open />
       <Bounds />
-      <Layout kind={2} clip fit_height height_fraction={0} />
+      <Layout
+        kind={2}
+        clip
+        fit_height
+        height_fraction={reducedMotion ? fraction : 0}
+      />
       <Behavior enabled={open} focusable={false} semantic_label={label} />
       <Children>
         <Column id={`${id}/content`} fitHeight>
           {content}
         </Column>
       </Children>
-      <FieldMotion
-        target={id}
-        component="GuiLayout"
-        field="height_fraction"
-        from={0}
-        to={1}
-        fraction={open ? 1 : 0}
-      />
+      {!reducedMotion && (
+        <FieldMotion
+          target={id}
+          component="GuiLayout"
+          field="height_fraction"
+          from={0}
+          to={1}
+          fraction={fraction}
+        />
+      )}
     </Entity>
   );
 }

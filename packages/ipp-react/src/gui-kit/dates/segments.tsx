@@ -93,12 +93,13 @@ export function Segments({
       ? draft.parts
       : split(value);
   return (
-    <Column id={id} {...layout}>
+    <Column id={id} gap="label" {...layout}>
       <TextLine text={label} />
       <Row>
         {segments.map((s) => (
-          <Column key={s.key} flex={1}>
+          <Column key={s.key} flex={1} gap="compact">
             <TextField
+              width={-1}
               id={`${id}/${s.key}`}
               label={s.label}
               value={display[s.key] ?? ""}

@@ -1191,6 +1191,76 @@ fn analytic_text_uploads_its_instances_once_and_draws_them_every_frame() {
 }
 
 #[test]
+fn adjacent_analytic_runs_share_a_draw_until_their_clips_or_layers_differ() {
+    use ipp_core::components::CanvasStyle;
+
+    let mut host = support::task_scheduler::host();
+    let font = glyph_font(4, 1000, 1.0);
+    let (mut renderer, state, world, panel) = text_run_scene(&mut host, font.clone(), &[0, 1]);
+    let second = canvas::add_content(
+        &mut host,
+        panel.output,
+        canvas::glyph_run(&[2, 3], [0.3, 0.5]),
+    );
+    resolve_text(&mut host, world, &font);
+
+    let viewport = ANALYTIC_VIEWPORT;
+    canvas::set_viewport(&mut host, world, viewport, viewport);
+    let draw =
+        |renderer: &mut RenderService<TestDevice>, host: &mut ipp_core::HostRuntime, expected| {
+            let before = state.analytic_glyph_draws.get();
+            let stats = render_frame(renderer, host, world, viewport, viewport).unwrap();
+            assert_eq!(stats.failed_draw_calls, 0);
+            assert_eq!(stats.analytic_glyph_resident_bytes, 4 * 64);
+            assert_eq!(state.analytic_glyph_draws.get() - before, expected);
+            assert_eq!(state.live_analytic_streams.get(), expected as i32);
+        };
+
+    draw(&mut renderer, &mut host, 1);
+    draw(&mut renderer, &mut host, 1);
+    assert_eq!(state.analytic_glyph_uploads.get(), 1);
+
+    let style = CanvasStyle {
+        x: 0.3,
+        y: 0.5,
+        ..Default::default()
+    };
+    let edit = |host: &mut ipp_core::HostRuntime, style| {
+        canvas::apply(
+            host,
+            panel.output.world().id(),
+            vec![Command::insert_value(
+                EntityRef::Handle(second),
+                ComponentValue::CanvasStyle(style),
+            )],
+        )
+    };
+
+    edit(
+        &mut host,
+        CanvasStyle {
+            clipped: true,
+            clip_min_x: -0.1,
+            clip_min_y: -0.1,
+            clip_max_x: 0.1,
+            clip_max_y: 0.1,
+            ..style
+        },
+    );
+    draw(&mut renderer, &mut host, 2);
+    edit(
+        &mut host,
+        CanvasStyle {
+            layer: 1,
+            ..style
+        },
+    );
+    draw(&mut renderer, &mut host, 2);
+    edit(&mut host, style);
+    draw(&mut renderer, &mut host, 1);
+}
+
+#[test]
 fn analytic_text_streams_release_with_their_surface_world_and_context() {
     let ids: Vec<u32> = (0..4).collect();
     let font = glyph_font(4, 1000, 1.0);

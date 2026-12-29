@@ -431,28 +431,39 @@ test("command and query ID rules and misrouted notifications reject", () => {
   );
 });
 
-test("wrong query identity, old sessions, and transport failures terminate only their session", async () => {
-  for (const mutation of [
-    (bytes) => new DataView(bytes.buffer).setBigUint64(8, 99n, true),
-    (bytes) => new DataView(bytes.buffer).setBigUint64(0, 8n, true),
-  ]) {
-    const connection = await connect();
+test("a foreign session cannot consume a pending query with the same request ID", async () => {
+  const connection = await connect();
+  try {
     const pending = connection.client.query(center);
-    const bytes = result(1n);
-    mutation(bytes);
-    connection.emit(bytes);
-    await assert.rejects(pending);
-    assert.ok(connection.closes > 0);
-    assert.throws(
-      () =>
-        connection.client.sendCommand({
-          type: "RenderStateUpdateCommand",
-          changes: { showAllDebugGeometries: true },
-        }),
-      /closed/,
-    );
+    const foreign = result(1n, "foreign failure");
+    new DataView(foreign.buffer, foreign.byteOffset).setBigUint64(0, 8n, true);
+    connection.emit(foreign);
+    connection.emit(result(1n));
+    assert.equal((await pending).ok, true);
+    assert.equal(connection.closes, 0);
+  } finally {
     await connection.client.close();
   }
+});
+
+test("an unknown query identity terminates the session", async () => {
+  const connection = await connect();
+  const pending = connection.client.query(center);
+  connection.emit(result(99n));
+  await assert.rejects(pending, /Unexpected response request identity/);
+  assert.ok(connection.closes > 0);
+  assert.throws(
+    () =>
+      connection.client.sendCommand({
+        type: "RenderStateUpdateCommand",
+        changes: { showAllDebugGeometries: true },
+      }),
+    /closed/,
+  );
+  await connection.client.close();
+});
+
+test("a transport send failure terminates the session", async () => {
   const connection = await connect(true);
   assert.throws(
     () =>

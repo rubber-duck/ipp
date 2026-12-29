@@ -5,6 +5,7 @@ import {
   bindPresentation,
   type RenderStatisticsSnapshot,
 } from "../src/presentation.js";
+import { readFrameStatistics } from "../src/render-worker.js";
 import { renderDiagnostics } from "../src/diagnostics.js";
 import { presentationTesting } from "../src/testing.js";
 
@@ -99,5 +100,28 @@ test("testing controls fail at the call against a build without instrumentation"
   assert.throws(
     () => presentationTesting({}),
     /Expected an IPP worker presentation/,
+  );
+});
+
+test("worker frame statistics preserve cumulative upload bytes across 4 GiB", () => {
+  const words = new Uint32Array(49);
+  words[1] = 50;
+  words[2] = 0xffff_ffff;
+  words[3] = 2;
+  assert.equal(readFrameStatistics(words).totalUploadedBytes, 0xffff_ffff);
+
+  words[2] = 49;
+  words[48] = 1;
+  assert.deepEqual(readFrameStatistics(words), {
+    uploadedBytes: 50,
+    totalUploadedBytes: 2 ** 32 + 49,
+    unshadowedLights: 2,
+  });
+
+  words[2] = 0xffff_ffff;
+  words[48] = 0x1f_ffff;
+  assert.equal(
+    readFrameStatistics(words).totalUploadedBytes,
+    Number.MAX_SAFE_INTEGER,
   );
 });

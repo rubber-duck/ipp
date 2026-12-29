@@ -1,3 +1,5 @@
+import { Signal } from "../signals.js";
+import { sampleBindings, type BoundField } from "./field-bindings.js";
 import {
   declarationFields,
   type DeclarationFieldValue,
@@ -37,7 +39,6 @@ import {
   type ComponentShape,
 } from "./tree-equality.js";
 import type {
-  ReactWorldElementType,
   ReactWorldFieldValue,
   ReactWorldElementProps,
   ReactWorldInstance,
@@ -49,6 +50,13 @@ import { DeclarationValidation } from "./validation.js";
 /** Per-instance declarations and asset encodings shared by full and incremental descriptions. */
 export class WorldDeclarations {
   readonly validation: DeclarationValidation;
+  private readonly sources = new WeakMap<ReactWorldInstance, BoundField[]>();
+  hasBindings = false;
+
+  bindings(instance: ReactWorldInstance) {
+    return this.sources.get(instance);
+  }
+
   private nextAssetVersion = 1;
   private readonly entityDescriptions = new WeakMap<
     ReactWorldInstance,
@@ -105,16 +113,19 @@ export class WorldDeclarations {
     const encoded = encode();
     if (!(encoded instanceof Uint8Array))
       throw new Error("Asset encoder must return Uint8Array synchronously");
-    const bytes = encoded.slice();
-    const signature = byteSignature(bytes);
+    // A fresh encoder (often an inline JSX function) must still run. Compare
+    // its output with our owned snapshot before copying and constructing a
+    // large exact signature. Never retain the caller's mutable byte view.
+    if (previous && sameBytes(previous.bytes, encoded)) {
+      previous.inputs = inputs;
+      return previous;
+    }
+    const bytes = new Uint8Array(encoded);
     const result = {
       inputs,
       bytes,
-      signature,
-      version:
-        signature === previous?.signature
-          ? previous.version
-          : this.nextAssetVersion++,
+      signature: byteSignature(bytes),
+      version: this.nextAssetVersion++,
     };
     this.assetEncodings.set(instance, result);
     return result;
@@ -167,15 +178,25 @@ export class WorldDeclarations {
   ): { description: ReactComponentDescription; structure: ComponentShape } {
     const props = instance.props;
     const cached = this.componentDescriptions.get(instance);
-    if (cached?.props === props && cached.description.entity === parent)
-      return cached;
     let structure = cached?.structure;
-    if (cached && sameDeclarationProps(cached.props, props)) {
-      // Reuse the validated shape, but still refresh callbacks and refs below.
+    if (
+      cached &&
+      (cached.props === props || sameDeclarationProps(cached.props, props))
+    ) {
+      const sources = this.hasBindings && this.sources.get(instance);
+      structure = sources
+        ? sampleBindings(cached.structure, sources)
+        : cached.structure;
+      if (
+        cached.props === props &&
+        structure === cached.structure &&
+        cached.description.entity === parent
+      )
+        return cached;
       this.validation.remember(instance);
     } else {
       this.validation.validateOnce(instance);
-      const next = this.componentShape(instance.type, props);
+      const next = this.componentShape(instance);
       if (!structure || !sameShape(structure, next)) structure = next;
     }
     const name = componentNames[instance.type as ReactWorldComponentType];
@@ -217,17 +238,20 @@ export class WorldDeclarations {
     return result;
   }
 
-  private componentShape(
-    type: ReactWorldElementType,
-    props: ReactWorldElementProps,
-  ): ComponentShape {
+  private componentShape(instance: ReactWorldInstance): ComponentShape {
+    const { type, props } = instance;
+    let bindings: BoundField[] | undefined;
     const descriptor = this.validation.descriptor(type);
     const fields = new Map<number, ReactWorldFieldValue>();
     const assetIds: string[] = [];
     let entityReferences = false;
     for (const [name, field] of Object.entries(descriptor.fields)) {
-      const value = props[name];
+      let value = props[name];
       if (value === undefined) continue;
+      if (value instanceof Signal) {
+        (bindings ??= []).push({ offset: field.offset, source: value });
+        value = value.value;
+      }
       if (name === "source" && isAssetReference(value)) {
         fields.set(field.offset, { kind: "asset", value: value.assetId });
         assetIds.push(value.assetId);
@@ -311,6 +335,19 @@ export class WorldDeclarations {
       : undefined;
     for (const value of Object.values(properties ?? {}))
       if (isAssetReference(value)) assetIds.push(value.assetId);
+    if (bindings) {
+      this.hasBindings = true;
+      const previous = this.sources.get(instance);
+      if (
+        !previous ||
+        previous.length !== bindings.length ||
+        bindings.some(
+          ({ source, offset }, i) =>
+            previous[i]!.source !== source || previous[i]!.offset !== offset,
+        )
+      )
+        this.sources.set(instance, bindings);
+    } else if (this.hasBindings) this.sources.delete(instance);
     return {
       component: descriptor.id,
       fields,
@@ -412,4 +449,12 @@ export class WorldDeclarations {
       clip,
     };
   }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }

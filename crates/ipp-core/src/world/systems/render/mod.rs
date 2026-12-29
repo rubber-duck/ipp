@@ -17,6 +17,7 @@ pub(in crate::world) use mesh_pose::mesh_pose;
 
 pub mod plot_presentation;
 pub mod render_state;
+pub mod statistics;
 
 use crate::services::asset_management::AssetManagementService;
 use crate::world::WorldSimulationState;

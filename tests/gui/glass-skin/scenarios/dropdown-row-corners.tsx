@@ -127,16 +127,11 @@ export async function exerciseDropdownRowCorners(
       ["hovered", hovered],
       ["selected", selected],
     ] as const) {
-      let binary = "";
-      for (let offset = 0; offset < frame.pixels.length; offset += 0x8000)
-        binary += String.fromCharCode(
-          ...frame.pixels.subarray(offset, offset + 0x8000),
-        );
       await environment.capture({
         name: `dropdown-rows-${name}`,
         width: frame.width,
         height: frame.height,
-        rgba: btoa(binary),
+        rgba: frame.pixels.toBase64(),
       });
     }
     for (const response of responses) {

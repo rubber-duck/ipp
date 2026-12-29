@@ -780,15 +780,13 @@ const TEXT_INPUT_ROWS = 75;
 export async function textInputPaint(): Promise<{
   readonly width: number;
   readonly height: number;
-  readonly pixels: readonly number[];
+  readonly pixels: Uint8Array;
 }> {
   const frame = await presentedFrame(mounted());
   return {
     width: frame.width,
     height: TEXT_INPUT_ROWS,
-    pixels: Array.from(
-      frame.pixels.subarray(0, frame.width * TEXT_INPUT_ROWS * 4),
-    ),
+    pixels: frame.pixels.subarray(0, frame.width * TEXT_INPUT_ROWS * 4),
   };
 }
 

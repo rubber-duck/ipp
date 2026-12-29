@@ -1,15 +1,32 @@
 use super::{
-    canvas::Batch,
+    canvas::{Batch, CanvasScratch, Recording},
     pipelines::{PLOT_ALPHA, PLOT_OPAQUE, SPRITE_ADDITIVE, SPRITE_ALPHA},
-    resources::{Submission, command_error, region},
+    readback::Readback,
+    resources::{Submission, command_error},
     uploads::{self, Uploads},
     *,
 };
 use crate::{analytic_surface::AnalyticMapping, lighting::Lighting};
+use ipp_render_scene::statistics::RenderStatistics;
 use objc2_quartz_core::CAMetalDrawable;
 use std::ptr::NonNull;
 
+pub(crate) struct FrameWork {
+    #[cfg(feature = "instrumentation")]
+    pub(crate) gpu: gpu_timing::GpuResults,
+    pub(crate) readback_ms: Option<f64>,
+    pub(crate) merged: u32,
+    pub(crate) mask_draws: u32,
+    pub(crate) mask_triangles: u32,
+    pub(crate) statistics: RenderStatistics,
+}
+
 pub(crate) struct Frame {
+    #[cfg(feature = "instrumentation")]
+    pub(super) timing: gpu_timing::FrameTiming,
+    #[cfg(feature = "instrumentation")]
+    encoding: ipp_core::profiling::CpuTraceScope,
+    pub(crate) statistics: RenderStatistics,
     pub(super) dev: Rc<Backend>,
     pub(super) cmd: Gpu<dyn MTLCommandBuffer>,
     pub(super) encoder: Option<Gpu<dyn MTLRenderCommandEncoder>>,
@@ -22,7 +39,7 @@ pub(crate) struct Frame {
     pub(super) batch: Batch,
     pub(super) path_masks: super::path_masks::PathMasks,
     pub(crate) canvas_vertices: Vec<CanvasVertex>,
-    pub(super) recording: Option<Vec<Batch>>,
+    pub(super) recording: Option<Recording>,
     pub(super) columns: Option<Buffer>,
     pub(super) uploads: Uploads,
     pub(super) merged: u32,
@@ -45,7 +62,14 @@ impl Frame {
         }
         let mut path_masks = std::mem::take(&mut *dev.path_masks.borrow_mut());
         path_masks.begin(root.size);
+        let (batch, canvas_vertices) = dev.canvas_scratch.take().begin();
+
         Ok(Self {
+            #[cfg(feature = "instrumentation")]
+            encoding: ipp_core::profiling::CpuTraceScope::new("MetalRenderService.encode"),
+            #[cfg(feature = "instrumentation")]
+            timing: Default::default(),
+            statistics: RenderStatistics::default(),
             path_masks,
             dev,
             target_size: root.size,
@@ -56,8 +80,8 @@ impl Frame {
             layered: false,
             shadow_pass: false,
             state: None,
-            batch: Default::default(),
-            canvas_vertices: Vec::new(),
+            batch,
+            canvas_vertices,
             recording: None,
             columns: None,
             uploads: Default::default(),
@@ -149,13 +173,15 @@ impl Frame {
         depth.setLoadAction(MTLLoadAction::Clear);
         depth.setStoreAction(MTLStoreAction::DontCare);
         depth.setClearDepth(1.);
+        #[cfg(feature = "instrumentation")]
+        self.timing.attach(&pass, crate::MetalGpuScope::Canvas);
         let Some(e) = self.cmd.renderCommandEncoderWithDescriptor(&pass) else {
             return false;
         };
         e.setDepthStencilState(Some(&self.dev.depth[0]));
         e.setFrontFacingWinding(MTLWinding::CounterClockwise);
         e.setCullMode(MTLCullMode::Back);
-        uploads::inline(
+        self.dev.inline(
             &e,
             false,
             0,
@@ -174,7 +200,7 @@ impl Frame {
             } else {
                 &self.dev.clear
             });
-            uploads::inline(&e, false, 1, bytemuck::bytes_of(&bg));
+            self.dev.inline(&e, false, 1, bytemuck::bytes_of(&bg));
             e.setDepthStencilState(Some(&self.dev.depth[2]));
             e.setCullMode(MTLCullMode::None);
             // SAFETY: The clear shader synthesizes a full-screen triangle from three vertex IDs.
@@ -197,6 +223,8 @@ impl Frame {
         depth.setLoadAction(MTLLoadAction::Clear);
         depth.setStoreAction(MTLStoreAction::Store);
         depth.setClearDepth(1.);
+        #[cfg(feature = "instrumentation")]
+        self.timing.attach(&pass, crate::MetalGpuScope::Shadow);
         let Some(e) = self.cmd.renderCommandEncoderWithDescriptor(&pass) else {
             return false;
         };
@@ -227,7 +255,7 @@ impl Frame {
 
     pub(crate) fn lighting(&mut self, lights: &Lighting) {
         if self.flush() {
-            uploads::inline(
+            self.dev.inline(
                 self.encoder.as_ref().unwrap(),
                 false,
                 0,
@@ -291,6 +319,7 @@ impl Frame {
             e.setBuffer_offset_atIndex(Some(&b), 0, 1);
             e.setBytes_length_atIndex(NonNull::from_ref(&extent).cast(), 8, 2);
         }
+        self.dev.uploaded.add(raw.len() + size_of_val(&extent));
         e.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
                 width: stride,
@@ -331,7 +360,7 @@ impl Frame {
         let Some((buffer, offset)) = self.uploads.reserve(&self.dev, bytes.len()) else {
             return false;
         };
-        uploads::write(&buffer, offset, bytes);
+        self.dev.write(&buffer, offset, bytes);
         let mode = if additive {
             SPRITE_ADDITIVE
         } else {
@@ -344,7 +373,7 @@ impl Frame {
         e.setCullMode(MTLCullMode::Back);
         self.state = Some((mode, Retained::as_ptr(pipeline) as usize));
         uploads::vertex(e, 0, &buffer, offset);
-        uploads::inline(e, true, 1, bytemuck::bytes_of(view));
+        self.dev.inline(e, true, 1, bytemuck::bytes_of(view));
         uploads::texture(e, 0, texture.map_or(&self.dev.white, Object::texture));
         // SAFETY: Four procedural corners index one uploaded instance per sprite. The
         // frame retains the upload range until this command buffer finishes.
@@ -424,10 +453,10 @@ impl Frame {
                 let Some((b, offset)) = self.uploads.reserve(&self.dev, bytes.len()) else {
                     return false;
                 };
-                uploads::write(&b, offset, bytes);
+                self.dev.write(&b, offset, bytes);
                 uploads::vertex(e, slot, &b, offset);
             } else {
-                uploads::inline(e, true, slot, bytes)
+                self.dev.inline(e, true, slot, bytes)
             }
         }
         if !self.shadow_pass {
@@ -442,8 +471,8 @@ impl Frame {
             } else {
                 c.values
             });
-            uploads::inline(e, true, 4, bytes);
-            uploads::inline(e, false, 4, bytes);
+            self.dev.inline(e, true, 4, bytes);
+            self.dev.inline(e, false, 4, bytes);
             for (i, t) in c.textures.iter().enumerate() {
                 // SAFETY: Each declared material slot refers to a live Metal texture from this device.
                 unsafe { e.setVertexTexture_atIndex(Some(t.texture()), i + 2) };
@@ -473,7 +502,7 @@ impl Frame {
         true
     }
 
-    fn present_layer(&self) -> Result<(), String> {
+    fn present_layer(&mut self) -> Result<(), String> {
         let layer = self.dev.layer.borrow();
         let Some((layer, pipeline)) = layer.as_ref() else {
             return Ok(());
@@ -488,6 +517,8 @@ impl Frame {
         c.setTexture(Some(&drawable.texture()));
         c.setLoadAction(MTLLoadAction::DontCare);
         c.setStoreAction(MTLStoreAction::Store);
+        #[cfg(feature = "instrumentation")]
+        self.timing.attach(&pass, crate::MetalGpuScope::Composite);
         let e = self
             .cmd
             .renderCommandEncoderWithDescriptor(&pass)
@@ -502,85 +533,70 @@ impl Frame {
         Ok(())
     }
 
-    pub(crate) fn finish(
-        mut self,
-        capture: Option<&mut [u8]>,
-        gpu_seconds: Option<&mut f64>,
-    ) -> Result<(u32, u32, u32), String> {
+    pub(crate) fn finish(mut self, capture: Option<&mut [u8]>) -> Result<FrameWork, String> {
         if !self.close_pass() {
             return Err("Could not encode Metal Canvas batch".into());
         }
-        let (mask_draws, mask_triangles) = self.path_masks.finish(&self.dev, &self.cmd, &self.root);
-        let [w, h] = self.root.size.map(|v| v as usize);
-        let row = w * 4;
-        let stride = uploads::aligned(row);
-        let readback = if let Some(pixels) = capture.as_deref() {
-            if pixels.len() != row * h {
-                return Err("Invalid Metal readback extent".into());
-            }
-            let b = self
-                .dev
-                .gpu
-                .newBufferWithLength_options(stride * h, MTLResourceOptions::StorageModeShared)
-                .ok_or("No readback buffer")?;
-            let e = self.cmd.blitCommandEncoder().ok_or("No readback encoder")?;
-            let r = region(w, h);
-            // SAFETY: Stride is Metal-aligned, the destination covers every row, and the texture extent matches.
-            unsafe {
-                e.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
-                    &self.root.color,
-                    0,
-                    0,
-                    r.origin,
-                    r.size,
-                    &b,
-                    0,
-                    stride,
-                    stride * h,
+        let (mask_draws, mask_triangles) = self.path_masks.finish(
+            &self.dev,
+            &self.cmd,
+            &self.root,
+            #[cfg(feature = "instrumentation")]
+            &mut self.timing,
+        );
+        let readback = capture
+            .map(|pixels| {
+                Readback::encode(
+                    &self.dev,
+                    &self.cmd,
+                    &self.root,
+                    [0; 2],
+                    self.root.size,
+                    pixels,
                 )
-            };
-            e.endEncoding();
-            Some(b)
-        } else {
-            None
-        };
+            })
+            .transpose()?;
         self.present_layer()?;
+        #[cfg(feature = "instrumentation")]
+        drop(self.encoding);
+
         self.dev.retire(true)?;
-        self.cmd.commit();
-        if capture.is_some() || gpu_seconds.is_some() {
-            self.cmd.waitUntilCompleted();
+        #[cfg(feature = "instrumentation")]
+        let start = self.timing.start(&self.dev.gpu);
+        {
+            #[cfg(feature = "instrumentation")]
+            let _commit = ipp_core::profiling::CpuTraceScope::new("MetalRenderService.commit");
+            self.cmd.commit();
+        }
+
+        let mut readback_ms = None;
+        let started = readback.is_some().then(std::time::Instant::now);
+        #[cfg(feature = "instrumentation")]
+        let timed = self.timing.enabled();
+        #[cfg(not(feature = "instrumentation"))]
+        let timed = false;
+        if readback.is_some() || timed {
+            {
+                #[cfg(feature = "instrumentation")]
+                let _wait = ipp_core::profiling::CpuTraceScope::new(
+                    "MetalRenderService.wait_for_completion",
+                );
+                self.cmd.waitUntilCompleted();
+            }
             self.dev.retire(false)?;
             if self.cmd.status() != MTLCommandBufferStatus::Completed {
                 return Err(command_error(&self.cmd));
             }
-            if let (Some(pixels), Some(b)) = (capture, readback) {
-                for (y, out) in pixels.chunks_exact_mut(row).enumerate() {
-                    // SAFETY: All GPU writes have completed. The mapped allocation covers every copied row.
-                    unsafe {
-                        out.as_mut_ptr().copy_from_nonoverlapping(
-                            b.contents().cast::<u8>().as_ptr().add(y * stride),
-                            row,
-                        )
-                    }
-                }
-            } else if let Some(seconds) = gpu_seconds {
-                fn duration(cmd: &Gpu<dyn MTLCommandBuffer>) -> f64 {
-                    let start = cmd.GPUStartTime();
-                    let end = cmd.GPUEndTime();
-                    if start > 0. && end > start {
-                        end - start
-                    } else {
-                        0.
-                    }
-                }
-
-                *seconds = duration(&self.cmd);
-                // The atlas producer completed earlier on this queue. Include
-                // its GPU work without charging any idle gap between buffers.
-                #[cfg(feature = "instrumentation")]
-                if let Some(producer) = self.dev.glyph_producer.take() {
-                    *seconds += duration(&producer);
-                }
+            #[cfg(feature = "instrumentation")]
+            self.timing.resolve(
+                &self.dev.gpu,
+                &self.cmd,
+                self.dev.glyph_producer.take().as_ref(),
+                start,
+            );
+            if let Some(readback) = readback {
+                readback.copy_completed()?;
+                readback_ms = started.map(|start| start.elapsed().as_secs_f64() * 1_000.0);
             }
             self.dev.recycle(self.uploads.used);
         } else {
@@ -589,7 +605,23 @@ impl Frame {
                 uploads: self.uploads.used,
             });
         }
+
+        // Inline bytes and shared-buffer ranges have already been copied.
+        // Submitted GPU uploads remain owned by the command buffer retirement path.
+        self.dev
+            .canvas_scratch
+            .set(CanvasScratch::finish(self.batch, self.canvas_vertices));
         *self.dev.path_masks.borrow_mut() = self.path_masks;
-        Ok((self.merged, mask_draws, mask_triangles))
+
+        self.statistics.uploaded_bytes = self.dev.uploaded.take();
+        Ok(FrameWork {
+            #[cfg(feature = "instrumentation")]
+            gpu: self.timing.results,
+            readback_ms,
+            merged: self.merged,
+            mask_draws,
+            mask_triangles,
+            statistics: self.statistics,
+        })
     }
 }

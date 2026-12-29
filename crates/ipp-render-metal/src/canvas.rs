@@ -56,6 +56,7 @@ impl CanvasPass<'_, '_> {
             paths,
             web_images,
         } = assets;
+        let run_start = self.summary.draw_calls;
         let failed = ipp_render_scene::canvas_primitives::PrimitivePass {
             host,
             device,
@@ -104,12 +105,21 @@ impl CanvasPass<'_, '_> {
                         Coverage::Glyph(_, texture) => CanvasBinding::Bitmap(texture),
                     }),
                 };
+                let before = self.summary.draw_calls;
                 self.draw(
                     placement,
                     paint,
                     image,
                     authored.map(AuthoredPaint::parameters),
                 );
+                if self.summary.draw_calls > before
+                    && matches!(
+                        primitive,
+                        CanvasPrimitive::Box { .. } | CanvasPrimitive::Glyphs { .. }
+                    )
+                {
+                    self.frame.gui_submission(run_start == before);
+                }
             },
         );
         self.summary.failed_draw_calls = self.summary.failed_draw_calls.saturating_add(failed);

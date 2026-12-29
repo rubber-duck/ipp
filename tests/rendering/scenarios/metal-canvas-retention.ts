@@ -1,3 +1,4 @@
+import { renderDiagnostics } from "../../../packages/ipp-client/src/diagnostics.js";
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import type {
@@ -255,6 +256,9 @@ export async function assertCanvasRetention(
   return withCanvasRetention(host, fontBytes, async (canvas) => {
     const initial = await canvas.capture();
     await record("initial", initial);
+    const diagnostics = renderDiagnostics(host);
+    assert.ok(diagnostics);
+    const before = (await diagnostics.statistics()).surfaces;
     const id = await profiler?.start({
       counters: false,
       trace: { maxEvents: 50_000 },
@@ -265,6 +269,19 @@ export async function assertCanvasRetention(
       await canvas.move(44);
       const moved = await canvas.capture();
       await record("damage", moved);
+      const after = (await diagnostics.statistics()).surfaces;
+      assert.ok(
+        after.totalSurfaceCachePartialRepaints >
+          before.totalSurfaceCachePartialRepaints,
+        "expected a partial cache repaint",
+      );
+      assert.ok(
+        after.totalSurfaceCacheRepaintPixels -
+          before.totalSurfaceCacheRepaintPixels <
+          after.totalSurfaceCacheFullPixels -
+            before.totalSurfaceCacheFullPixels,
+        "damage must replay fewer texels than a whole image",
+      );
       let changed = 0;
       for (let i = 0; i < initial.length; i += 4) {
         if (initial[i] !== moved[i]) changed++;

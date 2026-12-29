@@ -1,5 +1,5 @@
 // Focused codec/client tests with controlled delivery, not host integration coverage.
-// Run: node --test crates/ipp-protocol/tests/frame-client.mjs
+// Run with python tools/ipp.py regression --only test:crates/ipp-protocol/tests/frame-client.mjs
 // Uses an executed native contract, the production generator and client, and pinned tsc.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -338,19 +338,35 @@ test("close and RPC timeout reject both request and frame waiters", async (t) =>
   }
 });
 
-test("stale sessions, backward ticks/time and malformed event IDs fail closed", async () => {
-  for (const invalid of [
-    packet({ session: 8n, tick: 3n }),
-    packet({ tick: 1n }),
-    packet({ tick: 2n }),
-    packet({ tick: 3n, time: 0 }),
-    packet({ requestId: 1n, tick: 3n }),
-    inspection(0n, 3n),
+test("a foreign session cannot advance the current frame or interrupt an inspection", async () => {
+  const fixture = await connect();
+  try {
+    fixture.emit(packet({ tick: 2n }));
+    const rpc = fixture.client.inspectPage();
+    const frame = fixture.client.waitForFrame();
+    fixture.emit(packet({ session: 8n, tick: 4n }));
+    fixture.emit(inspection(1n, 3n));
+    fixture.emit(packet({ tick: 3n }));
+    assert.equal((await rpc).tick, 3n);
+    assert.equal((await frame).tick, 3n);
+    assert.equal(fixture.closes, 0);
+  } finally {
+    await fixture.client.close();
+  }
+});
+
+test("backward ticks/time and malformed event IDs fail closed", async () => {
+  for (const [invalid, reason] of [
+    [packet({ tick: 1n }), /Response tick moved backwards/],
+    [packet({ tick: 2n }), /Frame tick or time moved backwards/],
+    [packet({ tick: 3n, time: 0 }), /Frame tick or time moved backwards/],
+    [packet({ requestId: 1n, tick: 3n }), /reserved response identity/],
+    [inspection(0n, 3n), /reserved response identity/],
   ]) {
     const fixture = await connect();
     fixture.emit(packet({ tick: 2n }));
-    const rpc = assert.rejects(fixture.client.inspect());
-    const frame = assert.rejects(fixture.client.waitForFrame());
+    const rpc = assert.rejects(fixture.client.inspect(), reason);
+    const frame = assert.rejects(fixture.client.waitForFrame(), reason);
     fixture.emit(invalid);
     await Promise.all([rpc, frame]);
     assert.ok(fixture.closes > 0);

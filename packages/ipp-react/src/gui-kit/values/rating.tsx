@@ -3,7 +3,7 @@ import { useEntityId } from "../../scope/identity.js";
 import { useField } from "../../scope/field.js";
 import { Column, Row, type ContainerProps } from "../layout.js";
 import { Grip } from "../containers/grip.js";
-import { TextLine } from "../text.js";
+import { Icon, TextLine, glyphSizeForWidth } from "../text.js";
 import { Button } from "../button.js";
 import { useGuiKit } from "../kit.js";
 import { useApplicationValue } from "../selection/application-value.js";
@@ -69,7 +69,7 @@ export function Rating({
   const commit = (n: number) =>
     state.change(() => Math.max(allowClear ? 0 : precision, snap(n)));
   return (
-    <Column {...layout} id={id}>
+    <Column gap="label" {...layout} id={id}>
       <TextLine text={`${label}: ${current} / ${count}`} />
       <Grip
         id={area}
@@ -123,11 +123,14 @@ export function Rating({
       >
         <Row gap={0}>
           {Array.from({ length: count }, (_, i) => (
-            <TextLine
+            <Icon
               key={i}
               id={`${id}/mark/${i}`}
               flex={1}
-              text={shown >= i + 1 ? "★" : shown > i ? "◐" : "☆"}
+              icon={
+                shown >= i + 1 ? "star" : shown > i ? "starHalf" : "starOutline"
+              }
+              size={glyphSizeForWidth(kit.tokens.icon)}
               tone={shown > i ? "accent" : "neutral"}
             />
           ))}

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Decoded video frames</title>
+<style>
+  body { margin: 0; background: white; }
+  video { position: absolute; left: 16px; top: 16px; width: 144px; height: 96px; }
+  #marker { width: 10px; height: 10px; background: yellow; }
+</style>
+<div id="marker"></div>
+<!-- Silent 96x64 H.264, four frames at 4 Hz. The top band switches from
+     red to green halfway through the second. The bottom band stays blue. -->
+<video preload="none" muted playsinline loop src="bands.mp4"></video>
+<script>
+  const marker = document.querySelector("#marker");
+  const video = document.querySelector("video");
+  video.onplaying = () => { marker.style.background = "lime"; };
+  video.onerror = () => { marker.style.background = "black"; };
+  video.onclick = () => {
+    if (!video.paused) {
+      video.pause();
+      video.currentTime = 0;
+      video.style.left = "48px";
+      marker.style.background = "cyan";
+    } else if (video.style.left) {
+      video.remove();
+      marker.style.background = "magenta";
+    } else {
+      video.play();
+    }
+  };
+</script>

@@ -24,8 +24,6 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
 
     scene = args.scene
     webgpu = scene == "webgpu-camera" or args.renderer in ("all", "webgpu")
-    if webgpu and args.instrumented:
-        raise ValueError("WebGPU benchmarks compare ordinary release Hosts")
     if (
         scene == "webgpu-camera"
         and args.cases
@@ -48,8 +46,9 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
 
     suffix = "-instrumentation" if args.instrumented else ""
     metal = f"metal-host{suffix}"
+    webgpu_host = f"webgpu-host{suffix}"
     gles = "gui-native-instrumented" if args.instrumented else "gui-native"
-    products = ["build:webgpu-host"] if webgpu else []
+    products = [f"build:{webgpu_host}"] if webgpu else []
     if args.renderer not in ("gles", "webgpu"):
         products.append(f"build:{metal}")
     if include_gles:
@@ -57,7 +56,7 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
     contract = (
         f"target/performance-build/{gles}"
         if args.renderer == "gles"
-        else "target/webgpu-host"
+        else f"target/{webgpu_host}"
         if args.renderer == "webgpu"
         else f"target/{metal}"
     )
@@ -75,7 +74,7 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
         ),
         (*products, *assets),
         ("node", "npm"),
-        (bundle,),
+        (bundle, f"{bundle}.client.mjs") if gui else (bundle,),
     )
     if args.build_only:
         return [build]
@@ -97,7 +96,7 @@ def plan(args: argparse.Namespace, tasks: dict[str, Task]) -> list[str]:
                     else None,
                     "source": source_identity(ROOT),
                     "metal": f"target/{metal}",
-                    "webgpu": "target/webgpu-host" if webgpu else None,
+                    "webgpu": f"target/{webgpu_host}" if webgpu else None,
                     "gles": f"target/performance-build/{gles}",
                     "eglDirectory": args.egl_dir,
                     "repetitions": args.repetitions,

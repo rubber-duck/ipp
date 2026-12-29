@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import type {
   Client,
   Command,
+  EntitySnapshot,
   GuiWorldClient,
   WorldPersistenceHostClient,
   WorldReference,
@@ -53,6 +54,7 @@ import type { LifecycleTransportProbe } from "../../../runtime/drivers/browser-l
 import { controlRefSubsetFailure } from "../scenarios/control-ref-subsets.js";
 import { guiAction } from "../../../fixtures/gui-actions.js";
 import { guiCallbacks } from "../scenarios/gui-callbacks.js";
+import { reactiveFields } from "../scenarios/reactive-fields.js";
 import { guiScroll } from "../scenarios/gui-scroll.js";
 import { check } from "../../../harness/page/checks.js";
 
@@ -91,12 +93,14 @@ export function deferred<Value>() {
   return { promise, resolve };
 }
 
-export async function entity(client: Client, name: string) {
-  const found = (await client.inspect()).entities.find(
-    (entry) => entry.metadata.symbolicId === name,
-  );
+function named(entities: readonly EntitySnapshot[], name: string) {
+  const found = entities.find((entry) => entry.metadata.symbolicId === name);
   check(found, `Missing entity: ${name}`);
   return found;
+}
+
+export async function entity(client: Client, name: string) {
+  return named((await client.inspect()).entities, name);
 }
 
 /**
@@ -139,8 +143,9 @@ async function oneBatchRowInserts(
       </Entity>
     );
     const order = async () => {
-      const parent = await entity(client, panel);
-      return (await client.inspect()).entities
+      const { entities } = await client.inspect();
+      const parent = named(entities, panel);
+      return entities
         .filter((item) => item.link.parent === parent.id)
         .sort((left, right) => (left.link.order < right.link.order ? -1 : 1))
         .map((item) => item.metadata.symbolicId);
@@ -227,6 +232,7 @@ export async function guiAuthoring(
     const peer = await open(world);
     await guiCallbacks(client, peer, () => open(world), contract);
     await guiScroll(client, peer, contract);
+    await reactiveFields(() => open(world), peer);
     const checkbox = createRef<GuiControlHandle>();
     const slider = createRef<GuiControlHandle>();
     const text = createRef<GuiControlHandle>();
@@ -376,12 +382,12 @@ export async function guiAuthoring(
       "Legacy GuiRoot component exists",
     );
     check(
-      (await entity(client, "unparented")).link.parent === null,
+      named(snapshot.entities, "unparented").link.parent === null,
       "JSX nesting implicitly parented",
     );
-    const canvasEntity = await entity(client, "canvas");
-    const checkEntity = await entity(client, "check");
-    const buttonEntity = await entity(client, "button");
+    const canvasEntity = named(snapshot.entities, "canvas");
+    const checkEntity = named(snapshot.entities, "check");
+    const buttonEntity = named(snapshot.entities, "button");
     check(
       checkEntity.id === original.entity &&
         checkEntity.link.parent === canvasEntity.id &&
@@ -433,11 +439,12 @@ export async function guiAuthoring(
       fenced = true;
     }
     check(fenced, "Unmounted ref dispatched");
+    const afterRemoval = await peer.inspect();
     check(
-      (await entity(peer, "foreign-child")).link.parent === null,
+      named(afterRemoval.entities, "foreign-child").link.parent === null,
       "Declared parent deletion deleted a foreign child",
     );
-    await entity(peer, "independent");
+    named(afterRemoval.entities, "independent");
     report.push(
       "independent roots and nonowning parent deletion preserve foreign entities",
     );

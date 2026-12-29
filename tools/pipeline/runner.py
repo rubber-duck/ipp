@@ -17,8 +17,7 @@ import time
 
 from .artifacts import (
     output_records,
-    source_identity,
-    source_records,
+    source_snapshot,
     workspace_lock,
     write_json,
 )
@@ -61,7 +60,15 @@ def child_environment(overrides: dict[str, str | None] | None = None) -> dict:
 def scheduler_widths(serial: bool = False) -> dict:
     """Derive concurrency from the cores this process may use; never a fixed count."""
     cores = os.process_cpu_count() or 1
-    steps = 1 if serial else max(2, cores // 2)
+    # Integration steps spend much of their time waiting for frames and I/O.
+    # On ten cores a sixth browser can overlap five other steps. Increase
+    # more slowly above that size to bound contention with Cargo.
+    if serial:
+        steps = 1
+    elif cores < 10:
+        steps = max(2, cores)
+    else:
+        steps = max(11, cores // 2 + 1)
     return {
         "availableCores": cores,
         "logicalCores": os.cpu_count(),
@@ -69,7 +76,7 @@ def scheduler_widths(serial: bool = False) -> dict:
         "steps": steps,
         # Bounds the browser steps running at once, and so the separate
         # Chromium instances they launch.
-        "browser": 1 if serial else max(1, steps // 2),
+        "browser": min(6, (steps + 1) // 2),
         # Cargo steps share one build directory and already use every core.
         "cargo": 1,
     }
@@ -138,9 +145,12 @@ def execute(
             reader = threading.Thread(target=relay, daemon=True)
             reader.start()
         timed_out = False
+        # Notice short commands promptly, then back off to the normal polling
+        # interval for long builds. Cancellation wakes the wait immediately.
+        poll_interval = 0.01
         try:
             while child.poll() is None:
-                if cancel.wait(0.1) or (
+                if cancel.wait(poll_interval) or (
                     not task.interactive and time.monotonic() - started >= task.timeout
                 ):
                     timed_out = not cancel.is_set()
@@ -151,6 +161,7 @@ def execute(
                         terminate_tree(child, hard=True)
                         child.wait(timeout=10)
                     break
+                poll_interval = min(0.1, poll_interval * 2)
         finally:
             terminate_tree(child, hard=True)
             if job:
@@ -227,6 +238,11 @@ def run_plan(
         browser_device = browser["device"]
         # CLI selections reach every child as the environment its harness reads.
         selection = {**device_environment(browser_device), **egl_selection}
+        has_products = any(
+            task.id.startswith("build:") and task.outputs for task in plan.tasks
+        )
+        started_at = now()
+        source, sources = source_snapshot(root, build_inputs=has_products)
         report: dict = {
             "version": 2,
             "root": str(root),
@@ -236,9 +252,9 @@ def run_plan(
             "coverage": plan.coverage,
             "notes": list(plan.notes),
             "eglDirectory": egl_directory,
-            "startedAt": now(),
+            "startedAt": started_at,
             "status": "running",
-            "source": source_identity(root),
+            "source": source,
             "platform": {
                 "system": platform.system(),
                 "release": platform.release(),
@@ -303,13 +319,24 @@ def run_plan(
                 return report
 
         cache = (
-            BuildCache(root, report, child_environment(selection), enabled=not rebuild)
-            if any(task.id.startswith("build:") and task.outputs for task in plan.tasks)
+            BuildCache(
+                root,
+                report,
+                child_environment(selection),
+                sources=sources,
+                enabled=not rebuild,
+            )
+            if has_products
             else None
         )
         report["rebuild"] = rebuild
         results = {task.id: result for task, result in zip(plan.tasks, report["steps"])}
         pending = list(range(len(plan.tasks)))
+        if not widths["serial"] and not fail_fast:
+            # Unblock other work before a leaf monopolizes a limited slot
+            # (especially Cargo). Keep plan order within each priority.
+            prerequisites = {dep for task in plan.tasks for dep in task.dependencies}
+            pending.sort(key=lambda i: plan.tasks[i].id not in prerequisites)
         running: dict[int, float] = {}
         finished: queue.Queue[tuple[int, dict]] = queue.Queue()
         stopped = False
@@ -357,7 +384,9 @@ def run_plan(
                         "platform": report["platform"],
                         "environmentSelection": report["environmentSelection"],
                         "dependencies": inputs,
-                        "artifacts": output_records(root, task.outputs),
+                        "artifacts": reused["artifacts"]
+                        if reused
+                        else output_records(root, task.outputs),
                     }
                     path = log.with_name(
                         log.name.removesuffix(".log") + ".manifest.json"
@@ -449,16 +478,21 @@ def run_plan(
                     print("\n".join(tail.splitlines()[-25:]), file=sys.stderr)
 
         heartbeat = time.monotonic() + 30
+        completed = False
         try:
             while pending or running:
-                if schedule():
+                scheduled = schedule()
+                if scheduled or completed:
                     save()
-                elif not running:
-                    # Unreachable for dependency-ordered plans; never wait forever.
+                if not running:
                     break
+                completed = False
                 try:
                     complete(*finished.get(timeout=0.1))
-                    save()
+                    completed = True
+                    # Publish completions and newly runnable dependents together.
+                    while running:
+                        complete(*finished.get_nowait())
                 except queue.Empty:
                     pass
                 if running and time.monotonic() >= heartbeat:
@@ -479,9 +513,11 @@ def run_plan(
                 cancel.set()
                 while running:
                     complete(*finished.get())
-        report["sourceAtFinish"] = source_identity(root)
+        report["sourceAtFinish"], final_sources = source_snapshot(
+            root, build_inputs=has_products
+        )
         report["sourceChangedDuringRun"] = report["source"] != report["sourceAtFinish"]
-        if cache and cache.sources != source_records(root):
+        if cache and cache.sources != final_sources:
             report["sourceChangedDuringRun"] = True
         if cache and not report["sourceChangedDuringRun"]:
             for task in plan.tasks:

@@ -1,12 +1,19 @@
 //! Traverse composed Surfaces, prepare reusable Canvas images and draw their projections.
 
+use ipp_core::systems::geometry::GeometryPlane;
 use ipp_core::{
     HostRuntime, OutputKind, OutputRef, PublishedWorldAttachment,
     systems::render::plot_presentation::RenderEntity,
 };
+use ipp_render_scene::surface_budget::{
+    self, SurfaceBudgetView, SurfaceHistory, SurfaceRequest, TARGET_PIXELS, anchor_distance,
+    image_policy,
+};
 use ipp_render_scene::{
-    canvas_images::{ImagePlan, SurfaceImage},
+    canvas::surface_layer_depth,
+    canvas_images::{CanvasContent, image_projection},
     screen_damage::Repaint,
+    statistics::SurfaceCachePresentation as Mode,
 };
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -20,7 +27,7 @@ use crate::{
         surface_projection,
     },
     canvas_damage::CanvasDamage,
-    canvas_images::CachedCanvas,
+    canvas_images::{CachedCanvas, SurfaceActivity},
     device::{CanvasBinding, Frame, Target},
     lighting::{LightCatalog, LightSelections, Lighting, light_receiver},
 };
@@ -33,6 +40,10 @@ pub(super) struct SurfaceVisit<'a> {
     pub(super) analytic: Option<AnalyticSurface<'a>>,
     pub(super) column_start: Option<u32>,
     pub(super) paint_image: Option<Rc<Target>>,
+    canvas_image: Option<PreparedImage>,
+    request: Option<SurfaceRequest<CanvasContent>>,
+    interaction_eligible: bool,
+    unavailable: bool,
 }
 
 // Bound transient column storage to 2 MiB per camera. Groups beyond the
@@ -108,6 +119,8 @@ impl MetalRenderService {
         &mut self,
         host: &'a HostRuntime,
         source: OutputSource,
+        planes: &[GeometryPlane; 6],
+        mut draw: Option<&mut DrawResources<'_>>,
     ) -> Result<Vec<SurfaceVisit<'a>>, MetalRenderError> {
         self.traversal
             .reset(host, source.publication, Some(source.output))
@@ -119,36 +132,97 @@ impl MetalRenderService {
                 .render_matrix()
                 .map_err(|_| MetalRenderError::InvalidCamera)?;
             for surface in
-                ipp_render_scene::camera::surfaces(host, visit.publication, source.output, parent)
+                ipp_render_scene::camera::surfaces(host, &visit, planes, source.output, parent)
             {
+                let (entity, output, edge) = (surface.entity, surface.output, surface.edge);
+                if !surface.visible {
+                    if let Some(draw) = draw.as_deref_mut()
+                        && output.kind() == OutputKind::Canvas
+                        && ipp_render_scene::canvas::tracks_surface_cache(host, edge)
+                    {
+                        let state = self
+                            .surface_activity
+                            .get_mut(&entity)
+                            .filter(|state| state.output == output && state.token == edge.token);
+                        let (band, history) = state.map_or_else(Default::default, |state| {
+                            // The attachment is still live. Visibility alone must not
+                            // advance its animation or settle counters.
+                            state.frame = self.frame_number;
+                            (state.band, state.history)
+                        });
+                        draw.observe_surface(entity, Mode::Culled, band, None, history);
+                    }
+                    continue;
+                }
+
                 visits.push(SurfaceVisit {
-                    entity: surface.entity,
-                    edge: surface.edge,
+                    entity,
+                    edge,
                     child: OutputSource {
-                        output: surface.output,
+                        output,
                         publication: surface.publication,
                     },
                     model: surface.model,
                     analytic: None,
                     column_start: None,
                     paint_image: None,
+                    canvas_image: None,
+                    request: None,
+                    interaction_eligible: surface.interaction_eligible,
+                    unavailable: false,
                 });
             }
         }
         Ok(visits)
     }
 
+    pub(super) fn plan_surface_budget(
+        &self,
+        host: &HostRuntime,
+        visits: &mut [SurfaceVisit<'_>],
+        view: SurfaceBudgetView,
+        draw: &DrawResources<'_>,
+    ) {
+        for visit in visits.iter_mut() {
+            let history = self
+                .surface_activity
+                .get(&visit.entity)
+                .filter(|state| {
+                    state.output == visit.child.output && state.token == visit.edge.token
+                })
+                .map_or_else(SurfaceHistory::default, |state| SurfaceHistory {
+                    band: Some(state.band),
+                    paint: Some(state.seen_paint),
+                    refresh: state.refresh,
+                });
+            visit.request = view.request(
+                host,
+                visit.edge,
+                visit.model,
+                visit.interaction_eligible,
+                history,
+                CanvasContent::leaf::<crate::device::Object>,
+            );
+        }
+        surface_budget::admit(
+            visits,
+            |visit| visit.request.as_mut(),
+            draw.target_pixels,
+            self.surface_budget
+                .saturating_sub((draw.cached_pixels * 4) as usize),
+        );
+    }
+
     pub(super) fn prepare_canvas_image(
         &mut self,
         host: &HostRuntime,
-        visit: &SurfaceVisit<'_>,
+        visit: &mut SurfaceVisit<'_>,
         view: SurfaceView<'_>,
         draw: &mut DrawResources<'_>,
     ) -> Result<(), MetalRenderError> {
         let SurfaceView {
             projection: view,
             camera,
-            viewport,
             lighting,
         } = view;
         if visit.child.output.kind() != OutputKind::Canvas {
@@ -159,137 +233,255 @@ impl MetalRenderService {
         };
         let scene = CanvasScene::new(host, visit.child.output, visit.child.publication)
             .ok_or(MetalRenderError::InvalidCanvas)?;
-        let Some(image) = SurfaceImage::new(scene, visit.edge, visit.model) else {
-            return Ok(());
-        };
-        let key = DrawResources::image_key(visit.child.output, geometry.physical_extent());
-        if draw.images.contains_key(&key) {
+        let affine = geometry.exact_affine(0.0).is_some();
+        #[cfg(feature = "instrumentation")]
+        let _cache_trace =
+            ipp_core::profiling::CpuTraceScope::new("MetalRenderService.surface-cache");
+        let layer_depth = surface_layer_depth(host, visit.edge);
+        let layered = layer_depth != 0.0;
+        let policy = visit.edge.surface_cache_policy;
+        let current_image = !affine && (layered || policy.is_some());
+        if !current_image && policy.is_none() {
             return Ok(());
         }
-        let cached = self.cached_canvases.get(&visit.child.output);
-        let Some(plan) = image.plan::<crate::device::Object>(
-            host,
-            view,
-            camera,
-            viewport,
-            cached.map(|c| c.band),
-            draw.target_pixels,
-        ) else {
+        let policy = image_policy(visit.edge);
+
+        let distance = anchor_distance(visit.model, camera);
+        let paint = scene.canvas.paint_revision;
+        let new = || SurfaceActivity {
+            output: visit.child.output,
+            token: visit.edge.token.clone(),
+            band: policy.initial_band(distance),
+            frame: self.frame_number,
+            seen_paint: paint,
+            refresh: Default::default(),
+            history: Default::default(),
+            cached: None,
+        };
+        let state = self
+            .surface_activity
+            .entry(visit.entity)
+            .or_insert_with(new);
+        if state.output != visit.child.output || state.token != visit.edge.token {
+            *state = new();
+        }
+        state.frame = self.frame_number;
+        state.band = policy.band(distance, state.band);
+        let band = state.band;
+        let paint_changed = std::mem::replace(&mut state.seen_paint, paint) != paint;
+        let interaction = scene.canvas.interaction.requires_direct() && visit.interaction_eligible;
+        let mut direct = |draw: &mut DrawResources<'_>, state: &mut SurfaceActivity, mode| {
+            if mode != Mode::Animated {
+                state.refresh = Default::default();
+            }
+            visit.unavailable = !affine;
+            if affine {
+                let work = &mut draw.frame.statistics;
+                work.surface_cache_direct += 1;
+                work.surface_cache_fallbacks += u32::from(mode == Mode::Fallback);
+                work.surface_cache_animated += u32::from(mode == Mode::Animated);
+            }
+            draw.observe_surface(
+                visit.entity,
+                if affine {
+                    mode
+                } else {
+                    Mode::Unavailable
+                },
+                band,
+                None,
+                state.history,
+            );
+        };
+
+        if affine && (layered || interaction || band == 0) {
+            direct(
+                draw,
+                state,
+                if layered {
+                    Mode::Layered
+                } else if interaction {
+                    Mode::Interaction
+                } else {
+                    Mode::Near
+                },
+            );
+            return Ok(());
+        }
+
+        if affine
+            && state
+                .refresh
+                .direct_while_animated(policy.force_cache, paint_changed)
+        {
+            direct(draw, state, Mode::Animated);
+            return Ok(());
+        }
+
+        let Some(request) = &visit.request else {
+            direct(draw, state, Mode::Unavailable);
             return Ok(());
         };
-        let ImagePlan {
-            size,
-            layered,
-            content,
-            band,
-            ..
-        } = plan;
-        let reusable = cached
+        let (size, pixels, content) = (request.size, request.pixels, request.content);
+        if !request.admitted || draw.target_pixels + pixels > TARGET_PIXELS {
+            direct(draw, state, Mode::Fallback);
+            return Ok(());
+        }
+
+        let prior = state.cached.take();
+        let reusable = prior
+            .as_ref()
             .filter(|cached| cached.target.size() == size && cached.target.layered() == layered);
+        let unchanged =
+            content.is_some() && reusable.is_some_and(|cached| cached.content == content);
+        let may_defer = band != 0
+            && !layered
+            && reusable.is_some_and(|cached| {
+                draw.time >= cached.time
+                    && cached
+                        .content
+                        .zip(content)
+                        .is_some_and(|(previous, next)| previous.same_resources(&next))
+            });
+        let throttled = may_defer
+            && reusable.is_some_and(|cached| {
+                draw.time - cached.time + 1e-9 < policy.refresh_interval_at(band)
+            });
+        let changed_and_due = may_defer && !unchanged && paint_changed && !throttled;
+        if affine
+            && state
+                .refresh
+                .capped_repaint(policy.force_cache, changed_and_due)
+        {
+            direct(draw, state, Mode::Animated);
+            return Ok(());
+        }
+
         let target = reusable
             .map(|cached| cached.target.clone())
             .or_else(|| self.device.target(size, layered).map(Rc::new));
         let Some(target) = target else {
+            direct(draw, state, Mode::Fallback);
             return Ok(());
         };
+        let mut history = state.history;
+        if reusable.is_none() {
+            draw.frame.statistics.surface_cache_allocations += 1;
+        }
+        draw.target_pixels += pixels;
+        if affine {
+            draw.cached_pixels += pixels;
+        }
 
-        draw.target_pixels += plan.pixels;
-        let (publication, content, time, included, damage) = if let Some(cached) =
-            reusable.filter(|c| plan.reusable(c.content, c.time, draw.time))
-        {
-            let publication = if cached.content == content {
-                visit.child.publication
+        let mode;
+        let (publication, content, time, included, damage) =
+            if let Some(cached) = reusable.filter(|_| unchanged || throttled) {
+                mode = Mode::Reused;
+                history.reused(&mut draw.frame.statistics);
+                let publication = if unchanged {
+                    visit.child.publication
+                } else {
+                    cached.publication
+                };
+                (
+                    publication,
+                    cached.content,
+                    cached.time,
+                    BTreeMap::from([(visit.child.output, publication)]),
+                    cached.damage.clone(),
+                )
             } else {
-                cached.publication
-            };
-            (
-                publication,
-                cached.content,
-                cached.time,
-                BTreeMap::from([(visit.child.output, publication)]),
-                cached.damage.clone(),
-            )
-        } else {
-            let failures = draw.summary.failed_draw_calls;
-            let first = self.paths.borrow().first_glyph_draws();
-            let previous_damage = reusable.and_then(|image| image.damage.as_ref());
-            let damage = (content.is_some() && !layered)
-                .then(|| CanvasDamage::capture(host, scene, size, previous_damage));
-            let region = damage
-                .as_ref()
-                .and_then(|next| next.region(previous_damage).map(|region| (next, region)));
-            #[cfg(feature = "instrumentation")]
-            let _damage_trace = region
-                .map(|_| ipp_core::profiling::CpuTraceScope::new("MetalCanvasDamage.repaint"));
-            let prepared = if let Some((_, region)) = region {
-                draw.frame.repaint_canvas(&target, lighting, region)
-            } else {
-                draw.frame
-                    .pass(Some(&target), [0.0; 4], Some(lighting), None)
-            };
-            if !prepared {
-                return Err(MetalRenderError::Device(
-                    "could not encode cached Canvas pass".into(),
-                ));
-            }
-            let previous = std::mem::take(&mut draw.included);
-            let extent = scene.canvas.logical_extent;
-            let projection = image.projection(view);
-            let placement = CanvasPlacement::root(extent);
-            if let Some((damage, region)) = region {
-                self.draw_canvas_primitives(
-                    host,
-                    scene,
-                    &placement,
-                    &projection,
-                    draw,
-                    damage.entries(region),
+                let failures = draw.summary.failed_draw_calls;
+                let first = self.paths.borrow().first_glyph_draws();
+                let previous_damage = reusable.and_then(|image| image.damage.as_ref());
+                let damage = (content.is_some() && !layered)
+                    .then(|| CanvasDamage::capture(host, scene, size, previous_damage));
+                let region = damage
+                    .as_ref()
+                    .and_then(|next| next.region(previous_damage).map(|region| (next, region)));
+                #[cfg(feature = "instrumentation")]
+                let _damage_trace = region
+                    .map(|_| ipp_core::profiling::CpuTraceScope::new("MetalCanvasDamage.repaint"));
+                #[cfg(feature = "instrumentation")]
+                draw.frame.gpu_scope(
+                    crate::MetalGpuScope::CacheRepaint,
+                    visit.entity.world,
+                    Some(visit.entity.entity),
                 );
-                draw.included.insert(scene.canvas.selection, scene.world.id);
-            } else {
-                self.draw_canvas(host, scene, &placement, &projection, None, draw, 0, None);
-            }
-            let included = std::mem::replace(&mut draw.included, previous);
-            if failures != draw.summary.failed_draw_calls {
-                self.cached_canvases.remove(&visit.child.output);
-                return Ok(());
-            }
-            let stable = first == self.paths.borrow().first_glyph_draws();
-            (
-                visit.child.publication,
-                if stable {
-                    content
+                let prepared = if let Some((_, region)) = region {
+                    draw.frame.repaint_canvas(&target, lighting, region)
                 } else {
-                    None
-                },
-                draw.time,
-                included,
-                if stable {
-                    damage
+                    draw.frame
+                        .pass(Some(&target), [0.0; 4], Some(lighting), None)
+                };
+                if !prepared {
+                    return Err(MetalRenderError::Device(
+                        "could not encode cached Canvas pass".into(),
+                    ));
+                }
+                let previous = std::mem::take(&mut draw.included);
+                let extent = scene.canvas.logical_extent;
+                let projection = image_projection(geometry, extent, view, visit.model);
+                let placement = CanvasPlacement::root(extent);
+                if let Some((damage, region)) = region {
+                    self.draw_canvas_primitives(
+                        host,
+                        scene,
+                        &placement,
+                        &projection,
+                        draw,
+                        damage.entries(region),
+                    );
+                    draw.included.insert(scene.canvas.selection, scene.world.id);
                 } else {
-                    None
-                },
-            )
-        };
-        self.cached_canvases.insert(
-            visit.child.output,
-            CachedCanvas {
-                target: target.clone(),
-                content,
-                damage,
-                publication,
-                frame: self.frame_number,
-                time,
-                band,
-            },
-        );
-        draw.images.insert(
-            key,
-            PreparedImage {
-                target,
-                included,
-            },
-        );
+                    self.draw_canvas(host, scene, &placement, &projection, None, draw, 0, None);
+                }
+                let included = std::mem::replace(&mut draw.included, previous);
+                if failures != draw.summary.failed_draw_calls {
+                    let state = self.surface_activity.get_mut(&visit.entity).unwrap();
+                    direct(draw, state, Mode::Fallback);
+                    return Ok(());
+                }
+
+                mode = Mode::Repainted;
+                history.repainted(
+                    &mut draw.frame.statistics,
+                    draw.time,
+                    size,
+                    region.map(|(_, rect)| rect),
+                );
+                let stable = first == self.paths.borrow().first_glyph_draws();
+                (
+                    visit.child.publication,
+                    if stable {
+                        content
+                    } else {
+                        None
+                    },
+                    draw.time,
+                    included,
+                    if stable {
+                        damage
+                    } else {
+                        None
+                    },
+                )
+            };
+        draw.observe_surface(visit.entity, mode, band, Some(&target), history);
+        let state = self.surface_activity.get_mut(&visit.entity).unwrap();
+        state.history = history;
+        state.cached = Some(CachedCanvas {
+            target: target.clone(),
+            content,
+            damage,
+            publication,
+            frame: self.frame_number,
+            time,
+        });
+        visit.canvas_image = Some(PreparedImage {
+            target,
+            included,
+        });
         Ok(())
     }
 
@@ -307,7 +499,15 @@ impl MetalRenderService {
         let physical = geometry.physical_extent();
         let model = visit.model;
         let key = DrawResources::image_key(visit.child.output, physical);
-        if let Some(image) = draw.images.get(&key) {
+        if visit.unavailable {
+            draw.summary.fail();
+            return Ok(());
+        }
+        let image = match visit.child.output.kind() {
+            OutputKind::Camera => draw.images.get(&key),
+            OutputKind::Canvas => visit.canvas_image.as_ref(),
+        };
+        if let Some(image) = image {
             let extent = physical.map(|v| v as f32);
             let placement = CanvasPlacement::root(extent);
             let before = draw.summary.draw_calls;

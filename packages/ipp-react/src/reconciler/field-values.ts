@@ -10,6 +10,13 @@ export type DeclarationFieldValue = Exclude<
   { kind: "world" | "output" }
 >;
 
+/** Copy a snapshot without allocating an iterator pair for every field. */
+export function copyFields<T>(fields: ReadonlyMap<number, T>): Map<number, T> {
+  const copy = new Map<number, T>();
+  fields.forEach((value, offset) => copy.set(offset, value));
+  return copy;
+}
+
 /** Compare declared values without serializing them. Keep signed zero distinct. */
 export function equalField(
   left: DeclarationFieldValue | undefined,

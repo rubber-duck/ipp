@@ -383,6 +383,8 @@ impl RenderDevice for GlesRenderDevice {
         fragment: &str,
     ) -> Result<GlesRenderProgram, RenderError> {
         let fragment = super::super::surface_ownership::fragment(fragment);
+        let uniform_flat_outputs =
+            self.provoking_vertex.is_some() && provoking_vertex::uniform_flat_outputs(vertex);
         let vertex = self.shader(VERTEX_SHADER, vertex)?;
         let fragment = match self.shader(FRAGMENT_SHADER, &fragment) {
             Ok(shader) => shader,
@@ -429,6 +431,7 @@ impl RenderDevice for GlesRenderDevice {
             }
 
             Ok(GlesRenderProgram {
+                uniform_flat_outputs,
                 id,
                 parameters: self.gl.uniform_block_index(id, c"IppParameters".as_ptr()),
                 alpha_mode: self.gl.uniform_location(id, c"u_alpha_mode".as_ptr()),
@@ -694,10 +697,26 @@ impl RenderDevice for GlesRenderDevice {
         height: u32,
         clear: &[f32; 4],
     ) -> Result<(), RenderError> {
+        self.begin_frame_region(width, height, clear, None)
+    }
+
+    fn begin_frame_region(
+        &mut self,
+        width: u32,
+        height: u32,
+        clear: &[f32; 4],
+        region: Option<[u32; 4]>,
+    ) -> Result<(), RenderError> {
         if width == 0
             || height == 0
             || width > self.max_viewport[0] as u32
             || height > self.max_viewport[1] as u32
+        {
+            return Err(RenderError::InvalidViewport);
+        }
+
+        if let Some([x, y, w, h]) = region
+            && (w == 0 || h == 0 || w > width || h > height || x > width - w || y > height - h)
         {
             return Err(RenderError::InvalidViewport);
         }
@@ -707,13 +726,18 @@ impl RenderDevice for GlesRenderDevice {
         self.begin_linear_target(width, height)?;
         self.set_viewport([0, 0, width as i32, height as i32]);
         self.set_depth_mask(true);
+
+        // The GL origin is at the lower left. Keep this active when a glyph
+        // pass restores the root target, then resolve the entire image.
+        self.root_scissor = region.map(|[x, y, w, h]| [x, height - y - h, w, h]);
+        self.restore_surface_scissor();
+
         // SAFETY: The host keeps its framebuffer/context current. These calls
         // only set context state and copy scalar arguments; no CPU pointers.
         unsafe {
             self.gl.enable(0x0B71); // DEPTH_TEST
             self.gl.enable(0x0B44); // CULL_FACE
             self.gl.disable(0x0BE2); // BLEND
-            self.gl.disable(0x0C11); // SCISSOR_TEST
             self.gl.disable(0x0BD0); // DITHER
             self.gl.disable(0x8037); // POLYGON_OFFSET_FILL
             self.gl.disable(0x809E); // SAMPLE_ALPHA_TO_COVERAGE
@@ -724,6 +748,27 @@ impl RenderDevice for GlesRenderDevice {
             self.gl.color_mask(1, 1, 1, 1);
             self.gl.front_face(0x0901); // CCW
             self.gl.cull_face(0x0405); // BACK
+            self.gl.clear_color(clear[0], clear[1], clear[2], clear[3]);
+            self.gl.clear_depth(1.0);
+            self.gl.clear(0x00004000 | 0x00000100);
+        }
+
+        let result = self.check_draw();
+        if result.is_err() && self.root_scissor.take().is_some() {
+            self.restore_surface_scissor();
+        }
+        result
+    }
+
+    fn expand_frame_region(&mut self, clear: &[f32; 4]) -> Result<(), RenderError> {
+        self.root_scissor = None;
+        self.restore_surface_scissor();
+        self.set_depth_mask(true);
+
+        // SAFETY: Glyph preparation restored the current, owned root target.
+        // Only scalar GL state is changed. No client memory is retained.
+        unsafe {
+            self.gl.color_mask(1, 1, 1, 1);
             self.gl.clear_color(clear[0], clear[1], clear[2], clear[3]);
             self.gl.clear_depth(1.0);
             self.gl.clear(0x00004000 | 0x00000100);
@@ -868,6 +913,9 @@ impl RenderDevice for GlesRenderDevice {
     }
 
     fn end_frame(&mut self) -> Result<(), RenderError> {
+        if self.root_scissor.take().is_some() {
+            self.restore_surface_scissor();
+        }
         self.present_linear_target();
         // SAFETY: The context remains current; unbinding retains no Rust data.
         unsafe {

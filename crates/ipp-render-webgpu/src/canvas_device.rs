@@ -15,6 +15,7 @@ pub(super) struct CanvasDevice {
     layout: wgpu::PipelineLayout,
     pub clear: wgpu::RenderPipeline,
     pub glyphs: wgpu::RenderPipeline,
+    pub clear_image: wgpu::RenderPipeline,
     pub ordinary: Rc<CanvasProgram>,
     pub masks: Option<crate::path_masks::MaskPipelines>,
 }
@@ -128,33 +129,35 @@ impl CanvasDevice {
             label: Some("Repaint damaged pixels"),
             source: wgpu::ShaderSource::Wgsl(include_str!("clear.wgsl").into()),
         });
-        let clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Clear color and depth in scissor"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &clear_shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &clear_shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let clear = |entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Clear color and depth in scissor"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &clear_shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &clear_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(COLOR.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let empty_owner = device
             .create_texture(&texture_descriptor(
                 "Empty layer owner",
@@ -169,7 +172,8 @@ impl CanvasDevice {
             glyphs: crate::paths::glyph_pipeline(device, &layouts[2], &vertex),
             masks,
             empty_owner,
-            clear,
+            clear: clear("fragment"),
+            clear_image: clear("transparent"),
             layouts,
             layout,
             vertex,
@@ -349,8 +353,8 @@ impl RecordBuffer {
         (self.buffer.size() / Self::STRIDE) as usize
     }
 
-    pub fn write(&self, queue: &wgpu::Queue, start: usize, values: &[[f32; 4]]) {
-        queue.write_buffer(
+    pub fn write(&self, gpu: &crate::device::Graphics, start: usize, values: &[[f32; 4]]) {
+        gpu.write_buffer(
             &self.buffer,
             start as u64 * Self::STRIDE,
             bytemuck::cast_slice(values),

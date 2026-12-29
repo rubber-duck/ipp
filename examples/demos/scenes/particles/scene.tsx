@@ -30,6 +30,7 @@ export const particlesScene: GallerySceneDefinition = {
       "camera",
     );
     const mount = await mountGalleryScene(context, {
+      shellOnlyAppearance: true,
       output,
       options: { ...INITIAL_PARTICLES, ...options },
       render: (state) => (

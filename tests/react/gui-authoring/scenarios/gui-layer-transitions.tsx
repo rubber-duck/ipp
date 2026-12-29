@@ -1,4 +1,5 @@
 /** Moving layer planes through real React, generated transport and Surface presentation. */
+import type { PaintImage } from "../support/paint-types.js";
 import { createRef } from "react";
 import {
   canvasOutput,
@@ -75,13 +76,6 @@ const CANVAS_SYSTEMS = [
   "ipp.asset-dependencies",
   "ipp.lifecycle-publisher",
 ];
-interface Image {
-  label: string;
-  width: number;
-  height: number;
-  pixels: number[];
-  sequence: bigint;
-}
 interface Configuration {
   pose: Pose;
   progress: number;
@@ -146,7 +140,7 @@ export async function guiLayerTransitions(
   host: HostClientBase<Client>,
   contract: Contract,
 ) {
-  const images: Image[] = [];
+  const images: PaintImage[] = [];
   const observations: unknown[] = [];
   const errors: Error[] = [];
   const world = (await host.createWorld({ selectedSystems: SYSTEMS }))
@@ -408,7 +402,7 @@ export async function guiLayerTransitions(
       label,
       width: frame.view.binding.viewport.width,
       height: frame.view.binding.viewport.height,
-      pixels: [...new Uint8Array(frame.pixels)],
+      pixels: new Uint8Array(frame.pixels),
       sequence: frame.sequence,
     });
   };

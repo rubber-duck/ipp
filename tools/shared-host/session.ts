@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { connect as connectSocket, createServer, type Socket } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import {
   closeClient,
@@ -16,29 +16,19 @@ import {
   type OpenClient,
 } from "./context.js";
 import { alive, requireHost, sleep } from "./host.js";
+import {
+  request,
+  type SessionRequest,
+  type SessionEndpoint,
+} from "./session-request.js";
 
-export interface SessionState {
-  readonly name: string;
+export interface SessionState extends SessionEndpoint {
   readonly module: string;
   readonly args: readonly string[];
   readonly pid: number;
-  readonly port: number;
   readonly workspace: string;
   readonly log: string;
   readonly startedAt: string;
-}
-
-/** A capture request and its reply, as JSON lines on the session port. */
-export interface SessionRequest {
-  readonly command:
-    | "capture"
-    | "stop"
-    | "options"
-    | "action"
-    | "inspect"
-    | "reload";
-  readonly args?: readonly string[];
-  readonly out?: string;
 }
 
 export interface CaptureReply {
@@ -378,30 +368,6 @@ export async function serveSession(options: {
   await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`);
   touch();
   console.error(`session ${name}: ready on 127.0.0.1:${address.port}`);
-}
-
-/** Send one request to a session and wait for its reply. */
-export function request(
-  session: SessionState,
-  body: SessionRequest,
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const socket = connectSocket(session.port, "127.0.0.1");
-    let data = "";
-    socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(`${JSON.stringify(body)}\n`));
-    socket.on("data", (chunk: string) => {
-      data += chunk;
-    });
-    socket.on("error", reject);
-    socket.on("end", () => {
-      try {
-        resolve(JSON.parse(data) as Record<string, unknown>);
-      } catch {
-        reject(new Error(`Session ${session.name} closed without a reply`));
-      }
-    });
-  });
 }
 
 /** Stop a session through its port, or by signal when it does not answer. */

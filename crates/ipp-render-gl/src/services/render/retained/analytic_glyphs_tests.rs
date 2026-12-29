@@ -217,13 +217,13 @@ fn glyphs(ids: &[u32]) -> Vec<CanvasGlyph> {
 
 fn run<'a>(
     entity: u64,
-    style: &'a CanvasPrimitiveStyle,
+    style: &CanvasPrimitiveStyle,
     glyphs: &'a [CanvasGlyph],
 ) -> AnalyticGlyphRun<'a> {
     AnalyticGlyphRun {
         layout: 1,
         entity: EntityId::from_bits(entity),
-        style,
+        style: *style,
         clip: [0.0, 0.0, 10.0, 10.0],
         font_key: FONT,
         font_size: 0.1,
@@ -235,19 +235,22 @@ type Cache = AnalyticGlyphCache<MockDevice>;
 
 /// Draw `run` with one instance per glyph; returns the frame's stats.
 fn draw(cache: &mut Cache, run: &AnalyticGlyphRun<'_>, paint: SurfacePaint) -> RenderFrameWork {
+    draw_group(cache, &[(*run, paint)])
+}
+
+fn draw_group(cache: &mut Cache, runs: &[(AnalyticGlyphRun<'_>, SurfacePaint)]) -> RenderFrameWork {
     let mut stats = RenderFrameWork::default();
     let mut scratch = Vec::new();
-    let glyphs = run.glyphs;
+
     cache
-        .draw_run(
+        .draw_runs(
             &(),
             &(),
-            run,
-            paint,
+            runs.iter().copied(),
             &[0.0; 16],
             &mut scratch,
-            |instances| {
-                instances.extend(glyphs.iter().map(|glyph| SurfacePathInstance {
+            |instances, run| {
+                instances.extend(run.glyphs.iter().map(|glyph| SurfacePathInstance {
                     bounds: [0.0, 0.0, 1.0, 1.0],
                     placement: [glyph.position[0], glyph.position[1], 1.0, 1.0],
                     color: [1.0; 4],
@@ -295,6 +298,75 @@ fn unchanged_runs_keep_their_stream_and_upload_nothing() {
     assert_eq!((device.created, device.updated), (1, 0));
     assert_eq!(device.draws, [4, 4, 4, 4]);
     assert_eq!(cache.resident_bytes(), 4 * ANALYTIC_INSTANCE_BYTES);
+}
+
+#[test]
+fn patching_a_later_run_updates_the_stream_and_splitting_discards_the_suffix() {
+    let device = Rc::new(RefCell::new(MockDevice::default()));
+    let mut cache = Cache::new(device.clone());
+    let left = style(1, 0.1);
+    let right = style(2, 0.3);
+    let text = glyphs(&[1, 2]);
+    let changed = glyphs(&[3]);
+    let first = run(1, &left, &text);
+    let paint = SurfacePaint {
+        revision: 1,
+        ..SurfacePaint::UNKNOWN
+    };
+
+    let cold = draw_group(
+        &mut cache,
+        &[(first, paint), (run(1, &right, &text), paint)],
+    );
+    assert_eq!((cold.summary.draw_calls, cold.summary.triangles), (1, 8));
+
+    let patch = SurfacePaint {
+        revision: 2,
+        patched: 1,
+        ..paint
+    };
+    let next = draw_group(
+        &mut cache,
+        &[
+            (first, patch.entry(false)),
+            (run(1, &right, &changed), patch.entry(true)),
+        ],
+    );
+    assert_eq!(next.statistics.gui_hashes, 1);
+    assert_eq!((next.summary.draw_calls, next.summary.triangles), (1, 6));
+
+    assert_eq!(
+        cache.group_limit(first.entity, first.style.identity),
+        super::MAX_RUNS
+    );
+    let patch = SurfacePaint {
+        revision: 3,
+        ..patch
+    };
+    let again = draw_group(
+        &mut cache,
+        &[
+            (first, patch.entry(false)),
+            (run(1, &right, &text), patch.entry(true)),
+        ],
+    );
+    assert_eq!(again.summary.triangles, 8);
+    assert_eq!(cache.group_limit(first.entity, first.style.identity), 1);
+
+    // The following entry can switch to atlas rendering on an unchanged
+    // publication. The head no longer draws the previously packed suffix.
+    let split = draw(
+        &mut cache,
+        &first,
+        SurfacePaint {
+            reusable: true,
+            ..patch
+        },
+    );
+    assert_eq!(split.statistics.gui_hashes, 0);
+    assert_eq!(split.summary.triangles, 4);
+    assert_eq!(device.borrow().draws, [4, 3, 4, 2]);
+    assert_eq!(cache.resident_bytes(), 2 * ANALYTIC_INSTANCE_BYTES);
 }
 
 #[test]
@@ -428,14 +500,13 @@ fn failed_replacement_releases_the_stream_instead_of_drawing_stale_instances() {
     draw(&mut cache, &run(1, &first, &text), SurfacePaint::UNKNOWN);
     device.borrow_mut().fail_update = true;
     let mut stats = RenderFrameWork::default();
-    let failed = cache.draw_run(
+    let failed = cache.draw_runs(
         &(),
         &(),
-        &run(1, &moved, &text),
-        SurfacePaint::UNKNOWN,
+        std::iter::once((run(1, &moved, &text), SurfacePaint::UNKNOWN)),
         &[0.0; 16],
         &mut Vec::new(),
-        |instances| {
+        |instances, _| {
             instances.push(SurfacePathInstance {
                 bounds: [0.0; 4],
                 placement: [0.0; 4],

@@ -18,14 +18,24 @@ mod canvas;
 mod canvas_buffers;
 mod canvas_device;
 mod canvas_images;
+mod canvas_scratch;
 mod composition;
 mod custom_mesh;
 mod derived_meshes;
 mod device;
+#[cfg(feature = "instrumentation")]
+mod gpu_timing;
+#[cfg(all(feature = "instrumentation", target_arch = "wasm32"))]
+pub use gpu_timing::BrowserTiming;
+#[cfg(feature = "instrumentation")]
+pub use gpu_timing::{GpuFrameTime, GpuPass, GpuTimings};
 mod path_masks;
 mod paths;
+#[cfg(not(target_arch = "wasm32"))]
+mod readback;
 mod scene;
 mod service;
 mod shaders;
+mod statistics;
 
 pub use service::{FrameSummary, RenderError, WebGpuRenderService};

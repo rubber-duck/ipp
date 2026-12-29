@@ -20,6 +20,7 @@ export async function exerciseApplicationFonts(driver: ApplicationFontsDriver) {
   await driver.press("demo-font-picker", "demo-font-picker/options/noto-sans");
   await driver.waitForOption("font", "noto-sans");
   const noto = await driver.fonts();
+  assert.equal(noto.sceneFont, "noto-sans");
   await driver.capture("noto-display");
   assert.notEqual(noto.source, mono.source);
   assert.equal(noto.icon, mono.icon, "icon glyphs retain their font");
@@ -40,8 +41,11 @@ export async function exerciseApplicationFonts(driver: ApplicationFontsDriver) {
   );
   await driver.press("demo-skin-picker", "demo-skin-picker/options/cybertron");
   await driver.waitForOption("skin", "cybertron");
+  const cybertron = await driver.fonts();
+  assert.equal(cybertron.sceneSkin, "cybertron");
+  assert.deepEqual(cybertron.sceneWorlds, mono.sceneWorlds);
   assert.equal(
-    (await driver.fonts()).source,
+    cybertron.source,
     noto.source,
     "theme changes preserve font selection",
   );
@@ -77,6 +81,8 @@ export async function exerciseApplicationFonts(driver: ApplicationFontsDriver) {
   );
   await driver.waitForOption("font", "shure-tech-mono");
   const restored = await driver.fonts();
+  assert.equal(restored.sceneSkin, "glass");
+  assert.equal(restored.sceneFont, "shure-tech-mono");
   assert.equal(restored.source, mono.source);
   assert.ok(Math.abs(restored.width - mono.width) < 0.1);
   assert.equal(restored.button, mono.button);

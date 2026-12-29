@@ -188,7 +188,16 @@ export interface ProfileGpuRecord {
     readonly slot: number;
     readonly generation: number;
   };
-  readonly scope: "frame" | "surface" | "atlas" | "cache-repaint" | "composite";
+  readonly scope:
+    | "frame"
+    | "surface"
+    | "atlas"
+    | "cache-repaint"
+    | "composite"
+    | "camera"
+    | "canvas"
+    | "shadow"
+    | "path-mask";
   readonly availability: ProfileGpuObservation;
 }
 

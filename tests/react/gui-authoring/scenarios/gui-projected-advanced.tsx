@@ -1,4 +1,5 @@
 /** Additional geometric, image and lifetime assertions using the maintained independent oracle. */
+import type { PaintImage } from "../support/paint-types.js";
 import { clientAssetSource } from "@ipp/client";
 import type {
   AssetWorldClient,
@@ -232,13 +233,7 @@ export async function guiProjectedAdvanced(
   assets: GuiPaintAssets,
   recovery = false,
 ) {
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const comparisons: typeof images = [];
   const observations: unknown[] = [];
   const errors: Error[] = [];
@@ -262,7 +257,7 @@ export async function guiProjectedAdvanced(
       label,
       width: VIEW[0],
       height: VIEW[1],
-      pixels: [...new Uint8Array(frame.pixels)],
+      pixels: new Uint8Array(frame.pixels),
       sequence: frame.sequence,
     });
   };
@@ -406,7 +401,7 @@ export async function guiProjectedAdvanced(
         label: `${prefix}-${label}`,
         width: VIEW[0],
         height: VIEW[1],
-        pixels: [...bytes],
+        pixels: bytes,
         sequence: frame.sequence,
       });
   }

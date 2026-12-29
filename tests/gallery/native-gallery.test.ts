@@ -188,7 +188,13 @@ test("native gallery preserves options and current scene across failed reload, t
       );
       const initial = await worlds();
       assert.equal(initial.length, 2);
-      const before = await driver.capture(join(directory, "before"), signal);
+      // Exercise the CLI and its --out handling once. Other captures use the
+      // same live session directly, retaining the real PNG and command path.
+      const before = await driver.capture(
+        join(directory, "before"),
+        signal,
+        true,
+      );
       assert.equal(before.width, 480);
       assert.equal(before.height, 320);
       assert.ok(
@@ -354,10 +360,10 @@ test("native unified charts retain fixed samples, focus and pick World-qualified
       );
       const chartsDriver: GalleryChartsDriver = {
         inspect: async () =>
-          (await driver.call("inspect", [], signal)).report
+          (await driver.send("inspect", [], signal)).report
             .state as unknown as GalleryChartsState,
         action: (name, args) =>
-          driver.call(
+          driver.send(
             "action",
             [name, ...(args === undefined ? [] : [JSON.stringify(args)])],
             signal,
@@ -432,10 +438,10 @@ for (const [slug, name, exercise] of [
         const charts: GalleryChartsDriver = {
           setSampleInterpolation,
           inspect: async () =>
-            (await driver.call("inspect", [], signal)).report
+            (await driver.send("inspect", [], signal)).report
               .state as unknown as GalleryChartsState,
           action: (name, args) =>
-            driver.call(
+            driver.send(
               "action",
               [name, ...(args === undefined ? [] : [JSON.stringify(args)])],
               signal,
@@ -463,10 +469,10 @@ function streamingChartsDriver(
 ): StreamingChartsDriver {
   return {
     inspect: async () =>
-      (await driver.call("inspect", [], signal)).report
+      (await driver.send("inspect", [], signal)).report
         .state as unknown as StreamingChartsState,
     action: (name, args) =>
-      driver.call(
+      driver.send(
         "action",
         [name, ...(args === undefined ? [] : [JSON.stringify(args)])],
         signal,

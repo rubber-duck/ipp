@@ -7,7 +7,7 @@ use ipp_core::{
 use ipp_render_scene::screen_damage::{CanvasSurfaceView, Repaint};
 use std::{rc::Rc, sync::Arc};
 
-use super::{DrawResources, MetalRenderError, MetalRenderService};
+use super::{DrawResources, MetalRenderError, MetalRenderService, statistics::ImageHistory};
 use crate::{
     canvas::{
         CanvasAssets, CanvasPass, CanvasPlacement, CanvasProjection, CanvasScene, PaintSources,
@@ -67,13 +67,22 @@ impl MetalRenderService {
             .get_mut(&key)
             .expect("matched paint inputs");
         paint.frame = self.frame_number;
-        if let Some(image) = &paint.image {
+        if let Some(image) = &mut paint.image {
+            if view.is_some() {
+                image.history.reused(&mut draw.frame.statistics);
+            }
             return Ok(Some(image.clone()));
         }
 
         let Some(target) = self.device.target(size, false).map(Rc::new) else {
             return Ok(None);
         };
+        if view.is_some() {
+            draw.frame.statistics.surface_cache_allocations += 1;
+        }
+        #[cfg(feature = "instrumentation")]
+        draw.frame
+            .gpu_scope(crate::MetalGpuScope::CacheRepaint, output.world(), None);
         if !draw.frame.pass(
             Some(&target),
             [0.; 4],
@@ -106,7 +115,12 @@ impl MetalRenderService {
                 bounds[i + 2] = bounds[i + 2].max(rect[i + 2] + pad).min(extent[i]);
             }
         }
+        let mut history = ImageHistory::default();
+        if view.is_some() {
+            history.repainted(&mut draw.frame.statistics, draw.time, size, None);
+        }
         let image = PaintImage {
+            history,
             target,
             bounds,
         };
@@ -246,6 +260,9 @@ impl MetalRenderService {
         draw: &mut DrawResources<'_>,
         entries: impl Iterator<Item = &'a CanvasPaintEntry>,
     ) {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations = ipp_core::profiling::AllocationScope::render_canvas();
+
         let mut paths = self.paths.borrow_mut();
         for entry in entries {
             let CanvasPaintEntry::Primitive {
@@ -290,6 +307,9 @@ impl MetalRenderService {
         depth: u32,
         inherited_owner: Option<u32>,
     ) {
+        #[cfg(feature = "instrumentation")]
+        let _canvas_allocations = ipp_core::profiling::AllocationScope::render_canvas();
+
         if depth >= 64 {
             draw.summary.fail();
             return;

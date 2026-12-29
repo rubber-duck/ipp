@@ -1,9 +1,9 @@
 """Read-only, selection-specific prerequisite checks with actionable diagnostics."""
 
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from dataclasses import asdict, dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ import tempfile
 import threading
 import tomllib
 
+from . import blender_addon
 from .model import ROOT, Task
 from .processes import blender, node
 
@@ -29,7 +30,6 @@ class Requirement:
 
 BROWSER_DEVICES = ("software", "vulkan", "gl-egl", "metal")
 
-# Automatic selection tries these in order and keeps the first real hardware renderer.
 HARDWARE_DEVICES = BROWSER_DEVICES[1:]
 
 
@@ -98,7 +98,14 @@ def select_browser_device(
 ) -> BrowserSelection:
     """Use the first hardware backend whose browser preflight passes, otherwise software."""
     attempts = []
-    for device in HARDWARE_DEVICES:
+    # On macOS ANGLE can fall back to software on both Vulkan and GL/EGL.
+    # Try the native backend first without changing the explicit benchmark default.
+    devices = (
+        ("metal", "vulkan", "gl-egl")
+        if platform.system() == "Darwin"
+        else HARDWARE_DEVICES
+    )
+    for device in devices:
         try:
             detail = browser_probe(
                 cancel, {**(environment or {}), **device_environment(device)}
@@ -126,7 +133,7 @@ def select_browser_device(
     return BrowserSelection(
         "software",
         "automatic: no hardware renderer from "
-        + " or ".join(HARDWARE_DEVICES)
+        + " or ".join(devices)
         + ", so software",
         tuple(attempts),
     )
@@ -143,12 +150,10 @@ def inspect(
     def inspect_command(command: list[str], timeout: int = 30) -> str:
         return probe(command, timeout, cancel, environment)
 
-    results = []
-    for name in sorted(requirements | {"python"}):
+    def check(name: str) -> Requirement:
         remedy = ""
         if cancel and cancel.is_set():
-            results.append(Requirement(name, False, "Environment inspection cancelled"))
-            break
+            return Requirement(name, False, "Environment inspection cancelled")
         try:
             if name == "python":
                 required = (ROOT / ".python-version").read_text().strip()
@@ -241,16 +246,10 @@ def inspect(
                 detail = detail.splitlines()[0]
             elif name == "blender-wheels":
                 remedy = "python tools/ipp.py setup blender"
-                if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-                    raise ValueError("Blender packaging currently supports Linux x64")
-                lock = json.loads(
-                    (ROOT / "integrations/blender/wheels-linux-x64.json").read_text()
+                blender_addon.verify_wheels(blender_addon.wheel_lock())
+                detail = (
+                    f"Blender wheels verified for {blender_addon.extension_platform()}"
                 )
-                for wheel, expected in lock.items():
-                    path = ROOT / "target/blender/wheels" / wheel
-                    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-                        raise ValueError(f"Blender wheel checksum mismatch: {wheel}")
-                detail = "locked Blender wheels verified"
             elif name == "certificates":
                 remedy = "python tools/ipp.py setup certificates --install-trust"
                 for variable, filename in (
@@ -314,10 +313,16 @@ def inspect(
                 detail = "Beads/Dolt versions verified; database startup and claims remain explicit"
             else:
                 raise ValueError(f"Unknown environment requirement: {name}")
-            results.append(Requirement(name, True, detail))
+            return Requirement(name, True, detail)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            results.append(Requirement(name, False, str(error), remedy))
-    return results
+            return Requirement(name, False, str(error), remedy)
+
+    names = sorted(requirements | {"python"})
+    if len(names) == 1:
+        return [check(names[0])]
+    # Probes are independent. Bound process launches and keep diagnostics in name order.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(check, names))
 
 
 def records(results: list[Requirement]) -> list[dict]:

@@ -59,14 +59,11 @@ export async function exerciseOpticalComponents(
     "glass/component-study",
   );
   const save = async (name: string, frame: RgbaImage) => {
-    let text = "";
-    for (let i = 0; i < frame.pixels.length; i += 0x8000)
-      text += String.fromCharCode(...frame.pixels.subarray(i, i + 0x8000));
     await environment.capture({
       name,
       width: frame.width,
       height: frame.height,
-      rgba: btoa(text),
+      rgba: frame.pixels.toBase64(),
     });
   };
   try {

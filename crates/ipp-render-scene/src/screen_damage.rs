@@ -32,6 +32,9 @@ pub struct CanvasSurfaceView {
 
 type Rect = [u32; 4];
 
+// Allow for clip antialiasing, outlines and padded atlas samples.
+const PAINT_MARGIN: f32 = 4.0;
+
 /// Canvas data used by prepared draws. A new publication may still share
 /// the exact immutable paint list. Attachment and view state are separate.
 pub struct CanvasInputs {
@@ -89,6 +92,24 @@ pub struct Repaint {
     pub scissor: Rect,
     /// Canvas entries to replay within the scissor.
     pub indices: Vec<usize>,
+}
+
+impl Repaint {
+    /// Conservative culling bounds for batches in a direct Canvas. The
+    /// scissor itself stays exact. Keep painters just outside its edges
+    /// whose antialiased footprint may still overlap the cleared pixels.
+    pub fn logical_clip(&self, extent: [f32; 2], size: [u32; 2]) -> CanvasClip {
+        let [x, y, w, h] = self.scissor;
+        let sx = extent[0] / size[0] as f32;
+        let sy = extent[1] / size[1] as f32;
+
+        [
+            (x as f32 - PAINT_MARGIN) * sx,
+            (y as f32 - PAINT_MARGIN) * sy,
+            ((x + w) as f32 + PAINT_MARGIN) * sx,
+            ((y + h) as f32 + PAINT_MARGIN) * sy,
+        ]
+    }
 }
 
 impl<R> ScreenDamage<R> {
@@ -266,9 +287,9 @@ fn screen_rect(
     }
     let axis = |i: usize, v: f32| v.clamp(0., size[i] as f32) as u32;
     [
-        axis(0, lo[0].floor() - 4.),
-        axis(1, lo[1].floor() - 4.),
-        axis(0, hi[0].ceil() + 4.),
-        axis(1, hi[1].ceil() + 4.),
+        axis(0, lo[0].floor() - PAINT_MARGIN),
+        axis(1, lo[1].floor() - PAINT_MARGIN),
+        axis(0, hi[0].ceil() + PAINT_MARGIN),
+        axis(1, hi[1].ceil() + PAINT_MARGIN),
     ]
 }

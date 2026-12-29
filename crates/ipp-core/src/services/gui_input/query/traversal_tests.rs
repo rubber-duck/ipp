@@ -44,15 +44,15 @@ fn picking_box(center: [f32; 3], half: f64) -> Vec<ComponentValue> {
     ]
 }
 
-/// Create `count` entities in one batch, each from `values(index)`, placed
+/// Queue `count` entities in one batch, each from `values(index)`, placed
 /// under `parent` when given.
-fn create_many(
+fn queue_many(
     host: &mut HostRuntime,
     world: WorldRef,
     count: usize,
     parent: Option<EntityId>,
     values: impl Fn(usize) -> Vec<ComponentValue>,
-) -> Vec<EntityId> {
+) {
     let mut commands = Vec::new();
     for index in 0..count {
         let alias = EntityRef::Alias(index as u32 + 1);
@@ -76,23 +76,22 @@ fn create_many(
             });
         }
     }
-    apply(host, world, commands)
-        .into_iter()
-        .map(|(_, entity)| entity)
-        .collect()
+    queue_edits(host, world, commands);
 }
 
-/// A `4 x 3` panel of `count` checkboxes: a tall first one, then thin ones,
-/// all within the Canvas extent.
-fn dense_panel(
-    host: &mut HostRuntime,
-    parent: WorldRef,
-    transform: Transform,
-    count: usize,
-) -> Panel {
-    let child = world(host);
-    let (output, output_entity) = canvas_root(host, child, 4.0, 3.0);
-    let controls = create_many(host, child, count, Some(output_entity), |index| {
+fn created(frame: &mut crate::HostFrameReport, world: WorldRef, expected: usize) -> Vec<EntityId> {
+    let report = frame.worlds.remove(&world.id()).unwrap().unwrap();
+    let [outcome] = report.outcomes.as_slice() else {
+        panic!("expected one setup batch");
+    };
+    let ids = outcome.result.as_ref().unwrap();
+    assert_eq!(ids.len(), expected);
+    ids.iter().map(|&(_, entity)| entity).collect()
+}
+
+/// A tall first checkbox, then thin ones, all within the Canvas extent.
+fn queue_controls(host: &mut HostRuntime, child: WorldRef, column: EntityId, count: usize) {
+    queue_many(host, child, count, Some(column), |index| {
         vec![
             ComponentValue::GuiCheckbox(GuiCheckbox::default()),
             sized(
@@ -106,12 +105,6 @@ fn dense_panel(
             ),
         ]
     });
-    let anchor = attach(host, parent, output, [4.0, 3.0], transform);
-    Panel {
-        output,
-        anchor,
-        controls,
-    }
 }
 
 #[test]
@@ -120,29 +113,53 @@ fn pointer_routing_and_tab_traversal_scale_past_the_former_whole_view_budget() {
     const CONTROLS: usize = 500;
     const GEOMETRY: usize = FORMER_WORK_LIMIT + 116;
     let (mut host, _) = host();
-    let world = scene_world(&mut host);
-    let root = camera_root(&mut host, world, Camera::default());
-    // Unmarked picking geometry far off every ray, more than the former
-    // budget on its own. Only explicit blockers may cost query work.
-    create_many(&mut host, world, GEOMETRY, None, |index| {
-        picking_box([1000.0 + index as f32, 0.0, 0.0], 0.1)
-    });
+    let scene = scene_world(&mut host);
+    let root = camera_root(&mut host, scene, Camera::default());
+
     // The nearest panel faces the camera on its axis; the rest sit behind it.
-    let panels: Vec<_> = (0..PANELS)
+    let columns: Vec<_> = (0..PANELS)
         .map(|index| {
             let placement = if index == 0 {
                 at(0.0, 0.0, 1.0)
             } else {
                 at(index as f32 * 5.0 - 40.0, 0.0, -5.0)
             };
-            dense_panel(&mut host, world, placement, CONTROLS)
+            let child = world(&mut host);
+            let (output, column) = canvas_root(&mut host, child, 4.0, 3.0);
+            let anchor = attach(&mut host, scene, output, [4.0, 3.0], placement);
+            (output, anchor, column)
         })
         .collect();
     // The former traversal spent a unit per control record, per hit record
     // and per collected control, so this view alone exceeded the budget.
     const _: () = assert!(PANELS * CONTROLS * 3 > FORMER_WORK_LIMIT);
-    // One explicit blocker in front of the nearest panel's lower half.
-    let blocker = create(&mut host, world, picking_box([0.0, -0.5, 5.0], 0.2), None);
+
+    // Each canvas_root and attach advances the whole Host. Populate all
+    // panels and the picking geometry together after those setup frames.
+    for &(output, _, column) in &columns {
+        queue_controls(&mut host, output.world(), column, CONTROLS);
+    }
+    queue_many(&mut host, scene, GEOMETRY + 1, None, |index| {
+        if index == GEOMETRY {
+            // One explicit blocker in front of the nearest panel's lower half.
+            picking_box([0.0, -0.5, 5.0], 0.2)
+        } else {
+            // Unmarked boxes off every ray exceed the former budget on their own.
+            picking_box([1000.0 + index as f32, 0.0, 0.0], 0.1)
+        }
+    });
+
+    let mut frame = host.frame(0.0).unwrap();
+    let blocker = created(&mut frame, scene, GEOMETRY + 1).pop().unwrap();
+    let panels: Vec<_> = columns
+        .into_iter()
+        .map(|(output, anchor, _)| Panel {
+            output,
+            anchor,
+            controls: created(&mut frame, output.world(), CONTROLS),
+        })
+        .collect();
+
     let mut rig = Rig::new(host, root, viewport(800, 800));
     let blocked = [0.5, 0.620_71];
     let identity = rig

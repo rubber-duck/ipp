@@ -1,19 +1,93 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { after, suite, type TestContext } from "node:test";
 import type { Page } from "playwright";
 import type * as GuiInputScenario from "./scenarios/gui-input.js";
 import {
   runBrowserEnvironment,
-  type BrowserBuildConfiguration,
+  SuiteBrowser,
+  type BrowserHarnessConfiguration,
 } from "../harness/browser.js";
+
+const workspace = resolve(process.cwd());
+const profile = resolve(workspace, "target/browser-build/render");
+const suiteBrowser = new SuiteBrowser();
+
+const browserConfiguration: BrowserHarnessConfiguration = {
+  workspace,
+  suiteBrowser,
+  build: {
+    name: "render",
+    generatedModule: resolve(profile, "generated.js"),
+    runtimeWasm: resolve(profile, "runtime.wasm"),
+    contractArtifact: resolve(profile, "contract.bin"),
+  },
+  operationTimeoutMs: 20_000,
+  evidenceParent: resolve(
+    workspace,
+    "target/integration-artifacts/gui/browser",
+  ),
+};
+
+// Run up to two independent offscreen workers alongside one mounted page.
+// Only the mounted cases drive DOM focus, the clipboard and trusted input.
+suite("Browser GUI", { concurrency: 2 }, () => {
+  after(() => suiteBrowser.close());
+  const options = { timeout: 60_000 };
+
+  suite("Offscreen canvas", { concurrency: 2 }, () => {
+    test(
+      "GUI pointer, keyboard and text input routes through a real worker connection",
+      options,
+      guiInput,
+    );
+    test(
+      "GUI roots, node identity and committed values cross a real worker connection",
+      options,
+      guiLifecycle,
+    );
+    test(
+      "a 100000-item VirtualList scrolls, clips and restores through a real worker connection",
+      options,
+      guiVirtualList,
+    );
+  });
+
+  suite("Mounted canvas", { concurrency: 1 }, () => {
+    test(
+      "mounted IppCanvas owns trusted text, IME, selection and clipboard lifecycle",
+      options,
+      mountedText,
+    );
+    test(
+      "mounted IppCanvas operates text, checkbox, slider and button by keyboard only",
+      options,
+      mountedKeyboard,
+    );
+    test(
+      "mounted nested ScrollViews drag, wheel and clip in completed WebGL frames",
+      options,
+      mountedScroll,
+    );
+    test(
+      "a mounted React VirtualList declares its wanted range and scrolls in completed WebGL frames",
+      options,
+      mountedVirtualList,
+    );
+    test(
+      "masked input keeps Unicode text and reveals the same control through worker WASM",
+      options,
+      maskedInput,
+    );
+  });
+});
 
 /** Completed-frame RGBA rows of the mounted text input, top row first. */
 interface TextInputPaint {
   readonly width: number;
   readonly height: number;
-  readonly pixels: readonly number[];
+  readonly pixels: Uint8Array;
 }
 
 /** Rows and columns inside the mounted text input, clear of its focus ring. */
@@ -239,28 +313,10 @@ async function exerciseTextOverlayPaint(page: Page, fixture: string) {
   }
 }
 
-test("GUI roots, node identity and committed values cross a real worker connection", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function guiLifecycle(context: TestContext) {
   await runBrowserEnvironment(
     "gui",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const result = await env.execute("gui lifecycle", {}, () =>
@@ -320,30 +376,12 @@ test("GUI roots, node identity and committed values cross a real worker connecti
       assert.equal(restored.frames.restoredPixels, 0);
     },
   );
-});
+}
 
-test("a 100000-item VirtualList scrolls, clips and restores through a real worker connection", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function guiVirtualList(context: TestContext) {
   await runBrowserEnvironment(
     "gui",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const result = await env.execute("gui virtual list", {}, () =>
@@ -372,7 +410,7 @@ test("a 100000-item VirtualList scrolls, clips and restores through a real worke
       assert.equal(result.frames.header, 0);
     },
   );
-});
+}
 
 /** The GUI input scenario's state on the page between its timed parts. */
 type GuiInputPage = typeof globalThis & {
@@ -386,34 +424,13 @@ type GuiInputPage = typeof globalThis & {
   };
 };
 
-test("GUI pointer, keyboard and text input routes through a real worker connection", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function guiInput(context: TestContext) {
   await runBrowserEnvironment(
     "gui",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
-      // One worker Host connection serves every part of the scenario. Every
-      // control read is an inspection answered at a Host frame, so on a
-      // software-rendered worker the parts together take about 20 s: each
-      // part is its own timed operation, so a stall fails at its part.
+      // Keep an independent timeout and evidence for each part on the same Host.
       const parts = await env.execute("gui input connection", {}, () =>
         env.page.evaluate(async (urls) => {
           const contract = await import(urls.generated);
@@ -466,30 +483,12 @@ test("GUI pointer, keyboard and text input routes through a real worker connecti
       }
     },
   );
-});
+}
 
-test("mounted IppCanvas owns trusted text, IME, selection and clipboard lifecycle", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function mountedText(context: TestContext) {
   await runBrowserEnvironment(
     "gui-native-text",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const fixture = `${env.urls.origin}/target/react-build/gui-fixture.js`;
@@ -606,6 +605,18 @@ test("mounted IppCanvas owns trusted text, IME, selection and clipboard lifecycl
       );
 
       await env.page.keyboard.insertText("X");
+      // Starting composition on the old emoji selection lets the pending
+      // replacement reset Chromium's composition buffer before it commits.
+      await waitForObservation(
+        (value) =>
+          value.text === "aXb" &&
+          value.editorValue === value.text &&
+          value.domSelection?.[0] === 2 &&
+          value.domSelection[1] === 2 &&
+          value.focusSelection?.[0] === 2 &&
+          value.focusSelection[1] === 2,
+        "replacement and caret did not settle before composition",
+      );
       const cdp = await env.page.context().newCDPSession(env.page);
       await cdp.send("Input.imeSetComposition", {
         text: "世",
@@ -946,30 +957,12 @@ test("mounted IppCanvas owns trusted text, IME, selection and clipboard lifecycl
       });
     },
   );
-});
+}
 
-test("mounted IppCanvas operates text, checkbox, slider and button by keyboard only", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function mountedKeyboard(context: TestContext) {
   await runBrowserEnvironment(
     "gui-keyboard",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const fixture = `${env.urls.origin}/target/react-build/gui-fixture.js`;
@@ -1119,30 +1112,12 @@ test("mounted IppCanvas operates text, checkbox, slider and button by keyboard o
       });
     },
   );
-});
+}
 
-test("mounted nested ScrollViews drag, wheel and clip in completed WebGL frames", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function mountedScroll(context: TestContext) {
   await runBrowserEnvironment(
     "gui-scroll",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const fixture = `${env.urls.origin}/target/react-build/gui-scroll-fixture.js`;
@@ -1443,30 +1418,12 @@ test("mounted nested ScrollViews drag, wheel and clip in completed WebGL frames"
       assert.equal(canvasCount, 0);
     },
   );
-});
+}
 
-test("a mounted React VirtualList declares its wanted range and scrolls in completed WebGL frames", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
-  const build: BrowserBuildConfiguration = {
-    name: "render",
-    generatedModule: resolve(profile, "generated.js"),
-    runtimeWasm: resolve(profile, "runtime.wasm"),
-    contractArtifact: resolve(profile, "contract.bin"),
-  };
+async function mountedVirtualList(context: TestContext) {
   await runBrowserEnvironment(
     "gui-virtual-list",
-    {
-      workspace,
-      build,
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const fixture = `${env.urls.origin}/target/react-build/gui-scroll-fixture.js`;
@@ -1636,29 +1593,12 @@ test("a mounted React VirtualList declares its wanted range and scrolls in compl
       assert.equal(canvasCount, 0);
     },
   );
-});
+}
 
-test("masked input keeps Unicode text and reveals the same control through worker WASM", {
-  timeout: 60000,
-}, async (context) => {
-  const workspace = resolve(process.cwd());
-  const profile = resolve(workspace, "target/browser-build/render");
+async function maskedInput(context: TestContext) {
   await runBrowserEnvironment(
     "gui-masked-text",
-    {
-      workspace,
-      build: {
-        name: "render",
-        generatedModule: resolve(profile, "generated.js"),
-        runtimeWasm: resolve(profile, "runtime.wasm"),
-        contractArtifact: resolve(profile, "contract.bin"),
-      },
-      operationTimeoutMs: 20000,
-      evidenceParent: resolve(
-        workspace,
-        "target/integration-artifacts/gui/browser",
-      ),
-    },
+    browserConfiguration,
     context.signal,
     async (env) => {
       const fixture = `${env.urls.origin}/target/react-build/gui-fixture.js`;
@@ -1795,4 +1735,4 @@ test("masked input keeps Unicode text and reveals the same control through worke
       }
     },
   );
-});
+}

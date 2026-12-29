@@ -108,6 +108,7 @@ impl PathMasks {
         dev: &Backend,
         cmd: &Gpu<dyn MTLCommandBuffer>,
         target: &Target,
+        #[cfg(feature = "instrumentation")] timing: &mut gpu_timing::FrameTiming,
     ) -> (u32, u32) {
         self.paths.truncate(self.cursor);
         let Some(last) = self.paths.last() else {
@@ -132,6 +133,8 @@ impl PathMasks {
         depth.setTexture(Some(&target.depth));
         depth.setLoadAction(MTLLoadAction::DontCare);
         depth.setStoreAction(MTLStoreAction::DontCare);
+        #[cfg(feature = "instrumentation")]
+        timing.attach(&pass, crate::MetalGpuScope::PathMask);
         let Some(encoder) = cmd.renderCommandEncoderWithDescriptor(&pass) else {
             return (0, 0);
         };
@@ -140,9 +143,9 @@ impl PathMasks {
 
         let mut triangles = 0;
         for path in &self.paths {
-            uploads::inline(&encoder, true, 0, bytemuck::cast_slice(&path.vertices));
-            uploads::inline(&encoder, false, 1, bytemuck::bytes_of(&path.rect));
-            uploads::inline(
+            dev.inline(&encoder, true, 0, bytemuck::cast_slice(&path.vertices));
+            dev.inline(&encoder, false, 1, bytemuck::bytes_of(&path.rect));
+            dev.inline(
                 &encoder,
                 false,
                 4,

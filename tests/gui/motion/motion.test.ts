@@ -41,14 +41,17 @@ for (const mode of ["development", "production", "native"] as const) {
           await mkdir(captures, { recursive: true });
           await environment.page.exposeFunction(
             "saveMotionCapture",
-            async (image: MotionImage) => {
+            async ({ rgba, ...image }: MotionImage) => {
               await writeFile(
                 resolve(captures, `${image.name}.png`),
-                encodePng({ ...image, pixels: Uint8Array.from(image.pixels) }),
+                encodePng({
+                  ...image,
+                  pixels: Buffer.from(rgba, "base64"),
+                }),
               );
               await writeFile(
                 resolve(captures, `${image.name}.json`),
-                JSON.stringify({ ...image, pixels: undefined }, (_, value) =>
+                JSON.stringify(image, (_, value) =>
                   typeof value === "bigint" ? value.toString() : value,
                 ),
               );

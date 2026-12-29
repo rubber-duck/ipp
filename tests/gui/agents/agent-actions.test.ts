@@ -9,7 +9,7 @@ declare global {
   interface Window {
     saveAgentCapture(
       name: string,
-      pixels: number[],
+      rgba: string,
       metadata: object,
     ): Promise<void>;
     recordAgentEvidence(value: object): Promise<void>;
@@ -48,13 +48,13 @@ for (const mode of ["native", "browser"] as const) {
             await mkdir(captures, { recursive: true });
             await environment.page.exposeFunction(
               "saveAgentCapture",
-              async (name: string, pixels: number[], metadata: object) => {
+              async (name: string, rgba: string, metadata: object) => {
                 await writeFile(
                   resolve(captures, `${name}.png`),
                   encodePng({
                     width: 320,
                     height: 400,
-                    pixels: Uint8Array.from(pixels),
+                    pixels: Buffer.from(rgba, "base64"),
                   }),
                 );
                 environment.evidence.record(name, metadata);
@@ -93,7 +93,7 @@ for (const mode of ["native", "browser"] as const) {
                     ) =>
                       window.saveAgentCapture(
                         name,
-                        [...new Uint8Array(frame.pixels)],
+                        new Uint8Array(frame.pixels).toBase64(),
                         JSON.parse(
                           JSON.stringify(
                             { ...frame, pixels: undefined },

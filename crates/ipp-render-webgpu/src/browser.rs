@@ -9,6 +9,8 @@ use std::rc::Rc;
 pub struct BrowserSurface {
     pub(super) gpu: Rc<Graphics>,
     surface: wgpu::Surface<'static>,
+    #[cfg(feature = "instrumentation")]
+    timers: Vec<Rc<crate::gpu_timing::FrameTimer>>,
 }
 
 impl BrowserSurface {
@@ -22,9 +24,24 @@ impl BrowserSurface {
             .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
             .map_err(|e| e.to_string())?;
         let gpu = Rc::new(Graphics::open(&instance, Some(&surface)).await?);
+        // The worker's profile-start request is synchronous. Validate its
+        // small, optional pool here while GPU allocation can still be awaited.
+        #[cfg(feature = "instrumentation")]
+        let timers = {
+            let mut timers = Vec::new();
+            for _ in 0..3 {
+                let Some(slot) = crate::gpu_timing::FrameTimer::new(&gpu, true, true).await else {
+                    break;
+                };
+                timers.push(slot);
+            }
+            timers
+        };
         let result = Self {
             gpu,
             surface,
+            #[cfg(feature = "instrumentation")]
+            timers,
         };
         let validation = result
             .gpu
@@ -39,6 +56,21 @@ impl BrowserSurface {
         }
         result.gpu.check()?;
         Ok(result)
+    }
+
+    /// Whether this worker negotiated and allocated timestamp queries.
+    #[cfg(feature = "instrumentation")]
+    pub fn supports_gpu_timing(&self) -> bool {
+        !self.timers.is_empty()
+    }
+
+    /// Hand off a free slot, or a busy slot for explicit drop accounting.
+    #[cfg(feature = "instrumentation")]
+    pub(super) fn timer(&self) -> Option<&Rc<crate::gpu_timing::FrameTimer>> {
+        self.timers
+            .iter()
+            .find(|timer| Rc::strong_count(timer) == 1)
+            .or_else(|| self.timers.first())
     }
 
     /// Expose this exact device to the worker for device-loss observation and HTML image imports.

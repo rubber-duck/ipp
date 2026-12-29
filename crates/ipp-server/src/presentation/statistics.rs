@@ -7,24 +7,34 @@
 
 use std::fmt::Write;
 
-use ipp_core::WorldId;
-use ipp_render_gl::{GlesRenderDevice, RenderService, RenderStatistics};
+use ipp_core::systems::render::statistics::{RenderStatistics, SurfaceCacheDiagnostic};
+
+/// Hardware identity of the attached device.
+pub struct DeviceInfo<'a> {
+    /// Native graphics API.
+    pub api: &'a str,
+    /// Driver version where reported.
+    pub version: &'a str,
+    /// Hardware identity from the renderer.
+    pub renderer: &'a str,
+}
 
 /// Running totals of the per-frame counters, saturating like the WASM record.
 #[derive(Default)]
-pub(super) struct StatisticsTotals {
-    uploaded_bytes: u32,
+pub struct StatisticsTotals {
+    uploaded_bytes: u64,
     gui: [u32; 7],
     layout: ipp_host_session::statistics::HostGuiLayoutStatistics,
     surface_cache: [u32; 8],
 }
 
 impl StatisticsTotals {
-    /// Add one completed render: a few additions per frame in this test host.
-    pub(super) fn accumulate(&mut self, statistics: &RenderStatistics) {
+    /// Add one completed render: a few additions per frame in this Host.
+    pub fn accumulate(&mut self, statistics: &RenderStatistics) {
         self.uploaded_bytes = self
             .uploaded_bytes
-            .saturating_add(statistics.uploaded_bytes);
+            .saturating_add(u64::from(statistics.uploaded_bytes))
+            .min((1 << 53) - 1);
 
         for (total, frame) in self.gui.iter_mut().zip(gui_accumulated(statistics)) {
             *total = total.saturating_add(frame);
@@ -39,7 +49,8 @@ impl StatisticsTotals {
         }
     }
 
-    pub(super) fn record_frame(
+    /// Include ordinary layout work across all Worlds.
+    pub fn record_frame(
         &mut self,
         host: &mut ipp_core::HostRuntime,
         frame: &ipp_core::HostFrameReport,
@@ -73,15 +84,14 @@ fn surface_cache_accumulated(statistics: &RenderStatistics) -> [u32; 8] {
     ]
 }
 
-/// The statistics object of a capture of `world`'s last completed render.
-pub(super) fn snapshot(
-    renderer: &mut RenderService<GlesRenderDevice>,
-    world: WorldId,
+/// Encode the last completed render and cumulative work for a native presentation.
+pub fn snapshot(
+    statistics: &RenderStatistics,
+    records: &[SurfaceCacheDiagnostic],
     totals: &StatisticsTotals,
     readback_ms: f64,
-    device: &[String; 3],
+    device: DeviceInfo<'_>,
 ) -> String {
-    let statistics = *renderer.statistics();
     let mut json = format!(
         "{{\"readbackMs\":{readback_ms},\"frame\":{{\"uploadedBytes\":{},\"totalUploadedBytes\":{},\"unshadowedLights\":{}}}",
         statistics.uploaded_bytes, totals.uploaded_bytes, statistics.unshadowed_lights
@@ -158,21 +168,21 @@ pub(super) fn snapshot(
     )
     .expect("string write");
 
-    let mut records = Vec::new();
-    renderer.surface_cache_diagnostics(world, &mut records);
     for (index, record) in records.iter().enumerate() {
         let painted_at_ms = (record.painted_at * 1_000.0)
             .round()
             .clamp(0.0, f64::from(u32::MAX)) as u32;
         write!(
             json,
-            "{}{{\"entity\":\"{}\",\"mode\":{},\"band\":{},\"width\":{},\"height\":{},\"repaints\":{},\"reuses\":{},\"paintedAtMs\":{painted_at_ms},\"residentBytes\":{}}}",
+            "{}{{\"entity\":\"{}\",\"mode\":{},\"band\":{},\"width\":{},\"height\":{},\"capacityWidth\":{},\"capacityHeight\":{},\"repaints\":{},\"reuses\":{},\"paintedAtMs\":{painted_at_ms},\"residentBytes\":{}}}",
             if index == 0 { "" } else { "," },
             record.entity.to_bits(),
             record.presentation.code(),
             record.band,
             record.size[0],
             record.size[1],
+            record.capacity[0],
+            record.capacity[1],
             record.repaints,
             record.reuses,
             record.resident_bytes,
@@ -180,12 +190,12 @@ pub(super) fn snapshot(
         .expect("string write");
     }
 
-    let [version, _vendor, renderer_name] = device;
     write!(
         json,
-        "]}},\"device\":{{\"api\":\"OpenGL ES\",\"version\":{},\"renderer\":{}}}}}",
-        quoted(version),
-        quoted(renderer_name)
+        "]}},\"device\":{{\"api\":{},\"version\":{},\"renderer\":{}}}}}",
+        quoted(device.api),
+        quoted(device.version),
+        quoted(device.renderer)
     )
     .expect("string write");
     json
@@ -208,4 +218,52 @@ fn quoted(value: &str) -> String {
 
     json.push('"');
     json
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ipp_core::{EntityId, systems::render::statistics::SurfaceCachePresentation};
+
+    #[test]
+    fn native_upload_totals_cross_four_gib_and_stop_at_exact_js_integers() {
+        let statistics = RenderStatistics {
+            uploaded_bytes: 1 << 30,
+            ..Default::default()
+        };
+        let mut totals = StatisticsTotals::default();
+        for _ in 0..5 {
+            totals.accumulate(&statistics);
+        }
+
+        let record = SurfaceCacheDiagnostic {
+            entity: EntityId::from_bits(12),
+            presentation: SurfaceCachePresentation::Culled,
+            band: 0,
+            size: [30, 20],
+            capacity: [32, 24],
+            repaints: 2,
+            reuses: 3,
+            painted_at: 0.,
+            resident_bytes: 3072,
+        };
+        let json = snapshot(
+            &statistics,
+            &[record],
+            &totals,
+            0.,
+            DeviceInfo {
+                api: "WebGPU",
+                version: "",
+                renderer: "a\"b\nc",
+            },
+        );
+        assert!(json.contains(r#""totalUploadedBytes":5368709120"#));
+        assert!(json.contains(r#""capacityWidth":32,"capacityHeight":24"#));
+        assert!(json.contains(r#""renderer":"a\"b\u000ac""#));
+
+        totals.uploaded_bytes = (1 << 53) - 2;
+        totals.accumulate(&statistics);
+        assert_eq!(totals.uploaded_bytes, (1 << 53) - 1);
+    }
 }

@@ -8,6 +8,9 @@ import type { CameraAttachmentReference } from "./types.js";
 export type GuiPickingBlocker = Omit<GuiTarget, "component">;
 
 export interface GuiPhysicalContextOptions {
+  /** Allow pointer-only press/release queues to hit the last drawn Canvas before mutation.
+   * Effects and replies can settle one frame earlier. Leave disabled for scene handoff. */
+  readonly presentedPointerEdges?: boolean;
   readonly blockers?: readonly GuiPickingBlocker[];
 }
 
@@ -228,6 +231,17 @@ type Request = (
 export class HostPhysicalInput {
   private readonly contexts = new Map<bigint, GuiPhysicalContext>();
   private stopped = false;
+  private readonly disconnect = new Set<() => void>();
+
+  /** Release platform adapters when the owning transport goes away, including
+   * adapters that deliver input through a separate physical connection. */
+  onClose(listener: () => void): () => void {
+    if (this.stopped) listener();
+    else this.disconnect.add(listener);
+    return () => {
+      this.disconnect.delete(listener);
+    };
+  }
 
   /**
    * `tag` and `limit` resolve Host contract tags and physical input bounds
@@ -249,6 +263,7 @@ export class HostPhysicalInput {
       (writer) => {
         writer.u8(this.tag("GUI_PHYSICAL_REQUEST_OPEN"));
         writeView(writer, view);
+        writer.u8(options.presentedPointerEdges ? 1 : 0);
         const blockers = options.blockers ?? [];
         if (blockers.length > this.limit("GUI_PHYSICAL_BLOCKERS"))
           throw new Error("Physical blocker list exceeds framing limit");
@@ -322,6 +337,16 @@ export class HostPhysicalInput {
     this.stopped = true;
     for (const context of this.contexts.values()) context.stop(reason);
     this.contexts.clear();
+    for (const listener of this.disconnect) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+    this.disconnect.clear();
   }
 
   private payload(reader: HostWireReader): HostWireReader {

@@ -23,12 +23,13 @@ add_custom_target(MetalHost
     WORKING_DIRECTORY "${workspace}"
     BYPRODUCTS "${archive}" VERBATIM)
 
-add_executable(IPPGallery MACOSX_BUNDLE main.m)
+add_executable(IPPGallery MACOSX_BUNDLE main.m web/signal.html)
+set_source_files_properties(web/signal.html PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/WebPages")
 add_dependencies(IPPGallery MetalHost)
 target_compile_options(IPPGallery PRIVATE -fobjc-arc)
 target_link_libraries(IPPGallery PRIVATE "${archive}" "-framework UIKit" "-framework Foundation"
     "-framework QuartzCore" "-framework Metal" "-framework IOSurface" "-framework Security"
-    "-framework CoreFoundation" "-framework CoreGraphics")
+    "-framework WebKit" "-framework CoreFoundation" "-framework CoreGraphics")
 set_target_properties(IPPGallery PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${IPP_BUNDLE_ID}"

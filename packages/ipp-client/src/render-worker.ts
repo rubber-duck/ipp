@@ -51,13 +51,14 @@ type RenderTestingModule = typeof import("./render-testing.js");
 
 /**
  * Word offsets of the packed statistics record exported by `ipp-wasm`
- * (`RenderStatisticsRecord` in `services/render.rs`, which documents the
- * layout). Every word is a little-endian `u32`; totals saturate.
+ * (`RenderStatisticsRecord` in `services/render/statistics.rs`, which documents the
+ * layout). Each word is a little-endian `u32`. The two-word upload total
+ * saturates at Number.MAX_SAFE_INTEGER. Other totals saturate at 0xffffffff.
  */
 const RECORD = {
   flags: 0,
   uploadedBytes: 1,
-  totalUploadedBytes: 2,
+  totalUploadedBytesLow: 2,
   unshadowedLights: 3,
   shadowDrawCalls: 4,
   shadowResidentBytes: 5,
@@ -103,13 +104,14 @@ const RECORD = {
   totalSurfaceCachePartialRepaints: 45,
   totalSurfaceCacheRepaintPixels: 46,
   totalSurfaceCacheFullPixels: 47,
+  totalUploadedBytesHigh: 48,
 } as const;
 
-const RECORD_WORDS = 48;
+const RECORD_WORDS = 49;
 /** Bit of `RECORD.flags`: the GUI layout words hold a Host sample. */
 const RECORD_LAYOUT = 1;
 
-/** Words per exported Surface cache record; see `ipp-wasm` `services/render.rs`. */
+/** Words per exported Surface cache record; see `ipp-wasm` `services/render/statistics.rs`. */
 const SURFACE_CACHE_RECORD_WORDS = 12;
 
 function pick<K extends keyof typeof RECORD>(
@@ -119,6 +121,19 @@ function pick<K extends keyof typeof RECORD>(
   return Object.fromEntries(
     keys.map((key) => [key, words[RECORD[key]]!]),
   ) as Record<K, number>;
+}
+
+/** Read both halves with arithmetic so the high word survives JavaScript's 32-bit bitwise operators. */
+export function readFrameStatistics(
+  words: Uint32Array,
+): RenderStatisticsSnapshot["frame"] {
+  return {
+    uploadedBytes: words[RECORD.uploadedBytes]!,
+    totalUploadedBytes:
+      words[RECORD.totalUploadedBytesHigh]! * 0x1_0000_0000 +
+      words[RECORD.totalUploadedBytesLow]!,
+    unshadowedLights: words[RECORD.unshadowedLights]!,
+  };
 }
 
 export class RenderWorkerService {
@@ -148,8 +163,6 @@ export class RenderWorkerService {
     const restoreContext = device.restoreContext?.bind(device);
     this.testing =
       testing &&
-      loseContext &&
-      restoreContext &&
       new testing.RenderTesting({
         logger,
         session: () => this.session,
@@ -166,6 +179,7 @@ export class RenderWorkerService {
       {
         type: "presentation-configuration",
         instrumentation: this.testing !== undefined,
+        webgpu: IPP_WEBGPU,
       },
       [],
     );
@@ -382,11 +396,7 @@ export class RenderWorkerService {
     return {
       readbackMs,
       guiLayout,
-      frame: pick(words, [
-        "uploadedBytes",
-        "totalUploadedBytes",
-        "unshadowedLights",
-      ]),
+      frame: readFrameStatistics(words),
       shadows: pick(words, ["shadowDrawCalls", "shadowResidentBytes"]),
       gui: {
         ...pick(words, [

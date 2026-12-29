@@ -1,4 +1,5 @@
 /** Shared control proportions and constrained form sizing on both client skins. */
+import type { PaintImage } from "../support/paint-types.js";
 import type { Client, HostClientBase, RootBinding } from "@ipp/client";
 import {
   Asset,
@@ -37,13 +38,7 @@ export async function guiWidgetSizing(
   font: Uint8Array<ArrayBuffer>,
   present?: WidgetPresentation,
 ) {
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const report: string[] = [];
   const differences: number[] = [];
   try {
@@ -162,7 +157,7 @@ export async function guiWidgetSizing(
               label,
               width: 400,
               height: 640,
-              pixels: Array.from(new Uint8Array(frame.pixels)),
+              pixels: new Uint8Array(frame.pixels),
               sequence: frame.sequence,
             });
           save(`${name}-control-sizes-before`, before);

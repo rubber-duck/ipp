@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { nativePresentationTransport } from "../../packages/ipp-client/src/native-presentation.js";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { hostProfiling } from "../../packages/ipp-client/src/profiling.js";
@@ -61,8 +62,12 @@ test("camera and nested canvas presentation through native Metal and GLES", {
       },
       signal,
       async (environment) => {
-        const host = await contract.IppHostClient.connectWebSocket(
-          environment.url,
+        assert.ok(environment.presentationUrl);
+        const host = await contract.IppHostClient.connectTransport(
+          nativePresentationTransport(
+            environment.url,
+            environment.presentationUrl,
+          ),
         );
         let failure: unknown;
         try {

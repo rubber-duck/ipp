@@ -1,4 +1,5 @@
 /** Real Surface fixture with Host-owned profiling controls; rendering entry points are reused. */
+import { renderDiagnostics } from "../../../packages/ipp-client/src/diagnostics.js";
 import { hostProfiling } from "../../../packages/ipp-client/src/profiling.js";
 import { surfaceFixture, clearWorkload } from "../../surfaces/pages/surface.js";
 export * from "../../surfaces/pages/surface.js";
@@ -46,4 +47,18 @@ export async function profileDestroyWorkloadWorlds() {
   for (const reference of references)
     await surfaceFixture.host.destroyWorld(reference);
   return references.map((reference) => String(reference.id));
+}
+
+/** Observe ordinary draws before requesting a separate synchronous image readback. */
+export async function awaitSurfaceRepaints(count: number) {
+  const renderer = renderDiagnostics(surfaceFixture.host)!;
+  const deadline = performance.now() + 10000;
+  do {
+    const { surfaces } = await renderer.statistics();
+    if (surfaces.totalSurfaceCacheRepaints >= count) return;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  } while (performance.now() < deadline);
+  throw new Error(`Expected at least ${count} Surface cache repaints`);
 }

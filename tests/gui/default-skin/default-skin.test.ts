@@ -54,7 +54,7 @@ for (const mode of ["worker", "native"] as const) {
                   encodePng({
                     width: image.width,
                     height: image.height,
-                    pixels: Uint8Array.from(Buffer.from(image.rgba, "base64")),
+                    pixels: Buffer.from(image.rgba, "base64"),
                   }),
                 ),
             );

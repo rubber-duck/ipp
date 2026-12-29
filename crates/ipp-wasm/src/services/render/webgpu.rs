@@ -10,6 +10,9 @@ use ipp_render_webgpu::{BrowserSurface, WebGpuRenderService};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
+// A worker owns one canvas and one device for its Host lifetime.
+pub(super) const CONTEXT: u64 = 1;
+
 thread_local! {
     static PENDING: RefCell<Option<(BrowserSurface,js_sys::Function)>> = const { RefCell::new(None) };
 }
@@ -34,12 +37,16 @@ unsafe extern "C" {
 }
 
 pub(crate) struct RenderSurfaceService {
-    renderer: WebGpuRenderService,
+    pub(super) renderer: WebGpuRenderService,
     pub(super) canvas: BrowserSurface,
     pub(super) upload: js_sys::Function,
     pub(super) web_content: super::web_content::BrowserWebContent,
     size: Option<(u32, u32)>,
     pub(super) statistics: RenderStatisticsRecord,
+    #[cfg(feature = "instrumentation")]
+    pub(super) profile: Option<super::webgpu_profiling::RenderProfileCapture>,
+    #[cfg(feature = "instrumentation")]
+    frame: u64,
 }
 
 impl RenderSurfaceService {
@@ -55,6 +62,10 @@ impl RenderSurfaceService {
             web_content: Default::default(),
             size: None,
             statistics: RenderStatisticsRecord::new(),
+            #[cfg(feature = "instrumentation")]
+            profile: None,
+            #[cfg(feature = "instrumentation")]
+            frame: 0,
         })
     }
 
@@ -74,6 +85,7 @@ impl RenderSurfaceService {
 
     pub(super) fn detach_host(&mut self, _: &mut HostRuntime) -> Result<(), String> {
         self.size = None;
+        self.statistics.detach();
         Ok(())
     }
 
@@ -100,7 +112,7 @@ impl RenderSurfaceService {
         let limit = self.renderer.max_extent();
         Ok(PresentationSurface {
             id: 1,
-            context: 1,
+            context: CONTEXT,
             max_width: limit,
             max_height: limit,
         })
@@ -129,9 +141,27 @@ impl RenderSurfaceService {
         time: f64,
         completion: PresentationCompletion<'_>,
     ) -> Result<PresentationDrawSummary, HostPresentationFailure> {
+        #[cfg(feature = "instrumentation")]
+        let sample_gpu = {
+            self.frame = self.frame.saturating_add(1);
+            completion.capture.is_none()
+                && self
+                    .profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.enabled())
+        };
         let frame = self
             .renderer
-            .draw(host, output, publication, viewport, time, &self.canvas)
+            .draw(
+                host,
+                output,
+                publication,
+                viewport,
+                time,
+                &self.canvas,
+                #[cfg(feature = "instrumentation")]
+                sample_gpu,
+            )
             .map_err(|e| HostPresentationFailure {
                 scope: match e {
                     ipp_render_webgpu::RenderError::Device(_) => RuntimeFailureScope::Context,
@@ -139,12 +169,19 @@ impl RenderSurfaceService {
                 },
                 message: e.to_string(),
             })?;
-        self.statistics.record_glyphs(&frame);
+
+        #[cfg(feature = "instrumentation")]
+        if let (Some(profile), Some(timing)) = (&self.profile, frame.gpu_time) {
+            profile.submit(self.frame, timing);
+        }
         for observed in completion.outputs {
             observed.publication = (frame.failed == 0)
                 .then(|| frame.included.get(&observed.output).copied())
                 .flatten();
         }
+
+        self.statistics
+            .accumulate(output.world().id(), self.renderer.statistics());
         if let Some(pixels) = completion.capture {
             // SAFETY: The worker copies synchronously into this exclusive slice and never reenters WASM or retains a pointer.
             if unsafe { capture(pixels.as_mut_ptr(), pixels.len()) } != 1 {
@@ -167,17 +204,5 @@ impl RenderSurfaceService {
         frame: &ipp_core::HostFrameReport,
     ) {
         self.statistics.record_frame(host, frame);
-    }
-
-    pub(super) fn statistics_words(&mut self) -> &[u32] {
-        self.statistics.with_layout()
-    }
-
-    pub(super) fn surface_cache_records(&self) -> &[u32] {
-        &[]
-    }
-
-    pub(super) fn surface_record_count(&self) -> usize {
-        0
     }
 }

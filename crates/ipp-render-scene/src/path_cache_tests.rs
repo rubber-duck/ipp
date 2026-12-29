@@ -8,7 +8,9 @@ use ipp_core::{
 use super::*;
 
 #[derive(Default)]
-struct Pages;
+struct Pages {
+    has_upload: bool,
+}
 
 impl PathPages for Pages {
     type Device = Cell<u32>;
@@ -40,6 +42,7 @@ impl PathPages for Pages {
         assert!(!records.is_empty());
         let next = attempts.get() + 1;
         attempts.set(next);
+        self.has_upload |= next > 1;
         (next > 1).then_some((next, 7))
     }
 }
@@ -77,11 +80,46 @@ fn failed_upload_is_retried_and_successful_binding_is_retained() {
         assert_eq!((path.buffer, path.start), (2, 7));
     }
     assert_eq!(attempts.get(), 2);
+    assert!(cache.asset_pages.has_upload);
 
     for _ in 0..180 {
         cache.next_frame();
     }
     assert!(cache.assets.is_empty());
+    assert!(!cache.asset_pages.has_upload);
+}
+
+#[test]
+fn path_page_retries_failed_writes_without_publishing_or_overwriting_ranges() {
+    let mut page = PathPage::<usize>::default();
+    let next = Cell::new(0);
+    let allocate = |capacity| {
+        assert_eq!(capacity, 4);
+        next.set(next.get() + 1);
+        Some(next.get())
+    };
+    let write = |page: &usize, _| Some(*page);
+    let dedicated = || -> Option<usize> { panic!("all valid uploads fit in one page") };
+
+    assert_eq!(page.append(5, 4, allocate, write, dedicated), None);
+    assert_eq!(page.append(3, 4, allocate, write, dedicated), Some((1, 0)));
+    assert_eq!(
+        page.append(1, 4, allocate, |_, _| None::<usize>, dedicated),
+        None
+    );
+    assert_eq!(page.append(2, 4, |_| None, write, dedicated), None);
+    assert_eq!(page.append(1, 4, allocate, write, dedicated), Some((1, 3)));
+    assert_eq!(page.append(1, 4, allocate, write, dedicated), Some((2, 0)));
+}
+
+#[test]
+fn dedicated_path_leaves_the_current_page_available_for_the_next_glyph() {
+    let mut page = PathPage::<usize>::default();
+    let mut append = |count| page.append(count, usize::MAX, Some, |p, _| Some(*p), || Some(count));
+
+    assert_eq!(append(3), Some((65536, 0)));
+    assert_eq!(append(65537), Some((65537, 0)));
+    assert_eq!(append(4), Some((65536, 3)));
 }
 
 #[test]
@@ -133,11 +171,13 @@ fn plot_upload_retries_and_cache_releases_dropped_publications() {
     assert_eq!(cache.plot(&attempts, &plot).unwrap().unwrap().buffer, 2);
     assert_eq!(Arc::strong_count(&plot), 1);
 
+    assert!(cache.plot_pages.has_upload);
     drop(plot);
     for _ in 0..60 {
         cache.next_frame();
     }
     assert!(cache.plots.is_empty());
+    assert!(!cache.plot_pages.has_upload);
 }
 
 impl crate::glyph_atlas::GlyphDevice for Pages {

@@ -27,7 +27,7 @@ impl GlesRenderDevice {
         unsafe { self.gl.flush() };
         if let Err(error) = self.check() {
             if matches!(error, RenderError::ContextLost) {
-                self.completion_fences.clear();
+                self.forget_lost_fences();
             } else if !fence.is_null() {
                 // SAFETY: This newly created, unpublished sync is still owned.
                 unsafe { self.gl.delete_sync(fence) };
@@ -52,7 +52,7 @@ impl GlesRenderDevice {
         let status = unsafe { self.gl.client_wait_sync(fence, 0, 0) };
         if let Err(error) = self.check() {
             if matches!(error, RenderError::ContextLost) {
-                self.completion_fences.clear();
+                self.forget_lost_fences();
             }
             return Err(error);
         }

@@ -1,6 +1,7 @@
 import { VariantSkin } from "./variant-skin.js";
 import { useEntityId } from "../scope/identity.js";
-import { useState, type ReactNode } from "react";
+import { GuiSkinContext } from "../gui/skin-context.js";
+import { useContext, useState, type ReactNode } from "react";
 import { PresentationGate, Children, Entity } from "../components.js";
 import {
   Button as NativeButton,
@@ -64,10 +65,24 @@ export function Button({
     children !== undefined &&
     typeof children !== "string" &&
     typeof children !== "number";
-  const theme =
+  const role =
     variant === "primary"
-      ? kit.controlTheme("button")
-      : kit.theme(variant === "secondary" ? "secondary" : "amber");
+      ? "button"
+      : variant === "secondary"
+        ? "secondary"
+        : "amber";
+  const theme = role === "button" ? kit.controlTheme(role) : kit.theme(role);
+  // A variant follows the native selection, including changes made while
+  // another skin is visible. Keep one subscription across the retained set.
+  const retained = useContext(GuiSkinContext)?.retainedSkins;
+  const observeVariant =
+    (theme && kit.themeVariants?.[theme]) ||
+    retained?.some(
+      (skin) =>
+        skin.themeVariants?.[
+          role === "button" ? skin.controls.button : skin.kit[role]
+        ],
+    );
   const fields = useLayoutFields(
     {
       layout,
@@ -105,13 +120,12 @@ export function Button({
       )}
       <NativeButton
         {...control}
-        {...(theme &&
-          kit.themeVariants?.[theme] && {
-            onSelectedChange: (event) => {
-              observeSelection(event.value);
-              control.onSelectedChange?.(event);
-            },
-          })}
+        {...(observeVariant && {
+          onSelectedChange: (event) => {
+            observeSelection(event.value);
+            control.onSelectedChange?.(event);
+          },
+        })}
         selected={selected}
         label={text}
       />

@@ -1938,7 +1938,13 @@ fn a_saturated_population_queue_refines_cached_text_only_at_the_refresh_cap() {
     assert_eq!(work(&cold)[0], 1, "{cold:?}");
     assert_eq!(cold.glyph_populates, 0);
     let events = take_events(&state);
-    assert_eq!(events, "GGGGEBGEFCC", "{cold:?}");
+    // All four adjacent rows share one analytic draw. Verify that every
+    // instance survived grouping, including the three in the cached Canvas.
+    assert_eq!(
+        cold.analytic_glyph_resident_bytes,
+        (busy_glyphs + CACHED_GLYPHS) * 64
+    );
+    assert_eq!(events, "GEBGEFCC", "{cold:?}");
 
     // While the queue stays saturated the image is reused, whatever other Surfaces
     // populate, until its own glyphs are populated and its refresh interval ends.
@@ -1960,7 +1966,7 @@ fn a_saturated_population_queue_refines_cached_text_only_at_the_refresh_cap() {
         frames, 7,
         "the first repaint is due after six 60 Hz intervals at the 10 Hz cap"
     );
-    assert_eq!(refined, "GGGGEBTEFCC");
+    assert_eq!(refined, "GEBTEFCC");
 }
 
 /// Exercise image projection explicitly; uncached coincident curves are analytic.

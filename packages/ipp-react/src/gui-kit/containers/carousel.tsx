@@ -81,7 +81,7 @@ export function Carousel({
         )
       : 0;
   return (
-    <Column {...layout} id={id} width={width}>
+    <Column gap="label" {...layout} id={id} width={width}>
       <Entity id={`${id}/viewport`}>
         <PresentationGate open />
         <Layout kind={3} width={width} height={height} clip />

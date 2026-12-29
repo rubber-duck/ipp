@@ -9,9 +9,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement as h } from "react";
-import { Entity } from "../src/index.js";
+import { commitCounters } from "../src/reconciler/statistics.js";
+import { Children, createRoot, Entity } from "../src/index.js";
 import {
   DataGrid,
+  GuiKit,
   Expander,
   GUI_KIT_ICONS,
   LabelledSeparator,
@@ -39,7 +41,11 @@ import {
   STATE,
   CHECKED,
   PRESSED,
+  contract,
+  FONT,
+  KitWorld,
   render,
+  skinFixture,
   themeRows,
   settle,
   near,
@@ -663,6 +669,131 @@ test("DataGrid lays out header, rows and lines; rows are Buttons the application
   const { world: flexed } = await render(grid({ layout: { flex: 1 } }));
   assert.equal(flexed.fields("grid", "GuiLayout").get("height"), -1);
   assert.equal(flexed.fields("grid", "GuiLayout").get("flex"), 1);
+});
+
+test("DataGrid preserves row identities across fresh snapshots, cell edits and callback replacements", async (t) => {
+  const world = new KitWorld();
+  const root = createRoot(world);
+  t.after(() => root.unmount());
+  const provider = {
+    id: "ipp-kit",
+    contract: contract(),
+    skin: skinFixture(),
+    font: FONT,
+    fontSize: 16,
+  };
+  const presses: string[] = [];
+  const first = (key: string) => presses.push("first/" + key);
+  const latest = (key: string) => presses.push("latest/" + key);
+  const draw = (signal: string, onRowPress = first) =>
+    root.render(
+      h(
+        GuiKit,
+        provider,
+        h(
+          Entity,
+          { id: "panel" },
+          h(
+            Children,
+            null,
+            grid({
+              rows: [
+                record("Alpha", signal, "Online"),
+                record("Bravo", "42%", "Standby"),
+              ],
+              onRowPress,
+            }),
+          ),
+        ),
+      ),
+    );
+  await draw("65%");
+  await settle(root);
+  const alpha = world.entity("grid/row/alpha");
+  const bravo = world.entity("grid/row/bravo");
+  const batch = t.mock.method(world, "batch");
+  await draw("66%");
+  assert.equal(world.entity("grid/row/alpha"), alpha);
+  assert.equal(world.entity("grid/row/bravo"), bravo);
+  assert.equal(
+    world.fields("grid/row/alpha/signal/text", "CanvasText").get("text"),
+    "66%",
+  );
+  assert.deepEqual(
+    batch.mock.calls.flatMap(({ arguments: [operations] }) =>
+      operations.map(({ kind }) => kind),
+    ),
+    ["setField"],
+  );
+  await draw("66%", latest);
+  world.effect("grid/row/bravo", { kind: "pressed" });
+  await settle(root);
+  assert.deepEqual(presses, ["latest/bravo"]);
+  assert.equal(batch.mock.callCount(), 1);
+});
+
+test("DataGrid describes only changing text inside refreshed rows", async (t) => {
+  const world = new KitWorld();
+  const root = createRoot(world);
+  t.after(() => root.unmount());
+  const provider = {
+    id: "ipp-kit",
+    contract: contract(),
+    skin: skinFixture(),
+    font: FONT,
+    fontSize: 16,
+  };
+  const columns = Array.from({ length: 5 }, (_, i) => ({
+    key: String(i),
+    title: String(i),
+  }));
+  const draw = async (version: number, special = false) => {
+    const rows = Array.from({ length: 24 }, (_, row) => ({
+      key: String(row),
+      cells: Object.fromEntries(
+        columns.map(({ key }) => [
+          key,
+          special && row === 7 && key === "2"
+            ? "changed"
+            : `${row}/${key}/${version}`,
+        ]),
+      ),
+    }));
+    const before = commitCounters.described;
+    await root.render(
+      h(
+        GuiKit,
+        provider,
+        h(Entity, { id: "panel" }, h(Children, null, grid({ rows, columns }))),
+      ),
+    );
+    return commitCounters.described - before;
+  };
+  await draw(0);
+  await settle(root);
+  const batch = t.mock.method(world, "batch");
+  const unchanged = await draw(0);
+  assert.equal(batch.mock.callCount(), 0);
+
+  assert.equal(await draw(1), unchanged + 120);
+  assert.equal(batch.mock.callCount(), 1);
+  assert.equal(batch.mock.calls[0]!.arguments[0].length, 120);
+  for (let row = 0; row < 24; row++) {
+    for (const { key } of columns) {
+      assert.equal(
+        world.fields(`grid/row/${row}/${key}/text`, "CanvasText").get("text"),
+        `${row}/${key}/1`,
+      );
+    }
+  }
+
+  assert.equal(await draw(1, true), unchanged + 1);
+  assert.equal(batch.mock.callCount(), 2);
+  assert.equal(batch.mock.calls[1]!.arguments[0].length, 1);
+  assert.equal(
+    world.fields("grid/row/7/2/text", "CanvasText").get("text"),
+    "changed",
+  );
 });
 
 test("DataGrid scrolls, virtualises, edits a cell and shows the empty state", async () => {

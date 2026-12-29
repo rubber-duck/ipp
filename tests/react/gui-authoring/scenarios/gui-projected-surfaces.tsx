@@ -1,3 +1,4 @@
+import type { PaintImage } from "../support/paint-types.js";
 import { cybertronSkin } from "@ipp/react/gui-cybertron";
 /** Shared projected-Surface assertions for native WebSocket/GLES and worker WASM/WebGL. */
 import type {
@@ -86,13 +87,6 @@ export interface Pose {
   spacing: number;
   /** Local Y rotation and positive nonuniform TRS scale, independently inverted below. */
   placement?: { yaw: number; scale: Vec3 };
-}
-interface Capture {
-  label: string;
-  width: number;
-  height: number;
-  pixels: number[];
-  sequence: bigint;
 }
 
 /** Independent chart evaluation; tests never call the production authoring/mapping helpers. */
@@ -224,7 +218,7 @@ export async function guiProjectedSurfaces(
   contract: ProjectedContract,
   assets: GuiPaintAssets,
 ) {
-  const images: Capture[] = [];
+  const images: PaintImage[] = [];
   const errors: Error[] = [];
   const presses: string[] = [];
   const world = (await host.createWorld({ selectedSystems: [...SYSTEMS] }))
@@ -647,7 +641,7 @@ export async function guiProjectedSurfaces(
         label: `projected-${index}-${pose.shape}-${pose.curvature}`,
         width: VIEW[0],
         height: VIEW[1],
-        pixels: [...new Uint8Array(frame.pixels)],
+        pixels: new Uint8Array(frame.pixels),
         sequence: frame.sequence,
       });
       check(
@@ -783,7 +777,7 @@ export async function guiProjectedSurfaces(
             label: open ? "projected-gate-revealed" : "projected-gate-hidden",
             width: VIEW[0],
             height: VIEW[1],
-            pixels: [...new Uint8Array(next.pixels)],
+            pixels: new Uint8Array(next.pixels),
             sequence: next.sequence,
           });
           check(
@@ -816,7 +810,7 @@ export async function guiProjectedSurfaces(
         label: "failed-projected-layout",
         width: VIEW[0],
         height: VIEW[1],
-        pixels: [...new Uint8Array(diagnosticFrame.pixels)],
+        pixels: new Uint8Array(diagnosticFrame.pixels),
         sequence: diagnosticFrame.sequence,
       });
     failure = error instanceof Error ? error.message : String(error);

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { after, suite } from "node:test";
 import {
   runBrowserScenario,
   type BrowserBuildConfiguration,
+  SuiteBrowser,
 } from "../harness/browser.js";
 
 const workspace = process.cwd();
@@ -19,7 +20,16 @@ function build(name: "headless"): BrowserBuildConfiguration {
   };
 }
 
-for (const variant of ["development", "production"] as const) {
+const suiteBrowser = new SuiteBrowser();
+
+// Each fixture still loads its own development or production bundle in a fresh context.
+suite("React worker", { concurrency: 3 }, () => {
+  after(() => suiteBrowser.close());
+  registerVariant("development");
+  registerVariant("production");
+});
+
+function registerVariant(variant: "development" | "production") {
   for (const [name, fixtureExport, assertReport] of [
     [
       "React physics simulates rigid and soft bodies",
@@ -190,6 +200,7 @@ for (const variant of ["development", "production"] as const) {
         {
           workspace,
           build: overlays,
+          suiteBrowser,
           operationTimeoutMs:
             fixtureExport === "childrenHierarchy" ? 15_000 : 5_000,
         },

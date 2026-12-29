@@ -66,11 +66,12 @@ export function BrowserScreen({
       : new URL(ROOT + PAGES[0].file, location.href).pathname;
   const [history, setHistory] = useState({
     entries: [initialPage],
+    request: { page: initialPage },
     index: 0,
   });
   const [address, setAddress] = useState(initialPage);
   const [loaded, setLoaded] = useState<{
-    navigation: typeof history;
+    navigation: typeof history.request;
     host: object;
     source: HtmlSource;
   }>();
@@ -79,11 +80,13 @@ export function BrowserScreen({
   const chrome = chromeBrowser();
   const native = nativeHtmlAvailable(host);
   const available = native || (chrome && htmlCanvasAvailable());
-  const current = history.entries[history.index]!;
-  // A navigation commit must stop presenting its previous source before the
-  // effect releases it. A later Back creates a new history snapshot as well.
+  const https = nativeHtmlAvailable(host, "https");
+  // A location change inside WKWebView keeps the live page, including its
+  // form submission or SPA state. An explicit navigation owns a new source.
+  const navigation = history.request;
+  const current = navigation.page;
   const registration =
-    available && loaded?.navigation === history && loaded.host === host
+    available && loaded?.navigation === navigation && loaded.host === host
       ? loaded.source
       : undefined;
   const report = useCallback((failure: Error) => setError(failure.message), []);
@@ -94,37 +97,48 @@ export function BrowserScreen({
 
   const pageBase =
     typeof location === "undefined" ? "https://ipp.invalid/" : location.href;
-  const pageOrigin = new URL(pageBase).origin;
-  const navigate = (value: string) => {
+  const navigate = (value: string, observed = false) => {
     try {
       const input = value.trim();
-      const url = new URL(
-        PAGES.some((page) => page.file === input) ? ROOT + input : input,
-        PAGES.some((page) => page.file === input)
-          ? pageBase
-          : new URL(current, pageBase),
-      );
-      if (
-        url.origin !== pageOrigin ||
-        url.search ||
-        url.hash ||
-        !PAGES.some(
-          (page) =>
-            url.pathname === new URL(ROOT + page.file, pageBase).pathname,
+      let next: string;
+      if (https && /^https:\/\//i.test(input)) {
+        const url = new URL(input);
+        if (url.username || url.password || url.href.length >= 4096)
+          throw new Error(
+            "Use an HTTPS URL under 4096 characters without login details.",
+          );
+        next = url.href;
+      } else {
+        const root = new URL(ROOT, pageBase);
+        const url = new URL(input, root);
+        if (
+          observed ||
+          url.origin !== root.origin ||
+          url.search ||
+          url.hash ||
+          !PAGES.some(({ file }) => url.pathname === root.pathname + file)
         )
-      )
-        throw new Error(
-          "This demo opens the bundled welcome.html, mission.html and crew.html pages.",
-        );
+          throw new Error(
+            https
+              ? "Enter an HTTPS URL or a bundled page name."
+              : "This demo opens the bundled welcome.html, mission.html and crew.html pages.",
+          );
+        next = url.pathname;
+      }
       setError("");
-      setAddress(url.pathname);
+      setAddress(next);
       setHistory((previous) => {
-        if (previous.entries[previous.index] === url.pathname) return previous;
+        if (previous.entries[previous.index] === next)
+          return observed ? previous : { ...previous, request: { page: next } };
         const entries = [
           ...previous.entries.slice(0, previous.index + 1).slice(-49),
-          url.pathname,
+          next,
         ];
-        return { entries, index: entries.length - 1 };
+        return {
+          entries,
+          index: entries.length - 1,
+          request: observed ? previous.request : { page: next },
+        };
       });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -135,7 +149,11 @@ export function BrowserScreen({
   navigateRef.current = navigate;
   const traverse = (delta: number) => {
     const index = history.index + delta;
-    setHistory({ ...history, index });
+    setHistory({
+      ...history,
+      index,
+      request: { page: history.entries[index]! },
+    });
     setAddress(history.entries[index]!);
     setError("");
   };
@@ -146,12 +164,14 @@ export function BrowserScreen({
     let registration: HtmlSource | undefined;
     void (async () => {
       if (native) {
+        const remote = current.startsWith("https://");
         registration = await registerNativeHtml(
           host,
-          current.slice(ROOT.length),
+          remote ? current : current.slice(ROOT.length),
           report,
           (url) => {
             if (abort.signal.aborted) return;
+            if (remote) return navigateRef.current(url, true);
             const parsed = new URL(url);
             navigateRef.current(
               parsed.protocol === "file:"
@@ -161,7 +181,7 @@ export function BrowserScreen({
           },
         );
         if (abort.signal.aborted) registration.release();
-        else setLoaded({ navigation: history, host, source: registration });
+        else setLoaded({ navigation, host, source: registration });
         return;
       }
       const response = await fetch(current, { signal: abort.signal });
@@ -198,7 +218,7 @@ export function BrowserScreen({
         if (!abort.signal.aborted) setError(failure.message);
       });
       if (abort.signal.aborted) registration.release();
-      else setLoaded({ navigation: history, host, source: registration });
+      else setLoaded({ navigation, host, source: registration });
     })().catch((failure) => {
       if (!abort.signal.aborted) setError(String(failure));
     });
@@ -206,7 +226,7 @@ export function BrowserScreen({
       abort.abort();
       registration?.release();
     };
-  }, [available, current, history, host, native, report]);
+  }, [available, current, navigation, host, native, report]);
 
   return (
     <Column width={width} height={height} fitHeight={false} gap="label">
@@ -222,7 +242,7 @@ export function BrowserScreen({
         <TextField
           id="cockpit-browser-address"
           value={address}
-          onChange={setAddress}
+          onChange={(value) => setAddress(value)}
           onSubmit={(event) => navigate(event.value)}
           disabled={!available}
           flex={1}

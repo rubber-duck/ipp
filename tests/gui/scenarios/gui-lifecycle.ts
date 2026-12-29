@@ -192,11 +192,11 @@ export async function controlState(
   ).find((candidate) => fieldsNamed(candidate) !== undefined);
   if (!name) return undefined;
   const fields = fieldsNamed(name)!;
-  const target = await controlTarget(
-    client,
-    entity,
-    client.components[name]!.id,
-  );
+  const [target, focus, pointers] = await Promise.all([
+    controlTarget(client, entity, client.components[name]!.id),
+    client.inspectPage({ collection: "guiFocus", target: entity }),
+    client.inspectPage({ collection: "guiPointers", target: entity }),
+  ]);
   if (!target) return undefined;
   const number = (field: string, from = fields) => Number(from[field] ?? 0);
   const pair = (field: string) =>
@@ -205,14 +205,6 @@ export async function controlState(
   const value = controlValue(name, fields);
   const behavior = fieldsNamed("GuiBehavior") ?? {};
   const bounds = fieldsNamed("CanvasBounds") ?? {};
-  const focus = await client.inspectPage({
-    collection: "guiFocus",
-    target: entity,
-  });
-  const pointers = await client.inspectPage({
-    collection: "guiPointers",
-    target: entity,
-  });
   const mine = (candidate: GuiTarget) =>
     candidate.entity === entity && candidate.component === target.component;
   const interaction = { hovered: false, pressed: false, captured: false };
@@ -323,12 +315,16 @@ export async function treeRows(client: GuiWorldClient, root: bigint) {
       limit: 16,
       maxDepth: TREE_PAGE_MAX_DEPTH,
     });
-    for (const node of page.nodes)
+    // Keep tree order and bound outstanding inspections to one page.
+    const controls = await Promise.all(
+      page.nodes.map((node) => controlState(client, node.id)),
+    );
+    for (const [index, node] of page.nodes.entries())
       rows.push({
         entity: node.id,
         parent: node.parent,
         depth: node.depth,
-        control: (await controlState(client, node.id)) ?? null,
+        control: controls[index] ?? null,
       });
     if (page.next === 0n) return rows;
     check(page.next !== after, "GUI tree cursor did not advance");

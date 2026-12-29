@@ -7,14 +7,19 @@ mod canvas;
 mod mesh;
 mod service;
 mod shadows;
+pub(crate) mod statistics;
 mod surface;
 
 pub use service::MetalRenderService;
 
 use std::{collections::BTreeMap, fmt, rc::Rc};
 
-use ipp_core::{HostRuntime, OutputRef, WorldPublicationId, WorldViewport};
+use ipp_core::{
+    HostRuntime, OutputRef, WorldPublicationId, WorldViewport,
+    systems::render::plot_presentation::RenderEntity,
+};
 use ipp_render_scene::screen_damage::{CanvasSurfaceView, Repaint, ScreenDamage};
+use ipp_render_scene::statistics::SurfaceCacheDiagnostic;
 
 use crate::{
     canvas::CanvasScene,
@@ -74,6 +79,12 @@ pub struct MetalFrameSummary {
     /// GPU execution duration of a measured draw without readback.
     #[cfg(feature = "instrumentation")]
     pub gpu_elapsed_ns: Option<u64>,
+    /// Stage-boundary timings, in render encoder order.
+    #[cfg(feature = "instrumentation")]
+    pub gpu_passes: Vec<crate::MetalGpuPass>,
+    /// Render encoders beyond the bounded hardware sample capacity.
+    #[cfg(feature = "instrumentation")]
+    pub gpu_dropped: u64,
 }
 
 impl MetalFrameSummary {
@@ -98,7 +109,6 @@ pub struct MetalPresentation {
 struct SurfaceView<'a> {
     projection: [f32; 16],
     camera: [f32; 16],
-    viewport: [u32; 2],
     lighting: &'a Lighting,
 }
 
@@ -115,12 +125,14 @@ struct DrawResources<'a> {
     frame: &'a mut Frame,
     summary: &'a mut MetalFrameSummary,
     images: BTreeMap<ImageKey, PreparedImage>,
+    surfaces: Vec<(RenderEntity, SurfaceCacheDiagnostic)>,
     fullscreen: Option<(OutputSource, [f64; 2])>,
     overlay: Option<PaintImage>,
     paint_pixels: u64,
     included: BTreeMap<OutputRef, WorldPublicationId>,
     viewport: [u32; 2],
     target_pixels: u64,
+    cached_pixels: u64,
     time: f64,
 }
 

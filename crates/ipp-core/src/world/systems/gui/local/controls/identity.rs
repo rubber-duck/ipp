@@ -57,9 +57,13 @@ pub(in crate::world::systems::gui::local) fn control_components(
     state: &WorldEntityState,
     entity: EntityId,
 ) -> usize {
+    let Some(record) = state.entities.get(&entity) else {
+        return 0;
+    };
+
     CONTROL_COMPONENTS
         .iter()
-        .filter(|component| component_incarnation(state, entity, **component).is_some())
+        .filter(|component| record.input(**component).is_some())
         .count()
 }
 
@@ -69,9 +73,13 @@ pub(in crate::world::systems) fn entity_control(
     state: &WorldEntityState,
     entity: EntityId,
 ) -> Option<GuiControl> {
+    let record = state.entities.get(&entity)?;
     let (component, incarnation) = CONTROL_COMPONENTS.iter().find_map(|&component| {
-        component_incarnation(state, entity, component).map(|incarnation| (component, incarnation))
+        record
+            .input(component)
+            .map(|input| (component, input.incarnation))
     })?;
+
     Some(GuiControl {
         target: GuiEntityTarget {
             world: WorldRef {

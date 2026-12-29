@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { resolve } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
   runBrowserScenario,
+  SuiteBrowser,
   runtimeConfigurationFor,
   type BrowserBuildConfiguration,
 } from "../harness/browser.js";
 
 const workspace = process.cwd();
+const suiteBrowser = new SuiteBrowser();
+after(() => suiteBrowser.close());
+
 function build(name: "headless"): BrowserBuildConfiguration {
   const base = resolve(workspace, "target/browser-build", name);
   return {
@@ -68,6 +72,7 @@ test("worker progresses multi-megabyte HTTP assets while animation frames are wi
     {
       workspace,
       build: build("headless"),
+      suiteBrowser,
       operationTimeoutMs: 20_000,
     },
     testContext.signal,
@@ -149,6 +154,7 @@ for (const initiallyHidden of [false, true]) {
       {
         workspace,
         build: build("headless"),
+        suiteBrowser,
       },
       testContext.signal,
       async (context) => {
@@ -223,6 +229,7 @@ test("worker bounds undelivered output and fails a stalled receiver explicitly",
     {
       workspace,
       build: build("headless"),
+      suiteBrowser,
       operationTimeoutMs: 60_000,
     },
     testContext.signal,
@@ -258,6 +265,7 @@ test("worker bounds undelivered output and fails a stalled receiver explicitly",
       // the worker ends the stalled connection by its delivery deadline.
       assert.equal(report.delivered, 3);
       assert.equal(report.frames, 1);
+      assert.equal(report.lastHealthyMs, 29_999);
       assert.match(
         report.error,
         /connection congestion: no delivery progress for 30 seconds/,

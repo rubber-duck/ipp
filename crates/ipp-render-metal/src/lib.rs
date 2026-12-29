@@ -19,4 +19,8 @@ mod web_images;
 
 pub use composition::{MetalFrameSummary, MetalPresentation, MetalRenderError, MetalRenderService};
 
+pub use device::MetalWebLayer;
 pub use web_images::{MetalWebImage, private_bytes as web_image_private_bytes};
+
+#[cfg(feature = "instrumentation")]
+pub use device::gpu_timing::{MetalGpuPass, MetalGpuScope};

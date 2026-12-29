@@ -1,6 +1,6 @@
 # Native gallery sessions
 
-The native adapter mounts the same [demo application](../../examples/demos/application.tsx) and [scene definitions](../../examples/demos/scene-registry.ts) as the browser. A persistent Canvas shell presents the active scene and its native navigation, display settings and scene controls against the existing GLES Host. The Host advances animation and simulation; the session authors options, invokes scene actions, and captures completed output.
+The native adapter mounts the same [demo application](../../examples/demos/application.tsx) and [scene definitions](../../examples/demos/scene-registry.ts) as the browser. A persistent Canvas shell presents the active scene and its native navigation, display settings and scene controls against a native Host. The Host advances animation and simulation; the session authors options, invokes scene actions, and captures completed output.
 
 The Host owner prepares and starts it once:
 
@@ -9,6 +9,8 @@ node tools/shared-host/shared-host.mjs host start --gallery --egl-dir /lib64
 ```
 
 `--gallery` builds the matching native Host, fonts and shared gallery assets. It authorizes read-only access to the generated `target/` assets. Other sessions join that Host using `--host CHECKOUT` or `IPP_SHARED_HOST`; the Host owner restarts it after Rust or generated-contract changes.
+
+For interactive local WebKit pages on macOS, start the offscreen Metal Host with `host start --gallery --webkit`. The [cockpit input example](../../docs/development/shared-host.md#independent-native-input) drives the full scene and saves completed frames. Use the default GLES Host for the desktop window.
 
 On macOS, follow the [toolchain setup](../../docs/development/building.md#macos-setup) and select the ANGLE library directory through `IPP_EGL_LIBRARY_DIR` or `--egl-dir` instead of `/lib64`. To build the assets separately and start a windowed session, run
 
@@ -20,9 +22,9 @@ node tools/shared-host/shared-host.mjs gallery charts --name demos
 node tools/shared-host/shared-host.mjs session capture demos
 ```
 
-`--window` opens an AppKit window on macOS. Start a gallery session below to fill it with live GPU-rendered content. Mouse buttons, dragging, wheel, keyboard navigation and committed text reach the existing GUI input API. Resizing updates the physical viewport and logical layout using the display scale. Closing the window stops its Host; the session watchdog then cleans up. The visible session holds the presentation lock and does not expire for inactivity. Stop it before presenting another session. Without `--window`, the Host keeps its offscreen behavior.
+`--window` opens an AppKit window on macOS. Start a gallery session below to fill it with live GPU-rendered content. An [independent input worker](../../docs/development/shared-host.md#independent-native-input) routes mouse buttons, dragging, wheel, keyboard navigation and AppKit marked and committed text through the existing GUI input API. Resizing updates the physical viewport and logical layout using the display scale. Closing the window stops its Host; the session watchdog then cleans up. The visible session holds the presentation lock and does not expire for inactivity. Stop it before presenting another session. Without `--window`, the Host keeps its offscreen behavior.
 
-Linux accepts the option but returns an explicit not-implemented error; its [platform stub and interface](../../crates/ipp-server/examples/window/README.md) are ready for a separate implementation. macOS IME marked-text composition and clipboard shortcuts are not implemented yet.
+Linux accepts the option but returns an explicit not-implemented error; its [platform stub and interface](../../crates/ipp-server/examples/window/README.md) are ready for a separate implementation. The macOS adapter supports composition at the current insertion point. General clipboard shortcuts and reconversion of surrounding text remain unsupported.
 
 Start a selected scene, then inspect and capture it:
 
@@ -50,6 +52,10 @@ For a Host configuration outside the gallery convenience command, repeat `host s
 The maintained [native gallery harness](../../tests/gallery/native-gallery.test.ts) exercises session options, actions, reload and cleanup against its own real GLES Host. The [cockpit scenario](../../tests/gallery/scenarios/cockpit.ts) adds projected control input, carousel motion and completed-frame assertions at wide and narrow viewports. Run these through `python tools/ipp.py test native-gallery gallery-cockpit`. Shared development screenshots support iteration; maintained scenario reports provide integration evidence.
 
 The [native window scenario](../../tests/runtime/native-window.test.mjs) uses actual AppKit events, image assertions, resize, reload and window-close shutdown. Run `python tools/ipp.py regression --only test:native-window:macos` on an interactive macOS desktop with ANGLE configured. Other platforms skip this scenario; that skip is not window-support evidence.
+
+### Native WebKit pages
+
+On macOS, use `host start --gallery --webkit` for the offscreen Metal cockpit. The Browser pane accepts bundled pages and absolute HTTPS addresses. See the [capture instructions](../../docs/development/shared-host.md) for the local and live scenarios.
 
 ### Native CEF pages
 

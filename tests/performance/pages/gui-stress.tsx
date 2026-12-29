@@ -86,6 +86,7 @@ const subscriptions: GuiEffectSubscription[] = [];
 let assets: GuiStressAssets | undefined;
 let sweep: Sweep | undefined;
 let revision = 0;
+let panelRevision = 0;
 let layoutEpoch = 0;
 let themeIndex = 0;
 let churnEpoch = 0;
@@ -318,6 +319,7 @@ function declaration() {
       panels={sweep.panels}
       treeRows={sweep.treeRows}
       revision={revision}
+      panelRevision={panelRevision}
       layoutEpoch={layoutEpoch}
       themeIndex={themeIndex}
       churnEpoch={churnEpoch}
@@ -555,6 +557,30 @@ export async function initialize(config: Configuration) {
   };
 }
 
+async function setCameraX(scene: StressClient, x: number) {
+  const id = cameraEntity;
+  if (id === undefined) throw new Error("The camera is missing");
+  successfulBatch(
+    await scene.batch(
+      componentFields(scene, "Transform", { x }).map((field) => ({
+        kind: "setField" as const,
+        entity: { kind: "handle" as const, id },
+        component: scene.components.Transform!.id,
+        field,
+      })),
+    ),
+  );
+}
+
+async function cameraPosition(scene: StressClient) {
+  const camera = (await scene.inspect()).entities.find(
+    (candidate) => candidate.id === cameraEntity,
+  );
+  return camera?.components.find(
+    (component) => component.component === scene.components.Transform!.id,
+  )?.fields.x;
+}
+
 export async function mount(next: Sweep) {
   if (
     next.panels < 1 ||
@@ -576,23 +602,14 @@ export async function mount(next: Sweep) {
   subscriptions.length = 0;
   preparations.length = 0;
   children.clear();
-  if (cameraEntity === undefined) throw new Error("The camera is missing");
-  successfulBatch(
-    await current.client.batch(
-      componentFields(current.client, "Transform", { x: 0 }).map((field) => ({
-        kind: "setField" as const,
-        entity: { kind: "handle" as const, id: cameraEntity! },
-        component: current.client.components.Transform!.id,
-        field,
-      })),
-    ),
-  );
+  await setCameraX(current.client, 0);
   root = createRoot(current.client, {
     host: host!,
     onError: (error) => failures.push(error.message),
   });
   sweep = next;
   revision = 0;
+  panelRevision = 0;
   layoutEpoch = 0;
   themeIndex = 0;
   churnEpoch = 0;
@@ -651,13 +668,7 @@ export async function mount(next: Sweep) {
   const observedPanelEntities = (await firstPanel()).inspection.entities.length;
   const firstEntity = await panelEntity();
   const list = await firstList.current!.read();
-  const camera = (await current.client.inspect()).entities.find(
-    (candidate) => candidate.id === cameraEntity,
-  );
-  const cameraX = camera?.components.find(
-    (component) =>
-      component.component === current.client.components.Transform!.id,
-  )?.fields.x;
+  const cameraX = await cameraPosition(current.client);
   return {
     buildToFrameMs,
     observedPanelEntities,
@@ -683,7 +694,7 @@ export async function warmup(frames: number) {
   for (let index = 0; index < frames; index += 1) await frame();
 }
 
-export async function step(action: Action, cycle = 0) {
+export async function step(action: Action, cycle = 0, panFrame = 0) {
   const current = active();
   const before = { ...traffic, pressCallbacks, observedEffects, rangeChanges };
   const started = measure ? performance.now() : null;
@@ -839,21 +850,17 @@ export async function step(action: Action, cycle = 0) {
         Math.abs((ranges.get(0)?.[0] ?? 0) - expectedRange!) < 8,
       "VirtualList did not publish a fresh wanted range",
     );
-  } else if (action === "camera-only") {
-    if (cameraEntity === undefined) throw new Error("The camera is missing");
-    const fields = componentFields(current.client, "Transform", {
-      x: cycle % 2 === 0 ? 0.08 : -0.08,
-    });
-    successfulBatch(
-      await current.client.batch(
-        fields.map((field) => ({
-          kind: "setField" as const,
-          entity: { kind: "handle" as const, id: cameraEntity! },
-          component: current.client.components.Transform!.id,
-          field,
-        })),
-      ),
-    );
+  } else if (action === "camera-only" || action === "camera-panels") {
+    const direction = cycle % 2 === 0 ? 1 : -1;
+    const { panStart, panStep } = GUI_STRESS_WORKLOAD.camera;
+    if (action === "camera-only") {
+      await setCameraX(current.client, direction * panStart);
+    } else {
+      // Continue panning while every panel changes its title and row highlight.
+      panelRevision += 1;
+      const x = direction * (panStart + panStep * (panFrame + 1));
+      await Promise.all([setCameraX(current.client, x), render()]);
+    }
   } else if (action === "animation") {
     if (animationController === undefined)
       throw new Error("The animation controller is missing");
@@ -879,6 +886,11 @@ export async function step(action: Action, cycle = 0) {
     if (!controlValueChanged)
       throw new Error("The checkbox value did not change");
   }
+  const panEndX =
+    action === "camera-panels" &&
+    panFrame + 1 === GUI_STRESS_WORKLOAD.camera.panFrames
+      ? await cameraPosition(current.client)
+      : undefined;
   let sampledAnimationTime: number | undefined;
   if (action === "animation") {
     sampledAnimationTime = (await current.client.inspect()).controllers?.find(
@@ -930,6 +942,7 @@ export async function step(action: Action, cycle = 0) {
     controlValueChanged,
     callbackRevision: callbackRevisions.at(-1),
     sampledAnimationTime,
+    panEndX,
     revision,
     layoutEpoch,
     themeIndex,
@@ -1090,10 +1103,6 @@ export async function capture() {
   });
   sequence = captured.sequence;
   const statistics = await renderDiagnostics(host)!.statistics();
-  const bytes = new Uint8Array(captured.pixels);
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
   return {
     width: captured.view.binding.viewport.width,
     height: captured.view.binding.viewport.height,
@@ -1117,7 +1126,7 @@ export async function capture() {
     drawCalls: captured.drawCalls,
     triangles: captured.triangles,
     failedDrawCalls: captured.failedDrawCalls,
-    pixels: btoa(binary),
+    pixels: new Uint8Array(captured.pixels).toBase64(),
     statistics: JSON.parse(
       JSON.stringify(statistics, (_, value) =>
         typeof value === "bigint" ? String(value) : value,

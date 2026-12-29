@@ -35,7 +35,7 @@ use std::rc::Rc;
 
 use super::super::canvas::paint::CanvasPaintBlocks;
 use super::box_records::{
-    GUI_SECTION_FLAGS, clipped_bounds, hash_painted_box_inputs, painted_box_records,
+    GUI_SECTION_FLAGS, clipped_bounds, hash_painted_box_inputs, write_painted_box,
 };
 use super::draw_order::{GuiDrawItem, GuiDrawOrder};
 use super::records::{GuiGlyphRecord, GuiRecordKind, GuiShapeRecord};
@@ -318,8 +318,9 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
                     lanes,
                 )
             };
-            let generate = || {
-                let mut records = painted_box_records(
+            let generate = |records: &mut Vec<GuiShapeRecord>| {
+                write_painted_box(
+                    records,
                     style,
                     size,
                     corner_radius,
@@ -348,8 +349,7 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
                         % GUI_SECTION_FLAGS
                         + sections as f32 * GUI_SECTION_FLAGS;
                 }
-                let bounds = shape_bounds(&records, clip);
-                (records, bounds)
+                shape_bounds(records, clip)
             };
             let key = PrimitiveKey {
                 entity: self.entity,
@@ -363,7 +363,7 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
                         let hash = hash();
                         if cached.hash != hash {
                             cached.hash = hash;
-                            (cached.records, cached.bounds) = generate();
+                            cached.bounds = generate(&mut cached.records);
                             cached.volatile_until = self.frame + VOLATILE_FRAMES;
                             stats.statistics.gui_rebuilds += 1;
                         }
@@ -374,7 +374,8 @@ impl<D: RenderDevice> GuiBatchRenderCache<D> {
                 Entry::Vacant(entry) => {
                     stats.statistics.gui_hashes += 1;
                     stats.statistics.gui_rebuilds += 1;
-                    let (records, bounds) = generate();
+                    let mut records = Vec::new();
+                    let bounds = generate(&mut records);
                     entry.insert(CachedPrimitiveGeometry {
                         hash: hash(),
                         revision: paint.revision,

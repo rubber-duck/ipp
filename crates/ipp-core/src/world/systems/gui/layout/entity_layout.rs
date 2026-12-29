@@ -1,5 +1,7 @@
 use super::update::evaluate;
-use crate::systems::canvas::{CanvasGeometry, logical_extent};
+use crate::systems::canvas::{
+    CanvasGeometry, CanvasTarget, logical_extent, prepare_constrained_geometry,
+};
 use crate::systems::gui::local::controls::identity::component_incarnation;
 use crate::systems::{SystemCommitContext, SystemRuntimeAccess};
 use crate::{ComponentValue, EntityId, OutputRef, WorldRef};
@@ -70,6 +72,22 @@ pub struct GuiEntityLayoutStatistics {
     pub total: GuiEntityLayoutWork,
 }
 
+/// Only the last constraint is retained. An overlay measured at several
+/// widths may depend on the first result when choosing its side.
+pub(super) struct GuiTextConstraint {
+    pub width: f32,
+    pub repeated: bool,
+}
+
+/// Geometry invalidation within one update. A measurement already made while
+/// checking a text edit is reusable in a subsequent reflow at the same width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuiGeometryChange {
+    Dirty,
+    RetainedText,
+    MeasuredText,
+}
+
 pub(in crate::world::systems) struct GuiEntityLayoutView {
     pub revision: u64,
     pub extent: [f32; 2],
@@ -78,7 +96,7 @@ pub(in crate::world::systems) struct GuiEntityLayoutView {
     /// Shared background paint rectangles in each participating entity's local space.
     pub joined_backgrounds: BTreeMap<EntityId, [f32; 4]>,
     pub geometry: BTreeMap<(EntityId, u16), Option<CanvasGeometry>>,
-    pub text_constraints: BTreeMap<EntityId, f32>,
+    pub(super) text_constraints: BTreeMap<EntityId, GuiTextConstraint>,
     pub control_labels:
         BTreeMap<EntityId, super::super::presentation::measurement::GuiControlLabel>,
     /// Scroll geometry and normalized positions written to the controls' fields.
@@ -96,7 +114,7 @@ pub(super) struct GuiEntityLayoutState {
     /// Controls whose fields changed; their scope reflows only if what their
     /// measurement reads changed.
     label_dirty: BTreeSet<EntityId>,
-    geometry_dirty: BTreeSet<EntityId>,
+    geometry_dirty: BTreeMap<EntityId, GuiGeometryChange>,
     structure_dirty: bool,
     resources_dirty: bool,
     initialized: bool,
@@ -171,7 +189,7 @@ impl GuiEntityLayoutState {
                 | ComponentValue::CANVAS_BITMAP
                 | ComponentValue::CANVAS_HTML
         ) {
-            self.geometry_dirty.insert(entity);
+            self.geometry_dirty.insert(entity, GuiGeometryChange::Dirty);
         }
     }
 
@@ -186,7 +204,12 @@ impl GuiEntityLayoutState {
         }
         for (entity, component) in context.changed_components() {
             let retained = context.retains_component(entity, component);
-            if label_input(component) && !retained {
+            if component == ComponentValue::CANVAS_TEXT && retained {
+                // A structural or numeric edit in the same frame wins.
+                self.geometry_dirty
+                    .entry(entity)
+                    .or_insert(GuiGeometryChange::RetainedText);
+            } else if label_input(component) && !retained {
                 self.dirty.insert(entity);
             } else {
                 self.dirty(entity, component);
@@ -243,13 +266,16 @@ impl GuiEntityLayoutState {
         match extent {
             None => self.view = None,
             Some((extent, density)) => {
-                let previous = self.view.as_ref();
-                if initial
+                let reflow = initial
                     || self.resources_dirty
                     || dirty
                     || overlays_moved
-                    || previous.is_none_or(|view| view.extent != extent || view.density != density)
-                {
+                    || self
+                        .view
+                        .as_ref()
+                        .is_none_or(|view| view.extent != extent || view.density != density);
+
+                if reflow || (!self.geometry_dirty.is_empty() && !self.refresh_text(context)) {
                     self.revision = self
                         .revision
                         .checked_add(1)
@@ -258,7 +284,7 @@ impl GuiEntityLayoutState {
                         context,
                         extent,
                         density,
-                        previous.map(Arc::as_ref),
+                        self.view.as_deref(),
                         &self.geometry_dirty,
                         self.resources_dirty,
                         self.revision,
@@ -266,10 +292,31 @@ impl GuiEntityLayoutState {
                         reveal.as_ref(),
                     );
                     self.statistics.latest.accumulate(view.work);
-                    self.statistics.total.accumulate(view.work);
                     self.view = Some(Arc::new(view));
                     self.evaluated = true;
                 }
+
+                #[cfg(feature = "checked-invariants")]
+                if !self.evaluated && !self.geometry_dirty.is_empty() {
+                    let view = self.view.as_deref().unwrap();
+                    let whole = evaluate(
+                        context,
+                        extent,
+                        density,
+                        Some(view),
+                        &self.geometry_dirty,
+                        true,
+                        self.revision,
+                        gui,
+                        None,
+                    );
+                    assert_eq!(view.placements, whole.placements);
+                    assert_eq!(view.geometry, whole.geometry);
+                    assert_eq!(view.joined_backgrounds, whole.joined_backgrounds);
+                    assert_eq!(view.scrolls, whole.scrolls);
+                }
+
+                self.statistics.total.accumulate(self.statistics.latest);
             }
         }
         self.dirty.clear();
@@ -277,6 +324,78 @@ impl GuiEntityLayoutState {
         self.structure_dirty = false;
         self.resources_dirty = false;
         self.initialized = true;
+    }
+
+    /// Refresh the measured glyph runs without changing the placement revision.
+    /// Canvas already tracks the edited leaves independently. Its patch walk
+    /// will use the new geometry, including the usual bounds and hit checks.
+    fn refresh_text(&mut self, context: &SystemRuntimeAccess<'_>) -> bool {
+        let Some(view) = self.view.as_mut().and_then(Arc::get_mut) else {
+            return false;
+        };
+
+        let world = &*context.world;
+        let component = ComponentValue::CANVAS_TEXT;
+
+        for (&entity, change) in &mut self.geometry_dirty {
+            let Some(constraint) = view.text_constraints.get(&entity) else {
+                return false;
+            };
+            if *change != GuiGeometryChange::RetainedText || constraint.repeated {
+                return false;
+            }
+            let Some(incarnation) = component_incarnation(&world.state, entity, component) else {
+                return false;
+            };
+            let Some(slot) = view.geometry.get_mut(&(entity, component)) else {
+                return false;
+            };
+            let Some(CanvasGeometry::Glyphs {
+                size: old,
+                ..
+            }) = slot.as_ref()
+            else {
+                return false;
+            };
+
+            let Some(
+                next @ CanvasGeometry::Glyphs {
+                    size: new,
+                    ..
+                },
+            ) = prepare_constrained_geometry(
+                world,
+                context.asset_resources(),
+                CanvasTarget {
+                    entity,
+                    component,
+                    incarnation,
+                },
+                constraint.width,
+            )
+            else {
+                return false;
+            };
+
+            // A fixed box overrides both natural axes in visit_box. For other
+            // boxes insist on exactly the same intrinsic measurement.
+            let stable = *old == new
+                || world
+                    .components
+                    .gui_layout(entity.index() as usize)
+                    .is_some_and(|style| style.width >= 0.0 && style.height >= 0.0);
+
+            *slot = Some(next);
+            *change = GuiGeometryChange::MeasuredText;
+            self.statistics.latest.text_measurements += 1;
+
+            // A later failure can still use the freshly measured geometry in
+            // the full pass, provided its width constraint has not changed.
+            if !stable {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether an overlay's placement inputs changed since the last pass: it
@@ -377,3 +496,7 @@ impl crate::WorldContext<'_> {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "entity_layout_tests.rs"]
+mod tests;

@@ -259,6 +259,8 @@ export async function workerObserverDelivery(
         })),
       };
     } else {
+      const release = await fetch(new URL("/?observer=resume", urls.origin));
+      if (!release.ok) throw new Error("Could not resume stalled observer");
       result = await failed!;
     }
     if (!/congestion|capacity/i.test(result.reason))

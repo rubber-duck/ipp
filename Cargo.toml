@@ -112,3 +112,10 @@ panic = "abort"
 [profile.wasm-dev]
 inherits = "dev"
 debug = false
+
+# The integration suites render through this Host for thousands of frames.
+# Keep development assertions, overflow checks and incremental compilation.
+[profile.gles-test]
+inherits = "dev"
+opt-level = 2
+debug = false

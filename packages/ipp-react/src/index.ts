@@ -12,6 +12,8 @@ export type {
   ReactCompositionHost,
 } from "./composition/attached-world.js";
 
+export { signal, useSignal, useSignalValue, type Signal } from "./signals.js";
+
 export { CanvasWorld } from "./canvas/world.js";
 export type {
   CanvasWorldHandle,

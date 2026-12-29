@@ -694,6 +694,57 @@ fn text_edits_rebuild_the_run_and_update_its_demand() {
 }
 
 #[test]
+fn edits_reuse_glyph_records_and_release_excess_capacity() {
+    let (_, mut atlas, mut world) = setup();
+    let style = style(1);
+    let mut label = glyphs(&[1, 2, 1, 2, 1, 2, 1, 2]);
+    let first = text_run(1, &style, &label);
+    world.publish_twice(&mut atlas, &[(first, BAND_32_HEIGHT)], &[]);
+    assert_eq!(world.populate(&mut atlas, 20), 2);
+    assert!(world.draw(&atlas, &first).0);
+    let batch = &world
+        .cache
+        .run(first.entity, style.identity)
+        .unwrap()
+        .batches[0];
+    let allocation = batch.records.as_ptr();
+    let revision = batch.revision;
+
+    label.truncate(3);
+    label[0].position[0] = 2.0;
+    let shorter = text_run(1, &style, &label);
+    world.publish(&mut atlas, &[(shorter, BAND_32_HEIGHT)], &[]);
+    assert!(world.draw(&atlas, &shorter).0);
+    let batch = &world
+        .cache
+        .run(shorter.entity, style.identity)
+        .unwrap()
+        .batches[0];
+    assert_eq!(batch.records.as_ptr(), allocation);
+    assert!(batch.revision > revision);
+    assert_eq!(batch.records.len(), 3);
+    assert!(batch.records[0].rect[0] > 1.0);
+
+    label.resize(600, label[0]);
+    let long = text_run(1, &style, &label);
+    world.publish(&mut atlas, &[(long, BAND_32_HEIGHT)], &[]);
+    assert!(world.draw(&atlas, &long).0);
+    assert_eq!(world.batch_lengths(&long), [256, 256, 88]);
+
+    let short = text_run(1, &style, &label[..1]);
+    world.publish(&mut atlas, &[(short, BAND_32_HEIGHT)], &[]);
+    assert!(world.draw(&atlas, &short).0);
+    let batches = &world
+        .cache
+        .run(short.entity, style.identity)
+        .unwrap()
+        .batches;
+    assert_eq!(batches.len(), 1);
+    assert!(batches[0].records.capacity() <= 16);
+    assert_eq!(batches[0].records.len(), 1);
+}
+
+#[test]
 fn whitespace_glyphs_need_no_entries_and_emit_no_quads() {
     let (device, mut atlas, mut world) = setup();
     let style = style(1);
@@ -1275,6 +1326,27 @@ fn overlapping_glyphs_of_different_colours_keep_painter_order_across_pages() {
         "the third glyph paints over the second"
     );
     assert_eq!(world.batch_lengths(&run), [1, 2, 1]);
+
+    // Rebuild using the same slots with reversed page order and mirrored
+    // corners. The overlap barrier still applies in screen coordinates.
+    for glyph in &mut glyphs {
+        glyph.glyph_id = 3 - glyph.glyph_id;
+    }
+    let mirrored = CanvasPrimitiveStyle {
+        position: [6., 0.],
+        scale: [-1., 1.],
+        ..style
+    };
+    let run = text_run(1, &mirrored, &glyphs);
+    world.publish(&mut atlas, &[(run, BAND_32_HEIGHT)], &[]);
+    assert!(world.draw(&atlas, &run).0);
+    assert_eq!(world.batch_lengths(&run), [1, 2, 1]);
+    assert_eq!(
+        &device.borrow().sampled_pages[3..],
+        &[pages[1], pages[0], pages[1]]
+    );
+    let first = world.cache.batch_records(run.entity, mirrored.identity, 0)[0];
+    assert!(first.rect[0] > first.rect[2]);
 }
 
 #[test]

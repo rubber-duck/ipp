@@ -14,6 +14,7 @@ import {
   useReducedMotionPreference,
   useWorldReducedMotion,
 } from "./preferences.js";
+import type { GuiSkinDefinition } from "./skin-types.js";
 import { useSkinSelection } from "./skin-selection.js";
 import { SkinThemes, skinAppearance } from "./skin.js";
 import { Resources } from "../resources.js";
@@ -50,7 +51,14 @@ export interface SkinProviderProps {
    */
   readonly reducedMotion?: boolean;
   readonly appearance?: GuiKitAppearance;
-  readonly skin?: import("./skin-types.js").GuiSkinDefinition;
+  readonly skin?: GuiSkinDefinition;
+  /**
+   * Keep these skins ready for repeated selection within this provider.
+   * Keep button selection watches for their variants and retain immutable
+   * bundles after first use, shared by stable `assets` function identity.
+   * Omit to release inactive bundles and observe only active variants.
+   */
+  readonly retainSkins?: readonly GuiSkinDefinition[];
   /** Stable id when several independent skins share a World. */
   readonly id?: string;
   readonly children?: ReactNode;
@@ -71,6 +79,7 @@ export function SkinProvider({
   reducedMotion,
   appearance,
   skin,
+  retainSkins,
   id,
   children,
 }: SkinProviderProps) {
@@ -79,7 +88,7 @@ export function SkinProvider({
   const container = useContext(AttachmentContext);
   const world = useOptionalWorld();
   const scopeId = useEntityId(id);
-  const selection = useSkinSelection(scopeId, skin);
+  const selection = useSkinSelection(scopeId, skin, retainSkins);
   const activeSkin = selection.selected?.skin;
   const plots = useMemo(
     () =>
@@ -110,6 +119,11 @@ export function SkinProvider({
     iconFont: iconFont ?? outer?.iconFont ?? font ?? outer?.font,
     fontSize: fontSize ?? outer?.fontSize,
     reducedMotion: observedMotion ?? reducedMotion ?? outer?.reducedMotion,
+    retainedSkins:
+      retainSkins ??
+      (!selected && outer?.container === container
+        ? outer.retainedSkins
+        : undefined),
     appearance:
       selected ??
       (outer?.container === container ? outer.appearance : undefined),
@@ -139,6 +153,7 @@ export function SkinProvider({
       fontSize: resolved.fontSize!,
       reducedMotion: resolved.reducedMotion,
       appearance: resolved.appearance!,
+      retainedSkins: resolved.retainedSkins,
       container,
     }),
     [
@@ -149,6 +164,7 @@ export function SkinProvider({
       resolved.fontSize,
       resolved.reducedMotion,
       resolved.appearance,
+      resolved.retainedSkins,
       container,
     ],
   );

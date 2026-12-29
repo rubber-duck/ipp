@@ -1,4 +1,5 @@
 /** Hover wheel policy through real transport, surface mapping and completed pixels. */
+import type { PaintImage } from "../support/paint-types.js";
 import { createRef } from "react";
 import type { Client, HostClientBase, RootBinding } from "@ipp/client";
 import {
@@ -78,13 +79,7 @@ export async function guiSliderWheel(
     knob: createRef<GuiControlHandle>(),
     range: createRef<GuiControlHandle>(),
   };
-  const images: {
-    label: string;
-    width: number;
-    height: number;
-    pixels: number[];
-    sequence: bigint;
-  }[] = [];
+  const images: PaintImage[] = [];
   const report: string[] = [];
   let binding: RootBinding | undefined;
   let slider = 5,
@@ -272,7 +267,7 @@ export async function guiSliderWheel(
                 label: `${label}-${suffix}`,
                 width: 400,
                 height: 400,
-                pixels: Array.from(new Uint8Array(capture.pixels)),
+                pixels: new Uint8Array(capture.pixels),
                 sequence: capture.sequence,
               });
               return new Uint8Array(capture.pixels);

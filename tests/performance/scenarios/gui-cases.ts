@@ -56,6 +56,18 @@ export function isSpatialCase(name: string) {
   return spatialCases.includes(chartCaseName(name));
 }
 
+export function isScheduledInput(name: string) {
+  return name === "react-input-shared" || name === "react-input-worker";
+}
+
+export function isContinuousInput(name: string) {
+  return name === "react-input-load" || isScheduledInput(name);
+}
+
+export function isPacedInput(name: string) {
+  return name === "react-input-paced" || isContinuousInput(name);
+}
+
 export const projections = ["canvas", "flat", "cylinder", "sphere"] as const;
 export type Projection = (typeof projections)[number];
 export interface BoardCase {
@@ -92,7 +104,10 @@ export function guiCases(config: {
     assert.ok(isGallerySkin(theme), "Unknown GUI theme " + theme);
     for (const projection of selected) {
       for (const name of names) {
-        if (isSpatialCase(name)) {
+        if (name === "world-orbit") {
+          if (projection === selected[0])
+            result.push({ name, theme, projection: "flat" });
+        } else if (isSpatialCase(name)) {
           if (projection === selected[0])
             result.push({ name, theme, projection: "canvas" });
         } else if (

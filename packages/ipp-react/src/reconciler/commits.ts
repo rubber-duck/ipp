@@ -38,6 +38,7 @@ export interface ReactCommitStatus {
 }
 
 export class ReactWorldCommits {
+  fenceBindings: (() => void) | undefined;
   readonly fieldWatches: ReactFieldWatches;
   private statusSnapshot: ReactCommitStatus = { status: "idle" };
   private readonly statusListeners = new Set<() => void>();
@@ -163,6 +164,7 @@ export class ReactWorldCommits {
       (error) => this.report(error),
     );
     void client.closed?.then(({ reason }) => {
+      this.fenceBindings?.();
       this.fatal = reason;
       this.publishStatus({ status: "closed" });
       this.closing = true;
@@ -336,6 +338,7 @@ export class ReactWorldCommits {
    * callbacks, assets and animations are fenced.
    */
   fence(): void {
+    this.fenceBindings?.();
     this.fieldWatches.fence();
     this.publishStatus({ status: "closed" });
     this.closing = true;
@@ -412,6 +415,7 @@ export class ReactWorldCommits {
     if (this.client.closure) throw this.client.closure.reason;
     if (this.fatal) throw this.fatal;
     if (this.client.session !== this.session) {
+      this.fenceBindings?.();
       this.fatal = new Error("Session replacement requires a new React root");
       throw this.fatal;
     }
@@ -436,6 +440,7 @@ export class ReactWorldCommits {
       // Without an outcome we cannot know what applied. Never guess records
       // or replay an ambiguously completed batch.
       this.fatal = error instanceof Error ? error : new Error(String(error));
+      this.fenceBindings?.();
       this.unknownOutcome = this.fatal;
       throw this.fatal;
     }
@@ -777,6 +782,7 @@ export class ReactWorldCommits {
         interrupted,
         uncertain: () => this.resetUncertain(commands),
         fatal: (error) => {
+          this.fenceBindings?.();
           this.fatal = error;
         },
       });

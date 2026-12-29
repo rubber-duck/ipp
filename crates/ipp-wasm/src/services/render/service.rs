@@ -10,7 +10,7 @@ use ipp_protocol::host::presentation::{PresentationError, PresentationSurface};
 use ipp_render_gl::{RenderError, RenderService, WebGlRenderDevice};
 
 #[cfg(feature = "instrumentation")]
-use super::exports::{read, update};
+use super::exports::update;
 
 #[link(wasm_import_module = "ipp_presentation")]
 unsafe extern "C" {
@@ -29,18 +29,7 @@ pub(crate) struct RenderSurfaceService {
     context: u64,
     /// Packed record export and the totals it accumulates across renders.
     pub(super) statistics: super::statistics::RenderStatisticsRecord,
-    /// World of the last completed render, whose records a capture reads.
-    rendered_world: Option<ipp_core::WorldId>,
-    /// Reused scratch for the records export.
-    surface_cache_diagnostics: Vec<ipp_render_gl::SurfaceCacheDiagnostic>,
-    /// Packed [`SURFACE_CACHE_RECORD_WORDS`]-word records, built when read.
-    surface_cache_records: Vec<u32>,
 }
-
-/// Words per exported Surface cache record: entity low and high words,
-/// presentation code, band, width, height, repaints, reuses, World time of the
-/// last repaint in milliseconds, and resident bytes.
-const SURFACE_CACHE_RECORD_WORDS: usize = 12;
 
 impl RenderSurfaceService {
     #[cfg(feature = "instrumentation")]
@@ -135,9 +124,6 @@ impl RenderSurfaceService {
             height: 1,
             context: 0,
             statistics: super::statistics::RenderStatisticsRecord::new(),
-            rendered_world: None,
-            surface_cache_diagnostics: Vec::new(),
-            surface_cache_records: Vec::new(),
         })
     }
 
@@ -229,55 +215,8 @@ impl RenderSurfaceService {
         self.renderer.set_asset_context_active(false);
         host.flush_resource_lifecycle();
         self.active = false;
-        self.rendered_world = None;
+        self.statistics.detach();
         Ok(())
-    }
-
-    /// Build the records export for the World of the last completed render.
-    pub(super) fn statistics_words(&mut self) -> &[u32] {
-        self.statistics.fill(self.renderer.statistics())
-    }
-
-    pub(super) fn surface_record_count(&self) -> usize {
-        self.surface_cache_records.len()
-    }
-
-    pub(super) fn surface_cache_records(&mut self) -> &[u32] {
-        self.surface_cache_records.clear();
-        let Some(world) = self.rendered_world else {
-            return &self.surface_cache_records;
-        };
-
-        self.surface_cache_diagnostics.clear();
-        self.renderer
-            .surface_cache_diagnostics(world, &mut self.surface_cache_diagnostics);
-
-        for diagnostic in &self.surface_cache_diagnostics {
-            let entity = diagnostic.entity.to_bits();
-            let painted_at_ms = (diagnostic.painted_at * 1_000.0)
-                .round()
-                .clamp(0.0, f64::from(u32::MAX)) as u32;
-            self.surface_cache_records.extend([
-                entity as u32,
-                (entity >> 32) as u32,
-                diagnostic.presentation.code(),
-                u32::from(diagnostic.band),
-                diagnostic.size[0],
-                diagnostic.size[1],
-                diagnostic.repaints,
-                diagnostic.reuses,
-                painted_at_ms,
-                diagnostic.resident_bytes,
-                diagnostic.capacity[0],
-                diagnostic.capacity[1],
-            ]);
-        }
-
-        debug_assert_eq!(
-            self.surface_cache_records.len(),
-            self.surface_cache_diagnostics.len() * SURFACE_CACHE_RECORD_WORDS
-        );
-        &self.surface_cache_records
     }
 
     pub(crate) fn prepare(
@@ -326,8 +265,9 @@ impl RenderSurfaceService {
                 message: "selected camera is invalid".into(),
             });
         }
-        self.statistics.accumulate(self.renderer.statistics());
-        self.rendered_world = Some(output.world().id());
+
+        self.statistics
+            .accumulate(output.world().id(), self.renderer.statistics());
         if let Some(pixels) = pixels {
             // SAFETY: The exclusive slice stays live for this synchronous import.
             // The worker copies exactly length bytes, retains no pointer and must
@@ -360,14 +300,6 @@ fn presentation_failure(error: RenderError) -> HostPresentationFailure {
     }
 }
 
-/// Shadow submissions for the opt-in benchmark, separate from main-pass draws.
-// SAFETY: Unique diagnostic symbol; owned scalar under exclusive Host access.
-#[cfg(feature = "instrumentation")]
-#[unsafe(no_mangle)]
-pub extern "C" fn ipp_profile_shadow_draw_calls() -> u32 {
-    read(|presentation| presentation.renderer.statistics().shadow_draw_calls)
-}
-
 /// Testing override of this context's renderer-owned glyph atlas bounds: its
 /// resident page budget and the Host frames a page without demand stays
 /// resident. Limits survive context loss.
@@ -382,20 +314,6 @@ pub extern "C" fn ipp_render_set_glyph_atlas_limits(max_pages: u32, idle_page_fr
                 max_pages: max_pages as usize,
                 idle_page_frames: u64::from(idle_page_frames),
             });
-        Ok(())
-    })
-}
-
-/// Testing override of the renderer-owned Surface cache image budget on this
-/// context. Zero disables caching; the budget survives context loss.
-// SAFETY: Unique symbol; scalar argument and exclusive access to owned renderer state.
-#[cfg(feature = "instrumentation")]
-#[unsafe(no_mangle)]
-pub extern "C" fn ipp_render_set_surface_cache_budget(bytes: u32) -> u32 {
-    update(|presentation, _host| {
-        presentation
-            .renderer
-            .set_surface_cache_budget(bytes as usize);
         Ok(())
     })
 }

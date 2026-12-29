@@ -20,6 +20,14 @@ pub(crate) mod statistics;
 ))]
 mod profiling;
 
+#[cfg(all(
+    feature = "instrumentation",
+    feature = "webgpu",
+    not(feature = "render"),
+    target_arch = "wasm32"
+))]
+mod webgpu_profiling;
+
 #[cfg(target_arch = "wasm32")]
 mod exports;
 

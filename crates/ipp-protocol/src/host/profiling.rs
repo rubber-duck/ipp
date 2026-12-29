@@ -183,6 +183,14 @@ pub enum ProfileGpuScope {
     CacheRepaint,
     /// Surface composition pass.
     Composite,
+    /// Camera render pass, including any geometry and Surfaces composed together.
+    Camera,
+    /// Canvas render pass without a fused Camera.
+    Canvas,
+    /// Depth or shadow-map generation for a light.
+    Shadow,
+    /// Generation of a reusable projected path mask.
+    PathMask,
 }
 
 /// GpuWorld diagnostic metadata.

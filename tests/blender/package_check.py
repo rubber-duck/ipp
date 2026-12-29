@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -15,7 +16,8 @@ def main():
     binary = os.environ.get("BLENDER_BIN") or shutil.which("blender")
     if not binary:
         raise SystemExit("Blender 5.3 is required")
-    archive = ROOT / "target/blender/ipp_blender-0.1.0-linux-x64.zip"
+    target = "macos-arm64" if platform.system() == "Darwin" else "linux-x64"
+    archive = ROOT / f"target/blender/ipp_blender-0.1.0-{target}.zip"
     evidence = ROOT / "target/integration-artifacts/blender-package"
     evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ipp-blender-package-") as temporary:

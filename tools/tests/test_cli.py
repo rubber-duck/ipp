@@ -705,6 +705,51 @@ class PlanningTests(unittest.TestCase):
             },
         )
 
+    def test_prebuilt_node_clients_leave_the_cargo_slot_free(self):
+        tasks = catalog()
+        entries = [
+            task
+            for task in tasks.values()
+            if task.id.startswith(
+                (
+                    "test:datasets:",
+                    "test:asset-exports:",
+                    "test:plots:",
+                    "test:gui:flow-native",
+                )
+            )
+            and task.command[0] == os.environ.get("NODE_BIN", "node")
+        ]
+        self.assertTrue(entries)
+        for task in entries:
+            with self.subTest(entry=task.id):
+                self.assertNotIn("rust", task.requirements)
+                self.assertNotIn("wasm", task.requirements)
+                requirements = {
+                    r
+                    for step in select(tasks, [task.id])
+                    if step.id != task.id
+                    for r in step.requirements
+                }
+                self.assertIn("rust", requirements)
+                # Native GPU export uses a browser for input and renders via GLES.
+                if "browser" in task.requirements and "gles" not in task.requirements:
+                    self.assertIn("wasm", requirements)
+
+    def test_protocol_clients_share_one_cargo_prerequisite(self):
+        selected = plan(
+            "regression", "--suite", "client", "--only", "test:composed-queries:client"
+        )
+        prerequisite = "build:protocol-client-tools"
+        tools = [task for task in selected.tasks if task.id == prerequisite]
+        self.assertEqual(len(tools), 1)
+        self.assertIn("rust", tools[0].requirements)
+        clients = [task for task in selected.tasks if prerequisite in task.dependencies]
+        self.assertEqual(len(clients), 10)
+        for task in clients:
+            with self.subTest(entry=task.id):
+                self.assertNotIn("rust", task.requirements)
+
     def test_manifest_entries_build_the_current_host_wire_driver(self):
         for entry in (
             "test:lifecycle:manifest-codec",
@@ -714,8 +759,14 @@ class PlanningTests(unittest.TestCase):
                 selected = plan("regression", "--only", entry)
                 self.assertEqual(
                     {task.id for task in selected.tasks},
-                    {"build:client", "build:presentation-wire-host", entry},
+                    {
+                        "build:client",
+                        "build:presentation-wire-host",
+                        "build:protocol-client-tools",
+                        entry,
+                    },
                 )
+                self.assertNotIn("rust", selected.tasks[-1].requirements)
                 requirements = {
                     name for task in selected.tasks for name in task.requirements
                 }

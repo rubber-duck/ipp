@@ -17,6 +17,46 @@ Use `--renderer all` to rotate all three backends, or select one with `--rendere
 
 With no filters, the default sweep measures the full theme and projection matrix, then includes an empty board, each family and each open overlay on the direct Glass Canvas. Pass comma-separated `--themes`, `--projections` and `--cases` to select a cross product. The projection keys are `canvas`, `flat`, `cylinder` and `sphere`. Each selected specimen keeps its original position, size and caption. A `without-<id>` case removes the specimen and its caption. Include `all` and its `without-` case in the same run to measure the difference.
 
+## Interactive world orbit
+
+Run the `world-orbit` case on its own for a perspective camera moving through a full turn around 12 independently attached GUI Worlds. The scene uses flat Surfaces and runs once per selected skin and repetition, independent of the projection matrix. Omitting `--themes` includes Glass, Cybertron and Cartoon. Every native renderer must expose the same diagnostics endpoint and pass the same per-panel frustum assertions.
+
+```sh
+python tools/ipp.py benchmark native --scene gui-rendering --renderer gles --cases world-orbit --repetitions 1 --frames 360 --output target/performance/orbit
+```
+
+The [scene](scenarios/gui-orbit.tsx) distributes the complete kit board and its seven plots over staggered station windows. Each window has an independent React root, changing telemetry and its own position, height and yaw. The camera travels around world Y in equal angular steps. The driver rounds the requested step count up to a multiple of 360 so each run includes head-on, oblique, grazing and reverse views. The [layout](scenarios/gui-orbit-layout.ts) computes the perspective projection separately from Host picking. The font and control scale stay fixed across skins.
+
+The [driver](drivers/native-gui-orbit.ts) times three laps with production React. The first moves only the camera. Two matched laps also update every station, including hidden ones. One uses ordinary bounds and the other expands the panel bounds to keep them eligible for rendering. The order of these two laps alternates by repetition. The reported rate counts authored poses through the next completed draw, including React, transport and frame requests. Host draws can outnumber poses. Each lap records per-pose timings and draw counts, plus cumulative GPU upload and GUI allocation deltas over all intervening draws.
+
+Compare ordinary React, [signal bindings](../../packages/ipp-react/README.md#signals-and-reactive-field-bindings) and the [direct telemetry experiment](scenarios/gui-orbit-telemetry.ts) serially. All three mount the same controls in React. The bindings mode passes stable signals through `TextLine` and awaits each root’s binding acknowledgement. The experiment resolves the text entities after each World is ready and gives one client writer exclusive responsibility for those fixed, non-editable fields until teardown. It still formats all 382 values on each update, sends one batch per panel plus the camera batch, waits for all outcomes and requests a later completed draw. The driver inspects the actual text values outside the timing windows.
+
+```sh
+for mode in react bindings direct; do
+  IPP_GUI_ORBIT_UPDATES="$mode" IPP_GUI_ORBIT_PACED_LAPS=3 IPP_GUI_ORBIT_FIXED_GESTURES=1 \
+    python tools/ipp.py benchmark native --scene gui-rendering --renderer gles \
+    --hardware metal --egl-dir "$IPP_EGL_LIBRARY_DIR" --cases world-orbit \
+    --themes glass,cybertron,cartoon --projections flat \
+    --repetitions 1 --frames 360 --output "target/performance/orbit-$mode"
+done
+```
+
+`IPP_GUI_ORBIT_PACED_LAPS` adds up to eight continuous laps at 60 Hz after verification. The default is zero. Each step also sends a pointer move through the native input worker. `pointerAckMs` measures the client-observed reply independently of the concurrent panel and camera acknowledgements. Its three parts are the delay before worker dispatch (`pointerDispatchMs`), time in the worker awaiting a routing outcome (`workerAckMs`) and time until the main thread observes that reply (`deliveryMs`). All use the Node process performance clock. `routedAckMs` includes only moves that reached controls. `ackMs` waits for both input and scene updates. The Host remains uncapped. The paced samples distinguish elapsed work from completion relative to the scheduled release. The latter includes timer jitter and backlog. The driver counts every missed 16.67 ms deadline without dropping late poses. These measurements cover client-observed draw completion and exclude screen scanout.
+
+For a separate diagnostic run set `IPP_GUI_ORBIT_TRACE=1` and add `--instrumented`. After the timed and verification laps the driver traces one full rotation with the same pointer moves and telemetry as the paced workload. It captures twelve consecutive poses at a time without pacing, stops the Host capture, saves a compressed JSON file with the poses and raw `ipp-profile/1` capture and releases it before continuing. The summary lists the segments and GPU record losses. Inspect GPU availability and the CPU clock correlation in each file. Use release runs for timing and deadline counts. The diagnostic lap includes instrumentation overhead and gaps for readback.
+
+Set `IPP_GUI_ORBIT_GPU` to `off`, `frame` (default), `passes` or `all`. CPU tracing remains active in each mode. The shared allocation categories `render.draw` and `render.canvas` separate renderer work from Canvas preparation. Nested categories such as `webgpu.canvas-buffers` count separately. Allocation bytes are requested bytes, including reallocations. They do not measure retained memory. Native Metal uses command-buffer start/end and stage counters on devices that support them. Native WebGPU uses encoder timestamps where available, otherwise the earliest start and latest end of the measured passes. Both wait for measured work to finish before reading counters. A pass can contain a Camera and several direct Surfaces. Adjacent render passes may overlap. Never add their durations to derive a frame. GLES devices with elapsed queries alone need separate frame and pass runs. GL call counts apply only to the GL API. Missing, disjoint, unsupported and dropped observations carry no duration.
+
+Compare upload and allocation counters within each renderer. They count actual work, including inline Metal bindings and WebGPU queue writes. Glyph atlas counters stay zero on analytic paths without an atlas. Cumulative upload bytes retain integer precision through `Number.MAX_SAFE_INTEGER`. The start and end snapshots in each timed lap give residency and workload context for the deltas.
+
+A separate verification lap compares the projected corners with the renderer’s Surface cache modes, checks for disappearance and re-entry and compares images against the expanded-bounds control every 15 degrees. Rendering is double-sided. Frustum rejection does not count occlusion behind another object. Each head-on image must contain ink inside every specimen body. Set `IPP_GUI_ORBIT_RECORD=1` to retain every pose as a PNG in the verification lap.
+
+[Input scenarios](scenarios/gui-orbit-input.ts) aim at evaluated control bounds and reproject as the camera moves. They cover one or more actions per interactive specimen, including text composition, stale editor rejection, keyboard focus, button selection, pointer capture, drag, cancellation, scroll, virtualization, context menus and overlays. File selection uses an application-owned descriptor. Beacon clicks must hit the intended 3D mesh without applying a GUI action. The trace records time from client dispatch to the observed routing reply and the next requested frame after concurrent telemetry writes. These timings include client scheduling and omit platform input acquisition and display scanout. Use the existing paced pixel trace for pressed-state presentation timing.
+
+When comparing control values and pixels across runs, set `IPP_GUI_ORBIT_FIXED_GESTURES=1` for every run. The verification lap holds the camera at each target angle during the gesture while continuing telemetry writes. By default it also advances the camera slightly during each event. A drag can then land on a different value when the camera and input arrive in different Host turns. Neither option changes the timed laps.
+
+The output directory contains per-skin lap samples, evaluated targets, input outcomes, culling decisions, image differences and captures. For additional isolated overlays, select the [open cases](scenarios/gui-cases.ts) alongside the orbit using `--cases` with `--projections flat`.
+
 ## Workloads
 
 | Family | Specimens |
@@ -36,6 +76,59 @@ With no filters, the default sweep measures the full theme and projection matrix
 Window-wide overlays have separate cases so they can be measured open without obscuring the mixed board. They include `command-open`, `confirmation-open`, `dialog-open`, `drawer-open`, `popover-open`, `context-menu-open`, `tooltip-open`, `hover-card-open`, `trigger-menu-open` and `toast-stack`. Hover, secondary-click and caret-triggered cases use native input before timing and verify the overlay became visible.
 
 Optional spatial chart cases select one chart-only camera at its native 960 × 760 resolution per theme. They run once per selected theme independently of the board projection. Select `3d-grid-bars`, `3d-single-row`, `3d-height-surface`, `3d-point-plot` and `3d-variable-pie` explicitly. The GUI score includes only 2D plots.
+
+The optional `react-sparse` and `react-bulk` cases refresh a 24-row, five-column DataGrid. Each render constructs fresh row objects with stable keys. Sparse updates change one cell and bulk updates change all 120. Run both cases on the same renderer and projection.
+
+```sh
+python tools/ipp.py benchmark native --scene gui-rendering --renderer gles --themes glass --projections canvas --cases react-sparse,react-bulk --repetitions 3 --output target/performance/react-grid
+```
+
+After steady redraw and two warm-ups, each case measures 64 consecutive React renders through acknowledged command batches and a newer completed presentation containing the grid Canvas. Each edit must emit the expected number of CanvasText writes and reach pending and ready commit states. GPU readbacks outside timing verify visible changes in every edited cell and unchanged pixels in the other cells, allowing up to eight levels of drift per RGB channel. The moving redraw marker is outside the grid.
+
+Read `dynamic.updateToFrameMs` and `dynamic.commitMs` for end-to-end and commit latency. The `dynamic.react` object records p50 and p95 for the synchronous render call, time from render start to the first batch, summed Batch API round trips and time from commit to completed presentation. The first two intervals overlap. Batch timing includes encoding, transport, Host processing and decoding. Raw samples include logical command and batch counts, the observed commit statuses and deltas for the number of declarations visited (`described`) and components compared against acknowledged fields (`compared`). The benchmark runs one client per process to isolate these counters. Use release measurements to compare timings. Add `--instrumented` for separate Host CPU and GPU traces on GLES, Metal or WebGPU. React update profiles also include stage totals and allocation counters for the entire edit loop. Check the dropped event and GPU record counts before interpreting the bounded timeline.
+
+### Physical input latency
+
+Compare input on the React thread and the independent native input worker under the same continuous load. The direct Glass Canvas supports a separate pixel timing run. The two commands below alternate case order across repetitions, starting each case with a fresh Host.
+
+```sh
+python tools/ipp.py benchmark native --scene gui-rendering --renderer gles --themes glass --projections canvas --cases react-input-shared,react-input-worker --repetitions 3 --output target/performance/scheduled-input
+IPP_GUI_SKIP_INPUT_TRACE=1 python tools/ipp.py benchmark native --scene gui-rendering --renderer gles --themes glass --projections canvas --cases react-input-shared,react-input-worker --repetitions 3 --output target/performance/scheduled-input-throughput
+```
+
+Both cases run production React with one outstanding grid batch. Each edit must emit exactly 120 writes in one batch and report pending then ready. The shared case sends on the React connection. The worker case opens the independent input connection before the steady redraw window. An absolute clock schedules each press seven frames plus one sixteenth of a frame apart at 60 Hz. The initial offset advances three milliseconds per repetition. Release is due 35 ms after the planned press even if the actual press is late. Each case must arm both edges before the press deadline and dispatch them in order. A missed arm fails the trial instead of shifting the next deadline. The synthetic source can schedule input independently of React. A platform event that reaches a blocked application thread first can already be late.
+
+Use `IPP_GUI_INPUT_CLICKS=16` for a short run of the two scheduled cases. The default 64 measured clicks span four complete phase sweeps. The no-trace control omits per-draw readback while retaining the untimed before and after captures. Read `dynamic.input.load` for completed batches, elapsed time and achieved throughput including warm-up. The comparison CSV uses the median of each run's reported rates and percentiles.
+
+The earlier workloads remain available for comparison.
+
+```sh
+python tools/ipp.py benchmark native --scene gui-rendering --renderer gles --themes glass --projections canvas --cases react-input-paced,react-input-load --repetitions 1 --output target/performance/paced-input
+```
+
+- `react-input-paced` sends a press when the first 120-cell batch goes out and releases after the press reply. This deliberately includes an acknowledgement round trip in the simulated hold.
+- `react-input-load` continuously rebuilds the grid on an independent loop with one outstanding batch. Dispatch varies over a 17 ms window. A 35 ms timer requests release independently of the press reply. The actual hold includes scheduling delay. Read `dynamic.input.load` for achieved batch throughput. The batch and click streams have different lengths.
+- `react-input` retains the uncapped development comparison with the ordinary routing policy. All four paced cases opt the physical context into `presentedPointerEdges`. Applications using `host.input.open(view, { presentedPointerEdges: true })` accept earlier settlement against the previous successfully drawn Canvas. Keep ordinary routing for scene handoff. See [physical input semantics](../../docs/architecture/gui.md).
+
+Each case verifies ordered delivery, alternating uncontrolled checkbox callbacks, acknowledged grid changes, commit status and capture regions. One untimed click and two warm-ups precede the measured clicks. The driver still requests a later frame for confirmation. Its response is never used as the time of the first changed pixels.
+
+On a direct Canvas with any native renderer the test Host records a bounded CSV of validated draw sequences, publication identities, monotonic timestamps and a fingerprint of the 16 × 16 checkbox interior. The driver learns both idle states from the initial and warm-up frames, requires a contiguous sequence and checks the first matching change against the later confirmation. The trace is specific to this isolated checkbox. An intermediate press can disappear if both edges take effect on one draw. Check `pressedSeparately` before interpreting feedback as a distinct pressed state. A synchronous read bounds offscreen readiness from above and can slow the measured workload. It excludes device input, composition, scanout and panel delay. Other projections report client timings only.
+
+Read `dynamic.input` in the run report or the per-case samples. The intervals overlap.
+
+| Metric | Interval |
+| --- | --- |
+| `dispatchDelayMs` | Scheduled press to actual dispatch in the continuous workloads |
+| `releaseDispatchDelayMs` | Scheduled release to actual release dispatch |
+| `scheduledReleaseToCheckMs` / `scheduledReleaseToCallbackMs` | Scheduled release to the new checked image / React callback |
+| `scheduledConfirmationMs` | Scheduled press to the explicit later frame response |
+| `firstFeedbackMs` / `scheduledFeedbackMs` | Actual / scheduled press to the first changed checkbox image |
+| `holdMs` | Press to release dispatch |
+| `releaseToCheckMs` / `checkedMs` | Release / press to the new checked state |
+| `routedMs` / `callbackMs` | Press to both edge acknowledgements / the React field callback |
+| `confirmationMs` / `pastCheckMs` | Press / changed checkbox image to the explicit later frame response |
+
+For separate controls the native GUI driver's JSON accepts `presentedPointerEdges`, `inputIntervalMs` (50 targets 20 grid updates/s) and a positive even `reactEdits` count. Omit the trace and the Host's `IPP_PIXEL_TRACE` and `IPP_PIXEL_ORIGIN` environment values for a readback-free timing control. For one-edit-per-click runs only, `captureEachEdit: true` captures each React edit including warm-ups after its output fence. Compare equal cycles outside the moving marker. Keep these full-image checks separate from latency measurement.
 
 The optional `data-grid-scroll` case also measures native wheel input after the steady-redraw window. It alternates 16 down/up wheel inputs of 144 logical units over the virtual grid, verifies that new rows appear and the initial range returns, and waits for a completed frame after each change. The per-case JSON reports individual latencies, p50, p95 and the furthest first realized row. These end-to-end measurements include client observation of the realized rows.
 

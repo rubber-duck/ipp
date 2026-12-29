@@ -104,21 +104,24 @@ impl CanvasDamage {
     }
 
     /// Iterate over every current entry whose footprint overlaps the repaint region.
-    pub fn entries(
-        &self,
-        [x, y, width, height]: [u32; 4],
-    ) -> impl Iterator<Item = &CanvasPaintEntry> {
+    pub fn entries(&self, region: [u32; 4]) -> impl Iterator<Item = &CanvasPaintEntry> {
+        self.indices(region)
+            .map(|index| self.entries[index].as_ref())
+    }
+
+    /// The same painter order for renderers encoding from indexed Canvas entries.
+    pub fn indices(&self, [x, y, width, height]: [u32; 4]) -> impl Iterator<Item = usize> {
         let [sx, sy] = std::array::from_fn(|axis| self.extent[axis] / self.size[axis] as f32);
         let left = (x as f32 - 4.0) * sx;
         let top = (y as f32 - 4.0) * sy;
         let right = ((x + width) as f32 + 4.0) * sx;
         let bottom = ((y + height) as f32 + 4.0) * sy;
-        self.entries
+        self.bounds
             .iter()
-            .zip(self.bounds.iter())
-            .filter_map(move |(entry, bounds)| {
+            .enumerate()
+            .filter_map(move |(index, bounds)| {
                 (bounds[0] < right && bounds[1] < bottom && bounds[2] > left && bounds[3] > top)
-                    .then_some(entry.as_ref())
+                    .then_some(index)
             })
     }
 }

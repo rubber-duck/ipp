@@ -114,6 +114,16 @@ pub struct AllocationScope {
 }
 
 impl AllocationScope {
+    /// Allocation requests during a renderer submission, excluding nested categories.
+    pub fn render_draw() -> Self {
+        Self::new(210, "render.draw")
+    }
+
+    /// Canvas painter preparation inside a draw, including attached Surfaces.
+    pub fn render_canvas() -> Self {
+        Self::new(231, "render.canvas")
+    }
+
     /// Enter a fixed, exclusive category until this scope is dropped.
     pub fn new(index: usize, name: &'static str) -> Self {
         let enabled = enabled();

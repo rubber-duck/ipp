@@ -3,7 +3,7 @@ import type { ReactWorldServiceOptions } from "../scope/world.js";
 import { ReactDataSourceRegistry } from "../data/registry.js";
 import { ReactControlRefs } from "../gui/control-ref-registry.js";
 import { ReactGuiCallbacks } from "../gui/callback-registry.js";
-import { ReactAnimationRegistry } from "../animation/registry.js";
+import { ReactAnimationRegistry, together } from "../animation/registry.js";
 import { ReactAssetRegistry } from "../assets/registry.js";
 import type { ReactCompositionHost } from "../composition/attached-world.js";
 import type { BatchOutcome, Command, SystemCommand } from "@ipp/client";
@@ -114,6 +114,8 @@ export class ReactWorldCommits {
   private pendingRender:
     | { description: ReactWorldDescription; result: Promise<void> }
     | undefined;
+  /** Animation controls in the last place of the queue, sent together. */
+  private pendingControls: (() => Promise<void>)[] | undefined;
   private signature: string | undefined;
   private fatal: Error | undefined;
   private needsReset = false;
@@ -179,7 +181,7 @@ export class ReactWorldCommits {
     });
     this.animations = new ReactAnimationRegistry(
       client,
-      (work) => this.enqueue(work),
+      (control) => this.enqueueControl(control),
       (error) => this.report(error),
     );
     this.assets = new ReactAssetRegistry(
@@ -236,6 +238,7 @@ export class ReactWorldCommits {
   private enqueue(work: () => Promise<void>): Promise<void> {
     // Explicit work is an ordering boundary for a replaceable render slot.
     this.pendingRender = undefined;
+    this.pendingControls = undefined;
     const result = this.tail.then(this.tracked(work, true));
     this.tail = result.catch((error: unknown) => {
       this.report(error);
@@ -244,7 +247,32 @@ export class ReactWorldCommits {
     return result;
   }
 
+  /** Controls that directly follow each other share one place in the queue. */
+  private enqueueControl(control: () => Promise<void>): Promise<void> {
+    const result = new Promise<void>((resolve, reject) => {
+      const call = () => {
+        const sent = control();
+        sent.then(resolve, reject);
+        return sent;
+      };
+      if (this.pendingControls) {
+        this.pendingControls.push(call);
+        return;
+      }
+      const calls = [call];
+      void this.enqueue(() => {
+        if (this.pendingControls === calls) this.pendingControls = undefined;
+        return together(calls.map((send) => send()));
+      }).catch(() => {});
+      this.pendingControls = calls;
+    });
+    // The queue reports a failure even if the caller does not look at it.
+    result.catch(() => {});
+    return result;
+  }
+
   private scheduleCallback(work: () => Promise<void>): Promise<void> {
+    this.pendingControls = undefined;
     const result = this.tail.then(this.tracked(work, false));
     this.tail = result.catch((error: unknown) => {
       this.report(error);

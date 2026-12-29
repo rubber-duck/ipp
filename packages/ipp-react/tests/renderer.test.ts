@@ -31,7 +31,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import type { Dispatch, SetStateAction } from "react";
+import type { Dispatch, RefObject, SetStateAction } from "react";
 import type {
   AnimationControllerDescription,
   AnimationControllerTransition,
@@ -1183,6 +1183,117 @@ test("an older queued render does not undo the newer one that asset work applied
     [scalarWrite(4)],
   ]);
   assert.deepEqual(controllers, ["create", "play"]);
+  await settle(client, root.unmount());
+});
+
+/** A World whose answers to animation calls arrive when the test says so. */
+function answeredLater() {
+  const client = new DeliveryBoundary() as DeliveryBoundary &
+    AnimationWorldClient;
+  let waiting: { name: string; answer: (error?: Error) => void }[] = [];
+  const call = (name: string) =>
+    new Promise<void>((resolve, reject) =>
+      waiting.push({
+        name,
+        answer: (error) => (error ? reject(error) : resolve()),
+      }),
+    );
+  let ids = 500n;
+  client.createAnimationController = async () => {
+    const id = ++ids;
+    await call(`create ${id}`);
+    return id;
+  };
+  client.updateAnimationController = async () => {};
+  client.deleteAnimationController = (id) => call(`delete ${id}`);
+  client.controlAnimationController = (id, { action }) =>
+    call(`${action} ${id}`);
+  client.onPlaybackEvent = () => () => {};
+  return {
+    client,
+    /** The calls sent since the last time. All but the `failing` succeed. */
+    async frame(failing?: string): Promise<string[]> {
+      await turn();
+      const sent = waiting;
+      waiting = [];
+      for (const { name, answer } of sent)
+        answer(name === failing ? new Error(name) : undefined);
+      await turn();
+      return sent.map(({ name }) => name);
+    },
+  };
+}
+
+const animated = (
+  refs: readonly RefObject<AnimationHandle | null>[],
+  count = refs.length,
+) =>
+  refs.slice(0, count).map((ref, key) =>
+    createElement(Animation, {
+      ref,
+      key,
+      source: "memory:clip",
+      target: 200n,
+      autoPlay: true,
+      bindings: [{ track: key, property: { component: 17, offsets: [12] } }],
+    }),
+  );
+
+test("animations that do not depend on each other share their frames", async () => {
+  const { client, frame } = answeredLater();
+  const root = createRoot(client);
+  const refs = [1, 2, 3].map(() => createRef<AnimationHandle>());
+  const shown = root.render(animated(refs));
+  assert.deepEqual(await frame(), ["create 501", "create 502", "create 503"]);
+  assert.deepEqual(await frame(), ["play 501", "play 502", "play 503"]);
+  await shown;
+
+  // Controls that follow each other go out together and in their order.
+  const controls = [
+    refs[0]!.current!.pause(),
+    refs[1]!.current!.seek(1),
+    refs[0]!.current!.play(),
+  ];
+  // A render between two controls stays between them.
+  const fewer = root.render(animated(refs, 2));
+  await turn();
+  controls.push(refs[1]!.current!.stop());
+  assert.deepEqual(await frame(), ["pause 501", "seek 502", "play 501"]);
+  assert.deepEqual(await frame(), ["delete 503"]);
+  assert.deepEqual(await frame(), ["stop 502"]);
+  await Promise.all([...controls, fewer]);
+
+  const none = root.render(null);
+  assert.deepEqual(await frame(), ["delete 501", "delete 502"]);
+  await none;
+  await settle(client, root.unmount());
+});
+
+test("an animation call that fails leaves the others alone and is tried again", async () => {
+  const errors: string[] = [];
+  const { client, frame } = answeredLater();
+  const root = createRoot(client, {
+    onError: (error) => void errors.push(String(error)),
+  });
+  const refs = [1, 2].map(() => createRef<AnimationHandle>());
+  const shown = root.render(animated(refs));
+  const failed = assert.rejects(shown, /create 501/);
+  assert.deepEqual(await frame("create 501"), ["create 501", "create 502"]);
+  assert.deepEqual(await frame(), ["play 502"]);
+  await failed;
+  const again = root.render([...animated(refs), world(1)]);
+  await turn();
+  client.acknowledge();
+  assert.deepEqual(await frame(), ["create 503"]);
+  assert.deepEqual(await frame(), ["play 503"]);
+  await again;
+
+  const controls = [refs[0]!.current!.pause(), refs[1]!.current!.pause()];
+  const refused = assert.rejects(controls[0]!, /pause 503/);
+  assert.deepEqual(await frame("pause 503"), ["pause 503", "pause 502"]);
+  await refused;
+  await controls[1];
+  assert.deepEqual(errors, ["Error: create 501", "Error: pause 503"]);
   await settle(client, root.unmount());
 });
 

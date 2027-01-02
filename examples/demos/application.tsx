@@ -65,6 +65,7 @@ import type {
   GalleryApplicationControl,
   GalleryApplicationSettings,
 } from "./shared/scene.js";
+import { waitForGalleryResources } from "./shared/scene-mount.js";
 import {
   DEMO_SKINS,
   isGallerySkin,
@@ -299,8 +300,17 @@ export class DemoApplication implements GallerySceneMount {
     const id = initial.scene ?? context.sceneDefinitions[0]?.id;
     if (!id) throw new Error("Missing application scene");
     if (initial.options) this.retained.set(id, initial.options);
-    this.ready = this.navigate(id);
+    this.ready = this.navigate(id).then(() => this.controlsReady());
     void this.ready.catch(() => {});
+  }
+
+  /**
+   * Text has no width before its font is loaded, so until then the controls of
+   * the application still move, and a press could reach the wrong one.
+   */
+  private async controlsReady() {
+    await waitForGalleryResources(this.context);
+    await this.context.canvas.frame({ afterOutputs: this.frameOutputs });
   }
 
   get options(): GalleryOptions {

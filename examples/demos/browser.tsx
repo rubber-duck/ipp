@@ -106,7 +106,9 @@ function BrowserSurface({
       window.ippDemoScene = app.scene;
       changed((value) => value + 1);
     });
-    void app.ready.catch((error) => setFailure(String(error)));
+    void app.ready.catch((error) => {
+      if (!lifetime.signal.aborted) setFailure(String(error));
+    });
     return () => {
       unsubscribe();
       lifetime.abort();

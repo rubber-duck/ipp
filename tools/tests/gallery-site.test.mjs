@@ -22,8 +22,10 @@ const mime = {
   ".json": "application/json",
 };
 
-async function serveSite(prefix) {
+async function serveSite(prefix, { holdFonts = false } = {}) {
   const requests = [];
+  const fonts = Promise.withResolvers();
+  if (!holdFonts) fonts.resolve();
   const server = createServer(async (request, response) => {
     const path = decodeURIComponent(
       new URL(request.url, "http://localhost").pathname,
@@ -36,6 +38,7 @@ async function serveSite(prefix) {
       );
       assert.ok(file.startsWith(site + sep));
       const bytes = await readFile(file);
+      if (extname(file) === ".ippf") await fonts.promise;
       // Match Pages' automatic gzip and weak validators. Recovery from an
       // explicit eviction remains a separate runtime concern, outside packaging.
       const compressed =
@@ -66,6 +69,8 @@ async function serveSite(prefix) {
   return {
     url: `http://127.0.0.1:${server.address().port}${prefix}`,
     requests,
+    /** Fonts are answered from now on. */
+    releaseFonts: fonts.resolve,
     async close() {
       const closed = new Promise((done) => server.close(done));
       server.closeAllConnections();
@@ -436,7 +441,7 @@ test("the release gallery is complete and renders at root and project URLs", {
     // Wait for both to finish before closing the shared browser, even on failure.
     const results = await Promise.allSettled(
       ["/", "/preview/ipp/"].map(async (prefix) => {
-        const server = await serveSite(prefix);
+        const server = await serveSite(prefix, { holdFonts: true });
         try {
           await checkLayout(prefix, server);
         } finally {
@@ -494,10 +499,32 @@ test("the release gallery is complete and renders at root and project URLs", {
               !!window.ippDemoCanvas,
             scene,
           );
+          if (index === 0) {
+            // A slow font must not leave controls that still move once the
+            // application says it is ready, whatever the renderer's start took.
+            await page.waitForFunction(async () => {
+              const { sceneWorlds, preparing } =
+                await window.ippDemoApplication.inspectApplication();
+              return sceneWorlds.length > 0 && !preparing;
+            });
+            server.releaseFonts();
+          }
           await page.evaluate(async () => {
             await window.ippDemoApplication.ready;
             await window.ippDemoApplication.flush();
           });
+          if (index === 0)
+            assert.deepEqual(
+              await page.evaluate(async () => {
+                const { shell } =
+                  await window.ippDemoApplication.inspectApplication();
+                return shell.resources
+                  .filter((resource) => resource.status !== "loaded")
+                  .map((resource) => resource.source);
+              }),
+              [],
+              "The application is ready once its controls have their fonts",
+            );
           assert.equal(
             await page.evaluate(() => window.ippDemoApplication.sceneId),
             scene,

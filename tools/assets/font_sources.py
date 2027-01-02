@@ -19,8 +19,15 @@ class FontSource:
     version: str
     url: str
     sha256: str
+    # A change to the downloaded font needs the checksum of its result.
     axes: dict[str, float] | None = None
+    tabular_digits: bool = False
+    line: dict[str, float] | None = None
     instance_sha256: str | None = None
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.axes or self.tabular_digits or self.line)
 
 
 def sources() -> dict[str, FontSource]:
@@ -34,9 +41,9 @@ def checksum(path: Path) -> str:
 
 
 def fetch_font(source: FontSource, destination: Path) -> Path:
-    expected = source.instance_sha256 if source.axes else source.sha256
+    expected = source.instance_sha256 if source.changed else source.sha256
     if not expected:
-        raise ValueError("A variable font instance requires a pinned checksum")
+        raise ValueError("A changed font requires a pinned checksum")
     if destination.is_file() and checksum(destination) == expected:
         return destination
 
@@ -55,15 +62,44 @@ def fetch_font(source: FontSource, destination: Path) -> Path:
             raise ValueError(f"Font source checksum mismatch: {source.url}")
 
         prepared = downloaded
-        if source.axes:
+        if source.changed:
             prepared = Path(temporary) / "instance.ttf"
             with TTFont(downloaded, recalcTimestamp=False) as font:
-                instantiateVariableFont(font, source.axes, inplace=True)
+                if source.axes:
+                    instantiateVariableFont(font, source.axes, inplace=True)
+                if source.tabular_digits:
+                    use_tabular_digits(font)
+                if source.line:
+                    set_line(font, source.line)
                 font.save(prepared)
         if checksum(prepared) != expected:
             raise ValueError(f"Font instance checksum mismatch: {source.url}")
         prepared.replace(destination)
     return destination
+
+
+def use_tabular_digits(font: TTFont) -> None:
+    """Map the digits to the font's equally wide ones, so numbers line up."""
+    table = font["GSUB"].table
+    tabular: dict[str, str] = {}
+    for record in table.FeatureList.FeatureRecord:
+        if record.FeatureTag == "tnum":
+            for index in record.Feature.LookupListIndex:
+                for subtable in table.LookupList.Lookup[index].SubTable:
+                    tabular |= getattr(subtable, "ExtSubTable", subtable).mapping
+    for cmap in font["cmap"].tables:
+        for digit in map(ord, "0123456789"):
+            if cmap.isUnicode() and digit in cmap.cmap:
+                cmap.cmap[digit] = tabular.get(cmap.cmap[digit], cmap.cmap[digit])
+
+
+def set_line(font: TTFont, line: dict[str, float]) -> None:
+    """Set where a line's baseline sits and how high it is, in ems."""
+    metrics = font["hhea"]
+    em = font["head"].unitsPerEm
+    metrics.ascent = round(line["ascent"] * em)
+    metrics.descent = round(line["descent"] * em)
+    metrics.lineGap = 0
 
 
 def font_source(name: str) -> Path:

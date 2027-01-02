@@ -8,5 +8,7 @@ Keep the following notices with redistributed fonts:
 - Adwaita Mono: [OFL](AdwaitaMono-OFL.txt).
 - Lilita One: [OFL](LilitaOne-OFL.txt) and [designer’s font log](LilitaOne-FONTLOG.txt).
 - Noto Sans: [OFL](NotoSans-OFL.txt).
+- Saira: [OFL](Saira-OFL.txt).
+- JetBrains Mono: [OFL](JetBrainsMono-OFL.txt).
 
 The gallery site packager includes the Shure, Noto and Lilita notices with its application fonts.

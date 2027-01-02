@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import itertools
+import json
 import math
 import re
 import struct
@@ -106,6 +108,37 @@ def _bounds(contours: Iterable[Contour]) -> tuple[float, float, float, float]:
     )
 
 
+def _default_lookups(table, tags: set[str], lookup_type: int) -> list[list]:
+    """Subtables of each lookup of one type that default Latin text turns on."""
+    if table.LookupList is None or table.FeatureList is None:
+        return []
+    feature_indices: set[int] = set()
+    if table.ScriptList is not None:
+        for record in table.ScriptList.ScriptRecord:
+            language = record.Script.DefaultLangSys
+            if record.ScriptTag not in {"DFLT", "latn"} or language is None:
+                continue
+            feature_indices.update(language.FeatureIndex)
+            if language.ReqFeatureIndex != 0xFFFF:
+                feature_indices.add(language.ReqFeatureIndex)
+    lookup_indices = [
+        index
+        for feature_index in sorted(feature_indices)
+        for feature in [table.FeatureList.FeatureRecord[feature_index]]
+        if feature.FeatureTag in tags
+        for index in feature.Feature.LookupListIndex
+    ]
+    result = []
+    for index in dict.fromkeys(lookup_indices):
+        subtables = [
+            getattr(subtable, "ExtSubTable", subtable)
+            for subtable in table.LookupList.Lookup[index].SubTable
+        ]
+        if subtables and subtables[0].LookupType == lookup_type:
+            result.append(subtables)
+    return result
+
+
 def _kern_pairs(
     font: TTFont, glyph_ids: dict[str, int]
 ) -> dict[tuple[int, int], float]:
@@ -120,70 +153,60 @@ def _kern_pairs(
                     result[(glyph_ids[left], glyph_ids[right])] = float(value)
     if "GPOS" not in font:
         return result
-    gpos = font["GPOS"].table
-    if gpos.LookupList is None or gpos.FeatureList is None:
-        return result
-    feature_indices: set[int] = set()
-    if gpos.ScriptList is not None:
-        preferred = [
-            record
-            for record in gpos.ScriptList.ScriptRecord
-            if record.ScriptTag in {"DFLT", "latn"}
-        ]
-        for record in preferred:
-            language = record.Script.DefaultLangSys
-            if language is not None:
-                feature_indices.update(language.FeatureIndex)
-                if language.ReqFeatureIndex != 0xFFFF:
-                    feature_indices.add(language.ReqFeatureIndex)
-    lookup_indices: list[int] = []
-    for index in sorted(feature_indices):
-        feature = gpos.FeatureList.FeatureRecord[index]
-        if feature.FeatureTag == "kern":
-            lookup_indices.extend(feature.Feature.LookupListIndex)
     gpos_pairs: dict[tuple[int, int], float] = {}
-    for lookup_index in dict.fromkeys(lookup_indices):
-        lookup = gpos.LookupList.Lookup[lookup_index]
-        subtables = []
-        if lookup.LookupType == 2:
-            subtables = lookup.SubTable
-        elif lookup.LookupType == 9:
-            subtables = [
-                extension.ExtSubTable
-                for extension in lookup.SubTable
-                if extension.ExtensionLookupType == 2
-            ]
+    for subtables in _default_lookups(font["GPOS"].table, {"kern"}, 2):
+        # Within one lookup, the first subtable that covers a pair decides it,
+        # so an exception replaces the value of its class. Lookups add up.
+        decided: dict[tuple[str, str], float] = {}
+        closed: set[str] = set()
         for subtable in subtables:
-            coverage = subtable.Coverage.glyphs
+            covered = [left for left in subtable.Coverage.glyphs if left not in closed]
             if subtable.Format == 1:
-                for left, pair_set in zip(coverage, subtable.PairSet, strict=True):
-                    for record in pair_set.PairValueRecord:
+                sets = dict(
+                    zip(subtable.Coverage.glyphs, subtable.PairSet, strict=True)
+                )
+                for left in covered:
+                    for record in sets[left].PairValueRecord:
                         value = getattr(record.Value1, "XAdvance", 0) or 0
-                        if value:
-                            key = (glyph_ids[left], glyph_ids[record.SecondGlyph])
-                            gpos_pairs[key] = gpos_pairs.get(key, 0.0) + float(value)
+                        decided.setdefault((left, record.SecondGlyph), float(value))
             elif subtable.Format == 2:
                 left_classes = subtable.ClassDef1.classDefs
                 right_classes = subtable.ClassDef2.classDefs
-                all_names = font.getGlyphOrder()
-                for left in coverage:
-                    class1 = left_classes.get(left, 0)
-                    for right in all_names:
-                        class2 = right_classes.get(right, 0)
+                for left in covered:
+                    row = subtable.Class1Record[left_classes.get(left, 0)].Class2Record
+                    for right in glyph_ids:
                         value = (
                             getattr(
-                                subtable.Class1Record[class1]
-                                .Class2Record[class2]
-                                .Value1,
-                                "XAdvance",
-                                0,
+                                row[right_classes.get(right, 0)].Value1, "XAdvance", 0
                             )
                             or 0
                         )
                         if value:
-                            key = (glyph_ids[left], glyph_ids[right])
-                            gpos_pairs[key] = gpos_pairs.get(key, 0.0) + float(value)
-    return gpos_pairs or result
+                            decided.setdefault((left, right), float(value))
+                # A class table decides every pair of the glyphs that it covers.
+                closed.update(covered)
+        for (left, right), value in decided.items():
+            if value:
+                key = (glyph_ids[left], glyph_ids[right])
+                gpos_pairs[key] = gpos_pairs.get(key, 0.0) + value
+    return {pair: value for pair, value in (gpos_pairs or result).items() if value}
+
+
+def _ligatures(font: TTFont, glyph_ids: dict[str, int]) -> dict[tuple[int, ...], int]:
+    """Glyph runs that default text joins, such as `ffi`, with their joined glyph."""
+    result: dict[tuple[int, ...], int] = {}
+    if "GSUB" not in font:
+        return result
+    for subtables in _default_lookups(font["GSUB"].table, {"rlig", "liga", "clig"}, 4):
+        for subtable in subtables:
+            for first, ligatures in subtable.ligatures.items():
+                for ligature in ligatures:
+                    run = tuple(
+                        glyph_ids[name] for name in [first, *ligature.Component]
+                    )
+                    if len(run) > 1:
+                        result.setdefault(run, glyph_ids[ligature.LigGlyph])
+    return result
 
 
 def convert_font(source: Path, destination: Path) -> None:
@@ -216,12 +239,16 @@ def convert_font(source: Path, destination: Path) -> None:
         if name in glyph_ids
     )
     kern = sorted(_kern_pairs(font, glyph_ids).items())
+    ligatures = sorted(
+        _ligatures(font, glyph_ids).items(),
+        key=lambda entry: (entry[0][0], -len(entry[0]), entry[0]),
+    )
     hhea = font["hhea"]
     output = bytearray(b"IPPF")
     output.extend(
         struct.pack(
-            "<II3f3I",
-            1,
+            "<II3f4I",
+            2,
             font["head"].unitsPerEm,
             float(hhea.ascent),
             float(hhea.descent),
@@ -229,6 +256,7 @@ def convert_font(source: Path, destination: Path) -> None:
             len(order),
             len(cmap),
             len(kern),
+            len(ligatures),
         )
     )
     output.extend(glyph_records)
@@ -236,7 +264,84 @@ def convert_font(source: Path, destination: Path) -> None:
         output.extend(struct.pack("<II", codepoint, glyph_id))
     for (left, right), value in kern:
         output.extend(struct.pack("<IIf", left, right, value))
+    for run, glyph_id in ligatures:
+        output.extend(struct.pack(f"<II{len(run)}I", glyph_id, len(run), *run))
     destination.write_bytes(output)
+
+
+def font_metrics(source: Path) -> dict:
+    """Everything that decides the width of text, small enough to ship to clients.
+
+    `glyphs` maps every character, and every run of characters that the font
+    joins, to its advance and its rows and columns in `kerning`. The empty run
+    is the fallback for characters that the font lacks; characters that measure
+    the same are left out, which leaves nothing else of a monospaced font. All
+    numbers are in font units, as in the IPPF file of the same source.
+    """
+    font = TTFont(source, lazy=False)
+    order = font.getGlyphOrder()
+    glyph_ids = {name: index for index, name in enumerate(order)}
+    characters: dict[int, list[str]] = {}
+    for codepoint, name in sorted(font.getBestCmap().items()):
+        characters.setdefault(glyph_ids[name], []).append(chr(codepoint))
+    runs = {"": 0} | {
+        character: glyph_id
+        for glyph_id, sharing in characters.items()
+        for character in sharing
+    }
+    for components, glyph_id in _ligatures(font, glyph_ids).items():
+        for letters in itertools.product(*(characters.get(c, []) for c in components)):
+            runs.setdefault("".join(letters), glyph_id)
+    used = sorted(set(runs.values()))
+    kern = _kern_pairs(font, glyph_ids)
+
+    def classes(side: int) -> tuple[dict[int, int], list[int]]:
+        """Number glyphs that kern alike on one side, from zero for not at all."""
+        lines: dict[int, list[tuple[int, float]]] = {g: [] for g in used}
+        for pair, value in sorted(kern.items()):
+            if pair[0] in lines and pair[1] in lines:
+                lines[pair[side]].append((pair[1 - side], value))
+        members: dict[tuple, int] = {(): 0}
+        examples = [-1]
+        for glyph_id, line in lines.items():
+            if members.setdefault(tuple(line), len(examples)) == len(examples):
+                examples.append(glyph_id)
+        return {g: members[tuple(line)] for g, line in lines.items()}, examples
+
+    lefts, rows = classes(0)
+    rights, columns = classes(1)
+    glyphs = {
+        run: [font["hmtx"].metrics[order[g]][0], lefts[g], rights[g]]
+        for run, g in sorted(runs.items())
+    }
+    hhea = font["hhea"]
+    return {
+        "unitsPerEm": font["head"].unitsPerEm,
+        "ascent": hhea.ascent,
+        "descent": hhea.descent,
+        "lineGap": hhea.lineGap,
+        "glyphs": {
+            run: glyph
+            for run, glyph in glyphs.items()
+            if len(run) != 1 or glyph != glyphs[""]
+        },
+        "kerning": [
+            [_integer(kern.get((left, right), 0.0)) for right in columns]
+            for left in rows
+        ],
+    }
+
+
+def write_font_metrics(source: Path, destination: Path) -> None:
+    destination.write_text(
+        json.dumps(font_metrics(source), ensure_ascii=False, separators=(",", ":"))
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _integer(value: float) -> float | int:
+    return int(value) if value.is_integer() else value
 
 
 def _number(value: str, label: str) -> float:
@@ -700,6 +805,7 @@ def main() -> None:
     font = subparsers.add_parser("font")
     font.add_argument("source", type=Path)
     font.add_argument("destination", type=Path)
+    font.add_argument("--metrics", type=Path, help="also write the width table")
     svg = subparsers.add_parser("svg")
     svg.add_argument("source", type=Path)
     svg.add_argument("destination", type=Path)
@@ -707,6 +813,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.kind == "font":
         convert_font(args.source, args.destination)
+        if args.metrics:
+            write_font_metrics(args.source, args.metrics)
     else:
         convert_svg(args.source, args.destination, args.tolerance)
 

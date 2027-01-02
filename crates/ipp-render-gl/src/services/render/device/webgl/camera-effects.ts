@@ -85,11 +85,11 @@ export function createCameraEffects(
     targets = undefined;
   }
 
-  // Only bloom can resolve color once, after all geometry. The reflection
-  // passes need the original, sampleable depth between opaque and blended draws.
+  // Everything is resolved once, after all geometry. Only a mirror image needs
+  // the depth of the opaque draws before that.
   function multisample(width: number, height: number, format: number) {
     // Limit the extra 4x color + depth storage to 192 MiB at RGBA16F.
-    if (reflections || !bloom || width * height > 4096 * 1024) return;
+    if (width * height > (reflections ? 4096 * 2160 : 4096 * 1024)) return;
     if (samples === undefined) {
       const counts = (type: number): Int32Array =>
         gl.getInternalformatParameter(gl.RENDERBUFFER, type, gl.SAMPLES);
@@ -105,6 +105,7 @@ export function createCameraEffects(
     try {
       for (const [attachment, type] of [
         [gl.COLOR_ATTACHMENT0, format],
+        ...(reflections ? ([[gl.COLOR_ATTACHMENT1, gl.RGBA8]] as const) : []),
         [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24],
       ] as const) {
         const buffer = gl.createRenderbuffer();
@@ -125,6 +126,8 @@ export function createCameraEffects(
           buffer,
         );
       }
+      if (reflections)
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     } finally {
       gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     }
@@ -149,14 +152,23 @@ export function createCameraEffects(
       h: number,
       type: number = format,
       linear = true,
+      levels = 1,
     ) {
       const t = gl.createTexture();
       if (!t) throw Error("Camera texture allocation failed");
       textures.push(t);
       gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, type, w, h);
+      gl.texStorage2D(gl.TEXTURE_2D, levels, type, w, h);
       for (const param of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
-        gl.texParameteri(gl.TEXTURE_2D, param, linear ? gl.LINEAR : gl.NEAREST);
+        gl.texParameteri(
+          gl.TEXTURE_2D,
+          param,
+          !linear
+            ? gl.NEAREST
+            : levels > 1 && param === gl.TEXTURE_MIN_FILTER
+              ? gl.LINEAR_MIPMAP_LINEAR
+              : gl.LINEAR,
+        );
       for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
         gl.texParameteri(gl.TEXTURE_2D, param, gl.CLAMP_TO_EDGE);
       return t;
@@ -212,13 +224,20 @@ export function createCameraEffects(
     }
 
     const multisampled = multisample(width, height, format);
-    const depth = multisampled
-      ? undefined
-      : texture(width, height, gl.DEPTH_COMPONENT24, false);
+    const depth =
+      multisampled && !reflections
+        ? undefined
+        : texture(width, height, gl.DEPTH_COMPONENT24, false);
     const receiver = reflections
       ? texture(width, height, gl.RGBA8, false)
       : undefined;
-    const scene = target(1, depth, receiver);
+    // Rough reflections read the scene in the mip that is as wide as they are.
+    const scene = target(
+      1,
+      depth,
+      receiver,
+      reflections ? texture(width, height, format, true, 8) : undefined,
+    );
     const reflected = receiver ? target(1) : undefined;
     const reflection =
       receiver && reflected && depth
@@ -228,17 +247,24 @@ export function createCameraEffects(
             reflected,
             planar: target(2),
             traced: target(2),
-            // Only bind depth for geometry. Sampling from an attached texture,
-            // including a depth attachment with writes disabled, is a feedback loop.
-            blended: target(1, depth, undefined, reflected.color),
           }
         : undefined;
-    const glow = bloom
-      ? { near: target(2), temp: target(2), far: target(8), wide: target(8) }
-      : undefined;
+    const glow =
+      bloom && !reflections
+        ? { near: target(2), temp: target(2), far: target(8), wide: target(8) }
+        : undefined;
+    // From half of the picture down to a few pixels, each size twice.
+    const sizes = Math.max(3, Math.min(8, Math.floor(Math.log2(height)) - 3));
+    const halos =
+      bloom && reflections
+        ? Array.from({ length: sizes }, (_, i) => ({
+            own: target(2 ** (i + 1)),
+            all: target(2 ** (i + 1)),
+          }))
+        : undefined;
     gl.bindTexture(gl.TEXTURE_2D, null);
     state.check();
-    return { width, height, multisampled, scene, reflection, glow };
+    return { width, height, multisampled, scene, reflection, glow, halos };
   }
 
   function bind(target: Target) {
@@ -320,7 +346,7 @@ export function createCameraEffects(
         !targets ||
         targets.width !== width ||
         targets.height !== height ||
-        !!targets.glow !== !!bloom ||
+        !!(targets.glow ?? targets.halos) !== !!bloom ||
         !!targets.reflection !== !!reflections
       ) {
         release(false);
@@ -328,6 +354,8 @@ export function createCameraEffects(
         targets = allocate(width, height);
       }
       geometry(targets.multisampled ?? targets.scene);
+      if (reflections)
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
       gl.clearBufferfv(gl.COLOR, 0, clear);
       if (reflections) gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
       gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -340,8 +368,24 @@ export function createCameraEffects(
     }
   }
 
+  /** Copies what the multisampled target holds to the textures of the scene. */
+  function settle(mask: number, attachment: number = gl.COLOR_ATTACHMENT0) {
+    const { width: w, height: h, multisampled, scene } = targets!;
+    if (!multisampled) return;
+    state.bind(scene.framebuffer, multisampled.framebuffer);
+    gl.disable(gl.SCISSOR_TEST);
+    const second = attachment !== gl.COLOR_ATTACHMENT0;
+    if (mask === gl.COLOR_BUFFER_BIT && second) {
+      gl.readBuffer(attachment);
+      gl.drawBuffers([gl.NONE, attachment]);
+    } else if (reflections) gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE]);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, mask, gl.NEAREST);
+    if (second) gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  }
+
   function beginMirror() {
     const t = targets!;
+    settle(gl.DEPTH_BUFFER_BIT);
     bind(t.reflection!.planar);
     gl.disable(gl.DEPTH_TEST);
     gl.frontFace(gl.CW);
@@ -350,9 +394,26 @@ export function createCameraEffects(
   }
 
   function resolve() {
+    mirror = false;
+    // Blended draws go over the same target. They receive no reflections.
+    const t = targets!;
+    geometry(t.multisampled ?? t.scene);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE]);
+    // From here on the alpha of the picture counts how much of a receiver the
+    // blended draws cover, because a mirror image lies behind them.
+    gl.colorMask(false, false, false, true);
+    gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+    gl.colorMask(true, true, true, true);
+  }
+
+  /** What the receivers of the whole picture reflect, on top of it. */
+  function reflect() {
     const t = targets!,
       r = t.reflection!;
-    mirror = false;
+    settle(gl.COLOR_BUFFER_BIT, gl.COLOR_ATTACHMENT1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, t.scene.color);
+    gl.generateMipmap(gl.TEXTURE_2D);
     const trace = screen(shader.reflections, r.traced, {
       source: t.scene.color,
       depthMap: r.depth,
@@ -369,8 +430,7 @@ export function createCameraEffects(
     });
     gl.uniform1f(combine("gain"), reflections);
     draw();
-    unbind();
-    geometry(r.blended);
+    return r.reflected.color;
   }
 
   function end(present: boolean) {
@@ -378,24 +438,28 @@ export function createCameraEffects(
       t = targets!;
     try {
       if (!present) return;
-      if (t.multisampled) {
-        const { width, height } = t;
-        state.bind(t.scene.framebuffer, t.multisampled.framebuffer);
-        gl.disable(gl.SCISSOR_TEST);
-        gl.blitFramebuffer(
-          0,
-          0,
-          width,
-          height,
-          0,
-          0,
-          width,
-          height,
-          gl.COLOR_BUFFER_BIT,
-          gl.NEAREST,
-        );
+      settle(gl.COLOR_BUFFER_BIT);
+      const source = t.reflection ? reflect() : t.scene.color;
+      const halos = t.halos;
+      if (halos) {
+        screen(shader.highlight, halos[0]!.own, { source });
+        draw();
+        for (let i = 1; i < halos.length; i++) {
+          screen(shader.shrink, halos[i]!.own, {
+            source: halos[i - 1]!.own.color,
+          });
+          draw();
+        }
+        for (let i = halos.length - 2; i >= 0; i--) {
+          const wider = halos[i + 1]!;
+          const share = screen(shader.spread, halos[i]!.all, {
+            source: halos[i]!.own.color,
+            wider: (i === halos.length - 2 ? wider.own : wider.all).color,
+          });
+          gl.uniform1f(share("share"), 1.22);
+          draw();
+        }
       }
-      const source = t.reflection?.reflected.color ?? t.scene.color;
       const glow = t.glow;
       if (glow) {
         screen(shader.highlight, glow.near, { source });
@@ -412,10 +476,11 @@ export function createCameraEffects(
       }
       const finish = screen(shader.finish, dest, {
         source,
-        nearGlow: glow?.near.color ?? source,
+        nearGlow: halos?.[0]!.all.color ?? glow?.near.color ?? source,
         farGlow: glow?.far.color ?? source,
       });
-      gl.uniform1f(finish("bloom"), bloom);
+      gl.uniform1f(finish("bloom"), halos ? bloom / halos.length : bloom);
+      gl.uniform1f(finish("neon"), halos ? 1 : 0);
       draw();
     } finally {
       previous = undefined;
@@ -430,6 +495,10 @@ export function createCameraEffects(
     beginMirror,
     resolve,
     end,
+    /** The gains of bloom and reflections while a camera with them is drawn. */
+    get gains(): readonly [number, number] {
+      return previous ? [bloom, reflections] : [0, 0];
+    },
     get hdr() {
       return !!previous && hdr === true;
     },

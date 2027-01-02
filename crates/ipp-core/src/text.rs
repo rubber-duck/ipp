@@ -37,7 +37,8 @@
 //! offsets ([`TextLayout::grapheme_boundaries`]) and caret/selection mappings
 //! ([`TextLayout::caret_position`], [`TextLayout::selection_rects`]). Missing
 //! scalars keep their source range and resolve to glyph `0` (`.notdef`) with
-//! [`TextGlyph::missing`] set; see the missing-glyph policy below.
+//! [`TextGlyph::missing`] set; see the missing-glyph policy below. A ligature
+//! is one glyph whose source range covers all of its scalars.
 //!
 //! ## Readiness
 //!
@@ -62,9 +63,12 @@
 //!   version in [`UNICODE_VERSION`] (see [`SEGMENTATION_SCOPE`] and
 //!   [`is_grapheme_boundary`]), via the `unicode-segmentation` dependency
 //!   justified below. Complex shaping, bidi and emoji-presentation
-//!   rendering stay out of scope: every scalar
-//!   maps to at most one glyph, and missing glyphs never alter edit
-//!   boundaries.
+//!   rendering stay out of scope, and neither missing glyphs nor ligatures
+//!   alter edit boundaries.
+//! * Ligatures: the longest run of adjacent scalars on one line that the font
+//!   joins becomes one glyph. Kerning and hard breaks treat it as a unit, so
+//!   it never splits across lines. Carets between its letters share its advance
+//!   evenly ([`TextLayout::pen_in_glyph`]).
 //! * Missing glyphs: substitute `.notdef` (original ID `0`), retain the source
 //!   range, set the missing flag. Never skip the scalar or invent an advance.
 //! * Wrapping: greedy basic-LTR wrap at `U+0020` opportunities under a finite
@@ -296,7 +300,8 @@ pub struct TextGlyph {
     pub position: [f32; 2],
     /// Em advance of this glyph, excluding neighbouring kerning.
     pub advance: f32,
-    /// Half-open UTF-8 byte offsets of the source scalar.
+    /// Half-open UTF-8 byte offsets of the source scalar, or of every scalar
+    /// that a ligature joins.
     pub source_range: [u32; 2],
     /// True when the font cmap lacked the scalar and `.notdef` was used.
     pub missing: bool,
@@ -398,7 +403,7 @@ impl TextLayout {
         let line = self.lines.get(index)?;
         Some(TextCaret {
             line: index as u32,
-            position: [line_pen_at(line, &self.glyphs, offset), line.top],
+            position: [self.line_pen_at(line, offset), line.top],
             height: line.height,
         })
     }
@@ -446,8 +451,8 @@ impl TextLayout {
 
             let from = start.max(line_start);
             let to = end.min(line_end);
-            let x0 = line_pen_at(line, &self.glyphs, from);
-            let x1 = line_pen_at(line, &self.glyphs, to);
+            let x0 = self.line_pen_at(line, from);
+            let x1 = self.line_pen_at(line, to);
 
             if x1 > x0 {
                 rects.push([x0, line.top, x1 - x0, line.height]);
@@ -456,29 +461,45 @@ impl TextLayout {
 
         rects
     }
-}
 
-/// Pen x for an offset clamped inside one line's content range.
-fn line_pen_at(line: &TextLine, glyphs: &[TextGlyph], offset: u32) -> f32 {
-    let [start, end] = line.source_range;
+    /// Pen x for an offset clamped inside one line's content range.
+    fn line_pen_at(&self, line: &TextLine, offset: u32) -> f32 {
+        let [start, end] = line.source_range;
 
-    if offset <= start {
-        return 0.0;
+        if offset <= start {
+            return 0.0;
+        }
+
+        if offset >= end {
+            return line.width;
+        }
+
+        let [first, last] = line.glyph_range.map(|index| index as usize);
+
+        self.glyphs[first..last]
+            .iter()
+            .find(|glyph| glyph.source_range[1] > offset)
+            .map_or(line.width, |glyph| self.pen_in_glyph(glyph, offset))
     }
 
-    if offset >= end {
-        return line.width;
-    }
+    /// Pen x of a caret offset at the start of a glyph or between the letters
+    /// that a ligature joins, which share its advance evenly.
+    pub(crate) fn pen_in_glyph(&self, glyph: &TextGlyph, offset: u32) -> f32 {
+        let [start, end] = glyph.source_range;
 
-    for glyph_index in line.glyph_range[0]..line.glyph_range[1] {
-        let glyph = glyphs[glyph_index as usize];
-
-        if glyph.source_range[0] >= offset {
+        if offset <= start {
             return glyph.position[0];
         }
-    }
 
-    line.width
+        let letters = |offset| {
+            self.grapheme_boundaries
+                .partition_point(|boundary| *boundary < offset)
+        };
+        let first = letters(start);
+        let share = (letters(offset) - first) as f32 / (letters(end) - first).max(1) as f32;
+
+        glyph.position[0] + glyph.advance * share
+    }
 }
 
 /// Resolve one scalar to its original glyph ID, falling back to `.notdef`.
@@ -487,6 +508,32 @@ fn resolve_glyph(font: &FontAsset, character: char) -> (u32, bool) {
         Some(glyph_id) => (glyph_id, false),
         None => (0, true),
     }
+}
+
+/// Glyph that draws the next scalars, whether it is `.notdef`, and how many
+/// scalars it takes: more than one for a ligature.
+fn next_glyph(font: &FontAsset, chars: &[(char, u32, u32)]) -> (u32, bool, usize) {
+    let (first, missing) = resolve_glyph(font, chars[0].0);
+
+    if missing {
+        return (first, missing, 1);
+    }
+
+    for ligature in font.ligatures_from(first) {
+        let length = ligature.components.len();
+        let joined = chars.get(..length).is_some_and(|run| {
+            run.iter()
+                .zip(&ligature.components)
+                .skip(1)
+                .all(|((character, _, _), glyph_id)| font.glyph_id(*character) == Some(*glyph_id))
+        });
+
+        if joined {
+            return (ligature.glyph_id, false, length);
+        }
+    }
+
+    (first, missing, 1)
 }
 
 /// Em advance of one original glyph ID (`.notdef` always exists).
@@ -625,7 +672,7 @@ pub fn measure_text(request: &TextMeasureRequest<'_>) -> TextOutcome {
     })
 }
 
-/// Emit one unwrapped line: every scalar in order with pairwise kerning.
+/// Emit one unwrapped line: every glyph in order with pairwise kerning.
 #[allow(clippy::too_many_arguments)]
 fn push_plain_line(
     font: &FontAsset,
@@ -642,8 +689,12 @@ fn push_plain_line(
     let mut pen = 0.0;
     let mut previous: Option<u32> = None;
 
-    for (character, byte, length) in &paragraph.chars {
-        let (glyph_id, missing) = resolve_glyph(font, *character);
+    let chars = &paragraph.chars;
+    let mut index = 0;
+
+    while index < chars.len() {
+        let (glyph_id, missing, scalars) = next_glyph(font, &chars[index..]);
+        let (_, last, length) = chars[index + scalars - 1];
         let kern = previous.map_or(0.0, |left| font.kerning(left, glyph_id) * unit);
         let advance = glyph_advance_ems(font, glyph_id, unit);
 
@@ -651,15 +702,15 @@ fn push_plain_line(
             glyph_id,
             position: [pen + kern, baseline],
             advance,
-            source_range: [*byte, *byte + *length],
+            source_range: [chars[index].1, last + length],
             missing,
         });
         pen += kern + advance;
         previous = Some(glyph_id);
+        index += scalars;
     }
 
-    let content_end = paragraph
-        .chars
+    let content_end = chars
         .last()
         .map_or(paragraph.start_byte, |(_, byte, length)| *byte + *length);
 
@@ -727,8 +778,9 @@ fn push_wrapped_lines(
         let mut next_index: Option<usize> = None;
 
         while index < chars.len() {
-            let (character, byte, length) = chars[index];
-            let (glyph_id, missing) = resolve_glyph(font, character);
+            let (character, byte, _) = chars[index];
+            let (glyph_id, missing, scalars) = next_glyph(font, &chars[index..]);
+            let (_, last, length) = chars[index + scalars - 1];
             let kern = previous.map_or(0.0, |left| font.kerning(left, glyph_id) * unit);
             let advance = glyph_advance_ems(font, glyph_id, unit);
 
@@ -756,7 +808,7 @@ fn push_wrapped_lines(
                 glyph_id,
                 position: [pen + kern, baseline],
                 advance,
-                source_range: [byte, byte + length],
+                source_range: [byte, last + length],
                 missing,
             });
             pen += kern + advance;
@@ -768,7 +820,7 @@ fn push_wrapped_lines(
                 last_space_index = index;
             }
 
-            index += 1;
+            index += scalars;
         }
 
         let surviving = &glyphs[glyph_start as usize..];

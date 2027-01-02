@@ -982,12 +982,12 @@ pub fn surface_drawing() -> Vec<u8> {
 
 pub fn surface_font() -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    bytes.extend(1_u32.to_le_bytes());
+    bytes.extend(2_u32.to_le_bytes());
     bytes.extend(1_000_u32.to_le_bytes());
     for value in [800.0_f32, -200.0, 0.0] {
         bytes.extend(value.to_le_bytes());
     }
-    for value in [1_u32, 0, 0] {
+    for value in [1_u32, 0, 0, 0] {
         bytes.extend(value.to_le_bytes());
     }
     for value in [600.0_f32, 0.0, 0.0, 0.0, 1.0, 1.0] {
@@ -1219,12 +1219,12 @@ pub fn place(world: &mut WorldContext<'_>, entity: EntityId, z: f32) {
 /// An IPPF font of `count` identical triangle glyphs whose bounds span `extent` units.
 pub fn glyph_font(count: u32, units_per_em: u32, extent: f32) -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    bytes.extend(1_u32.to_le_bytes());
+    bytes.extend(2_u32.to_le_bytes());
     bytes.extend(units_per_em.to_le_bytes());
     for value in [800.0_f32, -200.0, 0.0] {
         bytes.extend(value.to_le_bytes());
     }
-    for value in [count, 0, 0] {
+    for value in [count, 0, 0, 0] {
         bytes.extend(value.to_le_bytes());
     }
     for _ in 0..count {

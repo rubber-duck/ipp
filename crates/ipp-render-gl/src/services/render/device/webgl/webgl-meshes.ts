@@ -21,6 +21,7 @@ export function createWebGlMeshes(
   textures: ReadonlyMap<number, WebGLTexture>,
   cameraEffects: {
     readonly hdr: boolean;
+    readonly gains: readonly [number, number];
     readonly mirrorDepth: WebGLTexture | null;
   },
 ) {
@@ -197,6 +198,9 @@ export function createWebGlMeshes(
         parameterLocation(program, "u_ipp_hdr"),
         cameraEffects.hdr ? 1 : 0,
       );
+      // A material can look different where the camera adds light to it.
+      const effects = parameterLocation(program, "u_ipp_effects");
+      if (effects) gl.uniform2f(effects, ...cameraEffects.gains);
       programInt(
         program,
         parameterLocation(program, "u_ipp_mirror"),

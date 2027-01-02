@@ -46,6 +46,8 @@ export type {
 export { createWorkerHost, workerTransport, openWorkerPort } from "./worker.js";
 export type { WorkerHost, WorkerEndpoint } from "./worker.js";
 export { browserRuntime } from "./browser.js";
+export { textMetrics } from "./font-metrics.js";
+export type { FontMetrics, TextMetrics } from "./font-metrics.js";
 
 export {
   HostContractMismatchError,

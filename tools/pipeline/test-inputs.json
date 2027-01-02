@@ -648,6 +648,11 @@
       "npm"
     ]
   },
+  "dist/packages/ipp-client/tests/font-metrics.test.js": {
+    "builds": ["typescript"],
+    "requirements": ["node", "npm"],
+    "sourceRoots": ["packages/ipp-client/src/font-metrics.ts", "packages/ipp-client/tests/font-metrics.test.ts"]
+  },
   "dist/packages/ipp-client/tests/surface-config.test.js": {
     "builds": ["typescript"],
     "requirements": ["node", "npm"],

@@ -493,13 +493,13 @@ fn a_captured_control_removed_mid_drag_reports_unavailable_and_commits_nothing()
 /// Minimal font: a fallback glyph plus `A`, one em per logical unit.
 fn font_bytes() -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    for value in [1_u32, 1000] {
+    for value in [2_u32, 1000] {
         bytes.extend(value.to_le_bytes());
     }
     for value in [800.0_f32, -200.0, 200.0] {
         bytes.extend(value.to_le_bytes());
     }
-    for value in [2_u32, 1, 0] {
+    for value in [2_u32, 1, 0, 0] {
         bytes.extend(value.to_le_bytes());
     }
     for advance in [500.0_f32, 600.0] {

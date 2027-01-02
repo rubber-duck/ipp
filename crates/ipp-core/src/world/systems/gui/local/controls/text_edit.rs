@@ -136,10 +136,12 @@ pub(crate) fn caret_on_line(layout: &TextLayout, index: usize, x: f32) -> u32 {
         if offset > end {
             break;
         }
-        while glyph < glyphs.len() && glyphs[glyph].source_range[0] < offset {
+        while glyph < glyphs.len() && glyphs[glyph].source_range[1] <= offset {
             glyph += 1;
         }
-        let pen = glyphs.get(glyph).map_or(line.width, |g| g.position[0]);
+        let pen = glyphs
+            .get(glyph)
+            .map_or(line.width, |glyph| layout.pen_in_glyph(glyph, offset));
         let delta = (x - pen).abs();
         if delta <= distance {
             best = offset;
@@ -169,7 +171,7 @@ pub(crate) fn caret_offset_at_point(layout: &TextLayout, point: [f32; 2]) -> (u3
 /// boundary in one merged pass. Measured lines and their glyphs follow
 /// source order (no bidi reordering), so the first line starting at, and the
 /// first line ending at or after, each ascending boundary only move forward,
-/// as does the first glyph starting at or after it.
+/// as does the first glyph ending after it.
 pub(crate) fn caret_offset_at_x(layout: &TextLayout, x_ems: f32) -> u32 {
     let lines = &layout.lines;
     let glyphs = &layout.glyphs;
@@ -199,13 +201,13 @@ pub(crate) fn caret_offset_at_x(layout: &TextLayout, x_ems: f32) -> u32 {
             } else {
                 let [first, last] = line.glyph_range.map(|index| index as usize);
                 glyph = glyph.max(first);
-                while glyph < last && glyphs[glyph].source_range[0] < boundary {
+                while glyph < last && glyphs[glyph].source_range[1] <= boundary {
                     record_step();
                     glyph += 1;
                 }
 
                 if glyph < last {
-                    glyphs[glyph].position[0]
+                    layout.pen_in_glyph(&glyphs[glyph], boundary)
                 } else {
                     line.width
                 }

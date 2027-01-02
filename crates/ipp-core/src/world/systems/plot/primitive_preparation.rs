@@ -269,13 +269,13 @@ mod tests {
     fn prepared_ink_bounds_normalize_font_y_and_signed_visual_scale() {
         // One asymmetric triangular glyph in a real portable font payload.
         let mut bytes = b"IPPF".to_vec();
-        for value in [1_u32, 1000] {
+        for value in [2_u32, 1000] {
             bytes.extend(value.to_le_bytes());
         }
         for value in [800.0_f32, -200.0, 0.0] {
             bytes.extend(value.to_le_bytes());
         }
-        for value in [1_u32, 1, 0] {
+        for value in [1_u32, 1, 0, 0] {
             bytes.extend(value.to_le_bytes());
         }
         for value in [500.0_f32, 100.0, 100.0, -200.0, 500.0, 700.0] {

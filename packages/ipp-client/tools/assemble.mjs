@@ -65,6 +65,7 @@ const BROWSER_HOST_ONLY_MODULES = [
 const PACKAGE_ONLY_MODULES = [
   "browser.ts",
   "diagnostics.ts",
+  "font-metrics.ts",
   "index.ts",
   "native-presentation.ts",
   "surface-mapping.ts",

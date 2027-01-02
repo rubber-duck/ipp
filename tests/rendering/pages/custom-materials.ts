@@ -35,6 +35,7 @@ let client: RenderWorldClient & AnimationWorldClient;
 let contract: any;
 let host: WorldPersistenceHostClient<RenderWorldClient & AnimationWorldClient>;
 let presentation: RootPresentation | undefined;
+let cube: Awaited<ReturnType<typeof upload>>;
 const entities = new Map<string, bigint>();
 const captures = new Map<
   string,
@@ -114,7 +115,7 @@ export async function initialize(configuration: {
   const meshBytes = new Uint8Array(
     await (await fetch("/target/gallery-assets/cube.mesh")).arrayBuffer(),
   );
-  const mesh = await upload(1, meshBytes);
+  const mesh = (cube = await upload(1, meshBytes));
   for (const [name, x, color] of [
     ["left", -0.9, [0, 1, 0, 1]],
     ["right", 0.9, [1, 0, 0, 1]],
@@ -149,6 +150,35 @@ export async function initialize(configuration: {
     camera,
     { width: canvas.width, height: canvas.height },
   );
+}
+
+/** Adds a blended cube in front of the left one, with an alpha of its own. */
+export async function cover() {
+  const ref = { kind: "alias", alias: 1 } as const;
+  const source = await shader({
+    parameters: { alpha: "f32" },
+    backends: {
+      "glsl-es-300": {
+        fragment:
+          "vec4 materialFragment() { return vec4(0., 0., 0., p_alpha); }",
+      },
+    },
+  });
+  const result = successfulBatch(
+    await client.batch([
+      createEntity(1, "cover"),
+      insertComponent(client, "Transform", ref, {
+        x: -0.9,
+        z: 2,
+        sx: 0.65,
+        sy: 0.65,
+        sz: 0.65,
+      }),
+      insertComponent(client, "MeshInstance", ref, { source: cube }),
+      insertComponent(client, "CustomMaterial", ref, { source, alpha_mode: 2 }),
+    ]),
+  );
+  entities.set("cover", aliasId(result, 1));
 }
 
 function presented(): RootPresentation {

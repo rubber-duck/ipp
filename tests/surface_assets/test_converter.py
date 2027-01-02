@@ -12,6 +12,7 @@ from tools.assets.convert_surface_asset import (
     ConversionError,
     convert_font,
     convert_svg,
+    font_metrics,
 )
 from tools.assets.font_sources import font_source
 
@@ -20,8 +21,9 @@ SVG_SOURCES = ROOT / "examples" / "surface-terminal" / "authoring" / "svg"
 
 
 def decode_font(data: bytes):
-    glyph_count, cmap_count, kerning_count = struct.unpack_from("<3I", data, 24)
-    offset = 36
+    counts = struct.unpack_from("<4I", data, 24)
+    glyph_count, cmap_count, kerning_count, ligature_count = counts
+    offset = 40
     glyph_contours = []
     for _ in range(glyph_count):
         contour_count = struct.unpack_from("<I", data, offset + 24)[0]
@@ -43,9 +45,15 @@ def decode_font(data: bytes):
         left, right, adjustment = struct.unpack_from("<IIf", data, offset)
         offset += 12
         kerning[(left, right)] = adjustment
+    ligatures = []
+    for _ in range(ligature_count):
+        glyph_id, length = struct.unpack_from("<II", data, offset)
+        run = struct.unpack_from(f"<{length}I", data, offset + 8)
+        offset += 8 + 4 * length
+        ligatures.append((run, glyph_id))
     if offset != len(data):
         raise AssertionError("decoder did not consume font")
-    return glyph_contours, cmap, kerning
+    return glyph_contours, cmap, kerning, ligatures
 
 
 def decode_drawing(data: bytes):
@@ -86,9 +94,9 @@ class SurfaceConverterTests(unittest.TestCase):
             convert_font(source_path, second)
             self.assertEqual(first.read_bytes(), second.read_bytes())
             data = first.read_bytes()
-            self.assertEqual(data[:8], b"IPPF\x01\x00\x00\x00")
+            self.assertEqual(data[:8], b"IPPF\x02\x00\x00\x00")
             self.assertGreater(struct.unpack_from("<I", data, 28)[0], 100)
-            contours, cmap, _ = decode_font(data)
+            contours, cmap, _, _ = decode_font(data)
             source = TTFont(source_path)
             composite_id = source.getGlyphID("quotedbl")
             self.assertTrue(source["glyf"]["quotedbl"].isComposite())
@@ -99,8 +107,39 @@ class SurfaceConverterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "noto.ippf"
             convert_font(font_source("noto-sans"), output)
-            _, cmap, kerning = decode_font(output.read_bytes())
+            _, cmap, kerning, _ = decode_font(output.read_bytes())
             self.assertEqual(kerning[(cmap[ord("A")], cmap[ord("V")])], -40.0)
+
+    def test_default_ligatures_come_longest_first(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "saira.ippf"
+            source_path = font_source("saira-text")
+            convert_font(source_path, output)
+            _, cmap, _, ligatures = decode_font(output.read_bytes())
+            f, i, l = (cmap[ord(letter)] for letter in "fil")  # noqa: E741
+            self.assertCountEqual(
+                [run for run, _ in ligatures],
+                [(f, f, i), (f, f, l), (f, f), (f, i), (f, l)],
+            )
+            lengths = [len(run) for run, _ in ligatures]
+            self.assertEqual(lengths, sorted(lengths, reverse=True))
+
+    def test_width_table_holds_what_the_font_says(self) -> None:
+        source_path = font_source("saira-text")
+        metrics = font_metrics(source_path)
+        source = TTFont(source_path)
+        advances = source["hmtx"].metrics
+        cmap = source.getBestCmap()
+        glyphs = metrics["glyphs"]
+        self.assertEqual(glyphs[""][0], advances[".notdef"][0])
+        self.assertEqual(glyphs["č"][0], advances[cmap[ord("č")]][0])
+        self.assertLess(glyphs["ffi"][0], 2 * glyphs["f"][0] + glyphs["i"][0])
+        # The digits were mapped to the equally wide ones.
+        self.assertEqual(len({glyphs[digit][0] for digit in "0123456789"}), 1)
+        # Rows and columns zero never kern, and AV does.
+        self.assertFalse(any(metrics["kerning"][0]))
+        self.assertFalse(any(row[0] for row in metrics["kerning"]))
+        self.assertLess(metrics["kerning"][glyphs["A"][1]][glyphs["V"][2]], 0)
 
     def test_svg_converts_fills_curves_and_expanded_stroke(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

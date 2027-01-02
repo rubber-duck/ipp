@@ -24,19 +24,39 @@ fn push_f32(bytes: &mut Vec<u8>, value: f32) {
 /// Glyph advances in ems: `.notdef` 0.5, `A` 0.6, `V` 0.65, `a` 0.55,
 /// space 0.3, `e` 0.55. Single kerning pair `(A, V) = -0.05`.
 fn test_font() -> FontAsset {
+    FontAsset::decode(&font_bytes(&[], &[], &[])).unwrap()
+}
+
+/// The same font with `ee` joined to one glyph of 0.9 and `eea` to one of 1.3.
+/// A second kerning pair moves an `A` after `ee` by -0.1.
+fn ligature_font() -> FontAsset {
+    FontAsset::decode(&font_bytes(
+        &[900.0, 1300.0],
+        &[(6, 1, -100.0)],
+        &[(7, &[5, 5, 3]), (6, &[5, 5])],
+    ))
+    .unwrap()
+}
+
+fn font_bytes(
+    joined: &[f32],
+    joined_kerning: &[(u32, u32, f32)],
+    ligatures: &[(u32, &[u32])],
+) -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 2);
     push_u32(&mut bytes, 1000);
     push_f32(&mut bytes, 800.0);
     push_f32(&mut bytes, -200.0);
     push_f32(&mut bytes, 200.0);
 
     let advances = [500.0_f32, 600.0, 650.0, 550.0, 300.0, 550.0];
-    push_u32(&mut bytes, advances.len() as u32);
+    push_u32(&mut bytes, (advances.len() + joined.len()) as u32);
     push_u32(&mut bytes, 5);
-    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 1 + joined_kerning.len() as u32);
+    push_u32(&mut bytes, ligatures.len() as u32);
 
-    for advance in advances {
+    for advance in advances.iter().chain(joined).copied() {
         push_f32(&mut bytes, advance);
         push_f32(&mut bytes, 0.0);
         for bound in [0.0_f32, 0.0, 0.0, 0.0] {
@@ -56,11 +76,22 @@ fn test_font() -> FontAsset {
         push_u32(&mut bytes, glyph_id);
     }
 
-    push_u32(&mut bytes, 1);
-    push_u32(&mut bytes, 2);
-    push_f32(&mut bytes, -50.0);
+    for (left, right, adjustment) in [(1, 2, -50.0)].iter().chain(joined_kerning).copied() {
+        push_u32(&mut bytes, left);
+        push_u32(&mut bytes, right);
+        push_f32(&mut bytes, adjustment);
+    }
 
-    FontAsset::decode(&bytes).unwrap()
+    for (glyph_id, components) in ligatures {
+        push_u32(&mut bytes, *glyph_id);
+        push_u32(&mut bytes, components.len() as u32);
+
+        for component in *components {
+            push_u32(&mut bytes, *component);
+        }
+    }
+
+    bytes
 }
 
 fn ready(font: &FontAsset) -> TextFont<'_> {
@@ -140,6 +171,88 @@ fn kerning_advances_and_line_metrics_come_from_original_ids() {
     assert_pair(layout.size, [1.2, 1.2]);
     assert_eq!(layout.grapheme_boundaries, vec![0, 1, 2]);
     assert_eq!(layout.missing_glyph_count(), 0);
+}
+
+#[test]
+fn ligatures_take_the_longest_run_and_kern_as_one_glyph() {
+    let font = ligature_font();
+    let line = |text| {
+        measured(&request(
+            text,
+            ready(&font),
+            TextLinePolicy::Multiline,
+            TextMaxWidth::Unbounded,
+        ))
+    };
+    let glyphs = |layout: &TextLayout| {
+        layout
+            .glyphs
+            .iter()
+            .map(|glyph| (glyph.glyph_id, glyph.source_range))
+            .collect::<Vec<_>>()
+    };
+
+    let longest = line("eeae");
+    assert_eq!(glyphs(&longest), [(7, [0, 3]), (5, [3, 4])]);
+    assert_close(longest.size[0], 1.3 + 0.55);
+
+    // The left pair joins first, as a reader meets it.
+    assert_eq!(glyphs(&line("eee")), [(6, [0, 2]), (5, [2, 3])]);
+
+    let kerned = line("eeA");
+    assert_eq!(glyphs(&kerned), [(6, [0, 2]), (1, [2, 3])]);
+    assert_close(kerned.size[0], 0.9 - 0.1 + 0.6);
+
+    // A line break keeps its neighbours apart.
+    assert_eq!(glyphs(&line("e\ne")), [(5, [0, 1]), (5, [2, 3])]);
+}
+
+#[test]
+fn carets_and_selections_reach_into_a_ligature() {
+    let font = ligature_font();
+    let layout = measured(&request(
+        "Aeea",
+        ready(&font),
+        TextLinePolicy::Multiline,
+        TextMaxWidth::Unbounded,
+    ));
+
+    assert_eq!(layout.grapheme_boundaries, [0, 1, 2, 3, 4]);
+
+    for (offset, pen) in [
+        (1, 0.6),
+        (2, 0.6 + 1.3 / 3.0),
+        (3, 0.6 + 2.6 / 3.0),
+        (4, 1.9),
+    ] {
+        assert_pair(layout.caret_position(offset).unwrap().position, [pen, 0.0]);
+    }
+
+    let [rect] = layout.selection_rects(2, 3)[..] else {
+        panic!("expected one rectangle");
+    };
+    assert_close(rect[0], 0.6 + 1.3 / 3.0);
+    assert_close(rect[2], 1.3 / 3.0);
+}
+
+#[test]
+fn ligatures_wrap_as_a_unit() {
+    let font = ligature_font();
+    let lines = |text| {
+        measured(&request(
+            text,
+            ready(&font),
+            TextLinePolicy::Multiline,
+            TextMaxWidth::Ems(1.5),
+        ))
+        .lines
+        .iter()
+        .map(|line| line.source_range)
+        .collect::<Vec<_>>()
+    };
+
+    assert_eq!(lines("A eea"), [[0, 1], [2, 5]]);
+    assert_eq!(lines("aaeea"), [[0, 2], [2, 5]]);
 }
 
 #[test]

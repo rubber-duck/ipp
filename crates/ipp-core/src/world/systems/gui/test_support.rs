@@ -18,7 +18,7 @@ fn push_f32(bytes: &mut Vec<u8>, value: f32) {
 /// advances used by the independent geometry expectations in each test suite.
 pub(super) fn font_fixture_bytes() -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 2);
     push_u32(&mut bytes, 1000);
     push_f32(&mut bytes, 800.0);
     push_f32(&mut bytes, -200.0);
@@ -28,6 +28,7 @@ pub(super) fn font_fixture_bytes() -> Vec<u8> {
     push_u32(&mut bytes, advances.len() as u32);
     push_u32(&mut bytes, 5);
     push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 0);
 
     for advance in advances {
         push_f32(&mut bytes, advance);

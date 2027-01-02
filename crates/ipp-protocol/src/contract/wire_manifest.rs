@@ -1593,7 +1593,7 @@ pub(crate) const ASSET_FORMATS: &[AssetFormat] = &[
     AssetFormat {
         name: "ASSET_FONT",
         type_id: 17,
-        format: "IPPF;version=1;quadratic-contours;original-glyph-identities;cmap;metrics;pair-kerning;cpu-layout;renderer-owned-acceleration",
+        format: "IPPF;version=2;quadratic-contours;original-glyph-identities;cmap;metrics;pair-kerning;ligatures;cpu-layout;renderer-owned-acceleration",
     },
     AssetFormat {
         name: "ASSET_DRAWING",

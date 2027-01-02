@@ -254,9 +254,9 @@ fn fixtures() -> Vec<(Format, Vec<u8>)> {
     texture.extend([0, 20, 40, 255, 60, 80, 100, 128]);
     fixtures.push((Format::Texture, texture));
     let mut font = b"IPPF".to_vec();
-    words(&mut font, &[1, 1000]);
+    words(&mut font, &[2, 1000]);
     floats(&mut font, &[800., -200., 100.]);
-    words(&mut font, &[1, 1, 0]);
+    words(&mut font, &[1, 1, 0, 0]);
     floats(&mut font, &[500., 10., 0., 0., 0., 0.]);
     words(&mut font, &[0, 65, 0]);
     fixtures.push((Format::Font, font));

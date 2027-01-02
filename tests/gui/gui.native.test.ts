@@ -17,6 +17,7 @@ import {
 import { exerciseGuiInput } from "./scenarios/gui-input.js";
 import { exerciseGuiVirtualList } from "./scenarios/gui-virtual-list.js";
 import { exerciseGuiFlow } from "./scenarios/gui-flow.js";
+import { exerciseTextWidths } from "./scenarios/text-widths.js";
 import { encodePng } from "../harness/images.js";
 
 interface GeneratedHost extends GuiContract {
@@ -35,9 +36,9 @@ async function generated(directory: string): Promise<GeneratedHost> {
   return contract;
 }
 
-async function fontBytes(): Promise<ArrayBuffer> {
+async function fontBytes(name = "shure-tech-mono"): Promise<ArrayBuffer> {
   const font = await readFile(
-    resolve(process.cwd(), "target/font-assets/shure-tech-mono.ippf"),
+    resolve(process.cwd(), `target/font-assets/${name}.ippf`),
   );
   return font.buffer.slice(
     font.byteOffset,
@@ -150,6 +151,11 @@ suite("Native GUI", { concurrency: 2 }, () => {
     guiLifecycle,
   );
   test(
+    "text widths from the font conversion equal the runtime's layout",
+    { timeout: 90_000 },
+    textWidths,
+  );
+  test(
     "per-Canvas density and transient state restore present through native WebSocket/GLES",
     { timeout: 120_000 },
     presentedLifecycle,
@@ -195,6 +201,34 @@ async function guiLifecycle(context: TestContext) {
       assert.equal(result.failedLargeBatchApplied, 18);
     },
   );
+}
+
+async function textWidths(context: TestContext) {
+  const fonts = await Promise.all(
+    [
+      "saira-wide",
+      "saira-text",
+      "jetbrains-mono",
+      "noto-sans",
+      "lilita-one",
+      "shure-tech-mono",
+    ].map(async (name) => ({
+      name,
+      bytes: await fontBytes(name),
+      metrics: JSON.parse(
+        await readFile(
+          resolve(process.cwd(), `target/font-assets/${name}.metrics.json`),
+          "utf8",
+        ),
+      ),
+    })),
+  );
+  await headless("text-widths", context.signal, async (environment, host) => {
+    const result = await environment.execute("text widths", {}, () =>
+      exerciseTextWidths(host, fonts),
+    );
+    environment.evidence.record("text widths", result);
+  });
 }
 
 async function presentedLifecycle(context: TestContext) {

@@ -133,9 +133,8 @@ export async function buildGallerySite(output) {
 
   for (const name of ["spot-marker.mesh", "sun-marker.mesh"])
     await copy(`target/gallery-assets/${name}`, `assets/${name}`);
-  for (const name of await readdir(resolve(workspace, "target/font-assets")))
-    if (name.endsWith(".ippf"))
-      await copy(`target/font-assets/${name}`, `assets/shared/${name}`);
+  for (const name of ["shure-tech-mono", "noto-sans", "lilita-one"])
+    await copy(`target/font-assets/${name}.ippf`, `assets/shared/${name}.ippf`);
 
   for (const name of [
     "ShureTechMono-OFL.txt",

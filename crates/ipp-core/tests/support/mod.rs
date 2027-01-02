@@ -138,14 +138,14 @@ pub fn unskinned_mesh_metadata_bytes(index_count: usize) -> usize {
 /// Minimal immutable font: fallback and A, with independently known advance metrics.
 pub fn canvas_font_bytes() -> Vec<u8> {
     let mut bytes = b"IPPF".to_vec();
-    bytes.extend(1_u32.to_le_bytes());
+    bytes.extend(2_u32.to_le_bytes());
     bytes.extend(1000_u32.to_le_bytes());
     for value in [800.0_f32, -200.0, 200.0] {
         bytes.extend(value.to_le_bytes());
     }
-    bytes.extend(2_u32.to_le_bytes());
-    bytes.extend(1_u32.to_le_bytes());
-    bytes.extend(0_u32.to_le_bytes());
+    for count in [2_u32, 1, 0, 0] {
+        bytes.extend(count.to_le_bytes());
+    }
     for advance in [500.0_f32, 600.0] {
         bytes.extend(advance.to_le_bytes());
         for _ in 0..5 {

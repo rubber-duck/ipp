@@ -139,6 +139,23 @@ test("custom materials use named instance values, property writes, fallback, lin
           reflected.left[0]! > 100 && reflected.left[1]! < 10,
           String(reflected.left),
         );
+        // What stands in front of a mirror hides its image, as far as it covers.
+        const linear = (n: number) => (n / 255) ** 2.2;
+        await call("cover");
+        for (const alpha of [1, 0.5]) {
+          await call("parameter", [
+            "cover",
+            "alpha",
+            { kind: "f32", value: alpha },
+          ]);
+          const { left } = await capture(`covered-reflection-${alpha}`, 3);
+          const share = linear(left[0]!) / linear(reflected.left[0]!);
+          assert.ok(
+            Math.abs(share - (1 - alpha)) < 0.06,
+            `${left} behind ${alpha}, from ${reflected.left}`,
+          );
+        }
+        await call("remove", ["cover", "MeshInstance"]);
         await call("update", ["camera", "Camera", { reflections: 0 }]);
         const dark = await capture("no-reflection");
         await rgb(dark.left, [0, 0, 0]);
